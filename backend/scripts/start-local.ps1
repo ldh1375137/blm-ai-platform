@@ -1,0 +1,87 @@
+﻿param(
+    [string]$CredentialDirectory = (Join-Path $env:USERPROFILE '.config\blm-ai-platform\local')
+)
+
+$ErrorActionPreference = 'Stop'
+$backendDirectory = Split-Path $PSScriptRoot -Parent
+$pythonExecutable = Join-Path $backendDirectory '.venv\Scripts\python.exe'
+$serviceDefinitions = @(
+    @{ Name = 'platform-gateway'; Module = 'platform_gateway'; Port = 9000; Account = 'blmai_platform' },
+    @{ Name = 'auth-service'; Module = 'auth_service'; Port = 9001; Account = 'blmai_auth' },
+    @{ Name = 'mcp-gateway'; Module = 'mcp_gateway'; Port = 9002; Account = 'blmai_mcp' }
+)
+foreach ($service in $serviceDefinitions) {
+    if (Get-NetTCPConnection -LocalPort $service.Port -State Listen -ErrorAction SilentlyContinue) {
+        throw ('端口已被占用，请先停止对应服务：' + $service.Port)
+    }
+}
+$redisCredential = Import-Clixml -LiteralPath (Join-Path $CredentialDirectory 'redis.credential.xml')
+$publicKeyFile = Join-Path $CredentialDirectory 'mysql-server-public-key.pem'
+if (-not (Test-Path -LiteralPath $pythonExecutable) -or -not (Test-Path -LiteralPath $publicKeyFile)) {
+    throw '虚拟环境或服务器公钥文件不存在'
+}
+$serviceSecrets = @{}
+$random = [Security.Cryptography.RandomNumberGenerator]::Create()
+try {
+    foreach ($source in $serviceDefinitions) {
+        foreach ($target in $serviceDefinitions) {
+            if ($source.Name -ne $target.Name) {
+                $bytes = New-Object byte[] 32
+                $random.GetBytes($bytes)
+                $serviceSecrets[$source.Name + '>' + $target.Name] = [Convert]::ToBase64String($bytes)
+            }
+        }
+    }
+} finally {
+    $random.Dispose()
+}
+$preparedServices = @()
+foreach ($service in $serviceDefinitions) {
+    $mysqlCredential = Import-Clixml -LiteralPath (Join-Path $CredentialDirectory ($service.Account + '.credential.xml'))
+    $callers = @{}
+    $targets = @{}
+    foreach ($peer in $serviceDefinitions) {
+        if ($peer.Name -ne $service.Name) {
+            $callers[$peer.Name] = @{ secret = $serviceSecrets[$peer.Name + '>' + $service.Name]; scopes = @('service:inspect') }
+            $targets[$peer.Name] = @{ url = ('http://127.0.0.1:' + $peer.Port); secret = $serviceSecrets[$service.Name + '>' + $peer.Name]; scopes = @('service:inspect') }
+        }
+    }
+    $prefix = 'BLM_' + $service.Name.ToUpper().Replace('-', '_') + '_'
+    $variables = @{}
+    $variables[$prefix + 'ENVIRONMENT'] = 'local'
+    $variables[$prefix + 'STORAGE_REQUIRED'] = 'true'
+    $variables[$prefix + 'MYSQL'] = @{ host = '127.0.0.1'; port = 3306; database = 'blm_ai_platform'; username = $mysqlCredential.UserName; password = $mysqlCredential.GetNetworkCredential().Password; server_public_key_file = $publicKeyFile } | ConvertTo-Json -Compress
+    $variables[$prefix + 'REDIS'] = @{ host = '127.0.0.1'; port = 6379; database = 0; username = $redisCredential.UserName; password = $redisCredential.GetNetworkCredential().Password } | ConvertTo-Json -Compress
+    $variables[$prefix + 'TRUSTED_CALLERS'] = $callers | ConvertTo-Json -Depth 4 -Compress
+    $variables[$prefix + 'INTERNAL_TARGETS'] = $targets | ConvertTo-Json -Depth 4 -Compress
+    $preparedServices += @{ Service = $service; Variables = $variables }
+}
+$runDirectory = Join-Path $env:LOCALAPPDATA ('blm-ai-platform\runs\' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+New-Item -ItemType Directory -Path $runDirectory -Force | Out-Null
+$startedServices = @()
+try {
+    foreach ($prepared in $preparedServices) {
+        $service = $prepared.Service
+        $previousVariables = @{}
+        try {
+            foreach ($name in $prepared.Variables.Keys) {
+                $previousVariables[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+                [Environment]::SetEnvironmentVariable($name, $prepared.Variables[$name], 'Process')
+            }
+            $stdout = Join-Path $runDirectory ($service.Name + '.stdout.log')
+            $stderr = Join-Path $runDirectory ($service.Name + '.stderr.log')
+            $process = Start-Process -FilePath $pythonExecutable -ArgumentList @('-X', 'utf8', '-m', 'uvicorn', ('blm_ai_platform.' + $service.Module + '.app:app'), '--host', '127.0.0.1', '--port', [string]$service.Port, '--no-access-log') -WorkingDirectory $backendDirectory -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+            $startedServices += [pscustomobject]@{ Service = $service.Name; Port = $service.Port; ProcessId = $process.Id; Stdout = $stdout; Stderr = $stderr }
+        } finally {
+            foreach ($name in $previousVariables.Keys) {
+                [Environment]::SetEnvironmentVariable($name, $previousVariables[$name], 'Process')
+            }
+        }
+    }
+} finally {
+    $startedServices | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath (Join-Path $runDirectory 'processes.json') -Encoding utf8
+    foreach ($prepared in $preparedServices) { $prepared.Variables.Clear() }
+    $serviceSecrets.Clear()
+}
+$startedServices | Select-Object Service, Port, ProcessId | Format-Table -AutoSize
+Write-Output ('启动已发起，使用 /readyz 确认存储就绪；日志目录：' + $runDirectory)

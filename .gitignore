@@ -1,0 +1,18 @@
+# 本机 IDE 配置
+.idea/
+.vscode/
+*.iml
+
+# 本机环境、凭据与密钥
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.credential.xml
+*.pem
+*.key
+
+# 运行日志与系统临时文件
+*.log
+.DS_Store
+Thumbs.db

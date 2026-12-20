@@ -9,11 +9,16 @@ description = "BLM enterprise AI platform backend"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "alembic==1.20.1",
+    "asyncmy==0.3.0",
+    "cryptography==51.0.1",
     "fastapi==0.168.3",
     "httpx==0.29.0",
     "pydantic==2.14.4",
     "pydantic-settings==2.16.4",
     "PyJWT==2.15.1",
+    "redis==8.2.1",
+    "SQLAlchemy[asyncio]==2.1.10",
     "uvicorn==0.58.0",
 ]
 

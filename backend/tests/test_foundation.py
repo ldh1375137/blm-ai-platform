@@ -52,7 +52,7 @@ class FoundationTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.secret = secrets.token_urlsafe(32)
         self.settings = ServiceSettings(
-            service_name="auth-service", environment="test",
+            service_name="auth-service", environment="test", storage_required=False,
             trusted_callers={"platform-gateway": {"secret": self.secret, "scopes": {"service:inspect"}}},
         )
         self.app = create_service_app("auth-service", description="test", settings=self.settings)

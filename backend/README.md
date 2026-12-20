@@ -12,7 +12,7 @@
 
 ## 当前范围
 
-当前已实现三个独立 FastAPI 应用、公共应用工厂、配置管理、统一异常、JSON 日志、请求追踪及内部服务认证；数据库连接、迁移与员工业务接口尚未实现
+当前已实现三个独立 FastAPI 应用、公共底座、MySQL / Redis 连接及 Alembic 基线迁移；员工、模型、审批等业务表和业务接口尚未实现
 
 | 包目录 | 后续职责 | 计划端口 |
 | --- | --- | --- |
@@ -27,9 +27,9 @@
 - Python：3.12，本机初始化使用 3.12.10
 - uv：0.14.0，负责环境管理与依赖锁定
 - 构建后端：Hatchling，采用 `src` 包布局
-- 当前运行依赖：FastAPI、Uvicorn、Pydantic、Pydantic Settings、PyJWT、HTTPX
+- 当前运行依赖：FastAPI、Uvicorn、Pydantic、Pydantic Settings、PyJWT、HTTPX、SQLAlchemy、asyncmy、Redis、Alembic
 
-数据库组件和 MCP SDK 在对应功能实施时再加入
+cryptography 用于 MySQL 驱动的标准认证流程；MCP SDK 在工具功能实施时再加入
 
 `pyproject.toml` 声明直接依赖，`uv.lock` 记录解析后的传递依赖和文件摘要；锁定依赖不等于安装依赖，也不代表运行行为已验证
 
@@ -57,7 +57,7 @@ python -m uv sync --locked --no-python-downloads
 python -m uv lock --no-python-downloads
 ```
 
-依赖仅安装在本地虚拟环境，不会写入 Git；服务骨架运行不依赖 MySQL、Redis 或模型资源
+依赖仅安装在本地虚拟环境，不会写入 Git；启动入口不自动执行迁移，存储配置和实际可用状态由就绪接口检查
 
 ## 启动三个服务
 
@@ -99,9 +99,19 @@ python -m uv run --locked --no-sync python -m uvicorn blm_ai_platform.mcp_gatewa
 {"service": "platform-gateway", "status": "ok"}
 ```
 
-`GET /readyz` 在应用完成启动后返回 HTTP 200 和 `status: ready`；未完成启动或生命周期结束后返回 HTTP 503 和 `status: not_ready`
+`GET /readyz` 在应用、MySQL、Redis 和迁移版本全部就绪后返回 HTTP 200；未完成启动、缺少配置、连接失败或版本不匹配时返回 HTTP 503
 
-本阶段的就绪状态仅反映服务骨架启动，尚不代表数据库、Redis、身份认证或业务能力已就绪；接入存储后再补充必需依赖与迁移版本检查
+存储就绪响应示例：
+
+```json
+{
+  "service": "platform-gateway",
+  "status": "ready",
+  "checks": {"mysql": "ok", "schema": "ok", "redis": "ok"}
+}
+```
+
+状态只返回 `ok`、`not_configured`、`unavailable`、`version_mismatch`，不返回连接串或数据库原始错误；健康与存储就绪不代表员工业务功能已完成
 
 所有命令仅监听本机回环地址，仅用于本地开发；内部服务认证不替代未来员工权限校验
 
@@ -118,10 +128,72 @@ python -m uv run --locked --no-sync python -m uvicorn blm_ai_platform.mcp_gatewa
 | `INTERNAL_TOKEN_TTL_SECONDS` | `60` | 签发的服务令牌有效期，最大 300 秒 |
 | `TRUSTED_CALLERS` | `{}` | 允许的调用方及其凭据、最大调用范围 |
 | `INTERNAL_TARGETS` | `{}` | 允许访问的目标及其地址、凭据、最大调用范围 |
+| `MYSQL` | 未配置 | 本服务的 MySQL 连接参数和运行账号 |
+| `REDIS` | 未配置 | 本服务的 Redis 连接参数 |
+| `STORAGE_CHECK_TIMEOUT_SECONDS` | `3` | 存储检查的独立总超时 |
 
 示例变量见 [.env.example](.env.example)，示例不包含可用凭据。默认不读取 `.env`，如需本地文件配置，在 Uvicorn 命令末尾加 `--env-file .env`，真实 `.env` 不提交
 
 服务身份由应用入口固定，不能通过环境变量改成其他服务；非法参数在启动时拒绝，校验错误不展示输入值
+
+MySQL / Redis 可通过 JSON 对象或双下划线嵌套字段注入，例如 `BLM_AUTH_SERVICE_MYSQL__USERNAME`。字段示例见 `.env.example`；不将真实密码写入仓库
+
+## MySQL、Redis 与迁移
+
+本地逻辑库为 `blm_ai_platform`，使用服务器默认的 InnoDB、utf8mb4 和排序规则。时间在数据库会话中统一使用 UTC
+
+| 账号 | 当前权限 | 用途 |
+| --- | --- | --- |
+| `blmai_platform` | 仅查询 `alembic_version` | 平台网关运行 |
+| `blmai_auth` | 仅查询 `alembic_version` | 认证服务运行 |
+| `blmai_mcp` | 仅查询 `alembic_version` | MCP 网关运行 |
+| `blmai_migrate` | 仅平台库内的结构和数据迁移权限 | 独立 Alembic 命令 |
+
+服务不使用 root 或迁移账号。后续新增业务表时，再按表所属服务授予必要权限，不提前给三个运行账号整个库的写权限
+
+每服务默认 MySQL 连接池为 5 个常驻上限加 5 个溢出上限，Redis 最多 10 个连接；三个服务分别持有连接池。MySQL 会话按请求创建，业务显式提交事务，未提交的事务在会话关闭时回滚
+
+当前版本为 `20261220_0001`。基线不创建业务表，只有工具维护的 `alembic_version` 元数据表；该表保留 Alembic 标准结构，不作为业务表套用业务公共字段规范
+
+应用启动和 `/readyz` 均不会创建或修复表。版本必须与应用声明一致，缺表、旧版、新版或多分支版本均不能被视为就绪。迁移文件和应用预期版本需一并维护
+
+在 `backend` 目录执行独立迁移：
+
+```powershell
+.\.venv\Scripts\python.exe -m alembic upgrade head
+```
+
+命令必须预先通过 `BLM_MIGRATION_MYSQL` 或 `BLM_MIGRATION_MYSQL__...` 注入专用账号。仓库中的 `alembic.ini` 不包含数据库地址和密码；当前未定义 ORM 业务模型，不启用自动生成业务表迁移
+
+asyncmy 默认禁止不安全地自动获取认证公钥。本机通过 `MYSQL__SERVER_PUBLIC_KEY_FILE` 固定已安装 MySQL 实例的服务器公钥，不切换认证插件。该配置用于本机认证，不代表连接具有 TLS 加密；跨主机生产连接需另外完成 TLS 配置和验证
+
+Redis 连接本机 Memurai，使用 DB 0；业务键通过 `storage.redis_key(suffix)` 生成，例如 `blm-ai:auth-service:...`。前缀是命名隔离，不代表 Redis ACL 强隔离。就绪检查只执行 PING，不写业务键，Memurai 仅用于本地开发
+
+隔离测试可显式设置 `environment=test, storage_required=False`；本地和生产配置不允许跳过存储检查
+
+## 本机加密凭据与启动助手
+
+本次本机账号凭据使用 Windows DPAPI 加密保存于 `%USERPROFILE%\.config\blm-ai-platform\local`，仅供当前 Windows 用户使用；该目录位于仓库外，不适合作为生产秘密管理方案
+
+脚本约定的文件为四个 `blmai_*.credential.xml`、`redis.credential.xml` 和服务器公钥 `mysql-server-public-key.pem`。脚本不创建、重置账号，不包含内置密码；换电脑时需重新准备该机器的凭据
+
+在 `backend` 下启动三个后台本地服务：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\start-local.ps1
+```
+
+脚本读取各服务自己的运行凭据，以进程环境注入，服务之间不注入迁移账号；服务认证按调用方向生成临时秘密，仅存在于进程环境，不写到文件。端口被占用时停止操作，不覆盖已有服务
+
+脚本只发起启动，启动后访问各服务 `/readyz` 确认存储状态；日志和进程登记在 `%LOCALAPPDATA%\blm-ai-platform\runs`，不写入仓库
+
+使用本机专用迁移凭据执行迁移：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\migrate-local.ps1
+```
+
+执行迁移前应先检查本轮迁移内容。普通服务启动不会调用该脚本；基线重复执行不会重新创建业务数据
 
 ## 内部服务认证与调用
 
@@ -179,8 +251,8 @@ Uvicorn 原始访问日志关闭，避免重复记录带查询参数的地址；
 
 本地虚拟环境、缓存、构建产物和 `.env` 文件由 `backend/.gitignore` 排除；当前没有真实环境配置文件
 
-根目录保留 HTML 技术方案，工程配置和开发说明集中在 `backend`，不改动原技术方案
+根目录提供 [项目总览与新设备开发指引](../README.md) 和 HTML 技术方案，工程配置和详细开发说明集中在 `backend`
 
 ## 下一步
 
-接入 MySQL、Redis 及 Alembic 数据库迁移，并扩展就绪检查；创建数据库、账号和执行迁移需单独获得授权
+实现本地账号、部门、角色和权限模块；按确认后的业务表逐批新增迁移与账号授权
