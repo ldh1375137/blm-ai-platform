@@ -1,0 +1,36 @@
+@import "tailwindcss";
+
+@theme {
+    --font-sans: "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    --font-mono: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+    --color-canvas: #f6f7f8;
+    --color-surface: #f5f6f7;
+    --color-ink: #202a28;
+    --color-muted: #66716c;
+    --color-line: #e7ebe9;
+    --color-brand: #23735b;
+    --color-brand-dark: #195c48;
+    --color-brand-soft: #eaf4ee;
+    --color-lime: #b6e3b0;
+}
+
+@layer base {
+    :root { color-scheme: light; }
+    body { margin: 0; color: var(--color-ink); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
+    button, input { font: inherit; }
+    button:not(:disabled), a { -webkit-tap-highlight-color: transparent; }
+    button:not(:disabled) { cursor: pointer; }
+    :focus-visible { outline: 2px solid var(--color-brand); outline-offset: 4px; }
+    input:focus-visible { outline: none; }
+    ::selection { background: #d3e8d4; color: #142d27; }
+}
+
+.skip-link { position: fixed; top: -100px; left: 20px; z-index: 100; border-radius: 8px; background: #fff; padding: 12px 20px; }
+.skip-link:focus { top: 12px; }
+.empty-orbit { position: relative; }
+.empty-orbit::before { position: absolute; inset: -14px; border: 1px dashed #dce7df; border-radius: 36px; content: ""; }
+.empty-orbit::after { position: absolute; top: -16px; right: 14px; width: 7px; height: 7px; border: 2px solid white; border-radius: 50%; background: #77ab85; content: ""; }
+
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}

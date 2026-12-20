@@ -1,8 +1,33 @@
 """平台网关的独立 ASGI 应用入口"""
 
+from contextlib import asynccontextmanager
+
+import httpx
+
+from blm_ai_platform.platform_gateway.model_client import ModelClient
+from blm_ai_platform.platform_gateway.routes import router
 from blm_ai_platform.shared.app_factory import create_service_app
 
 app = create_service_app(
     "platform-gateway",
-    description="BLM AI 平台网关，承载模型资源与员工使用治理；当前提供基础健康接口",
+    description="BLM AI 平台网关，提供数据库模型配置与管理员DeepSeek、千问接入调试",
 )
+
+foundation_lifespan = app.router.lifespan_context
+
+
+@asynccontextmanager
+async def lifespan(application):
+    """厂商使用专用连接池，不改变内部服务调用的超时和凭据边界"""
+    async with foundation_lifespan(application):
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(60, connect=5),
+            limits=httpx.Limits(max_connections=8, max_keepalive_connections=4),
+            trust_env=False, follow_redirects=False,
+        ) as client:
+            application.state.model_client = ModelClient(client)
+            yield
+
+
+app.router.lifespan_context = lifespan
+app.include_router(router)

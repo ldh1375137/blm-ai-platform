@@ -213,7 +213,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\migrate-local.ps1
 
 每个应用启动时创建 `app.state.internal_client`，通过 `get_service_info(target)` 访问固定接口；只允许配置的目标，不接收任意 URL、不跟随重定向、不自动重试。连接池随应用关闭释放
 
-该诊断调用失败返回受控的 502 / 503，不透传下游响应正文。当前没有员工主体委托契约，服务认证通过也不授予员工模型、数据或工具权限。生产跨主机或不可信网络必须另行配置 TLS
+该诊断调用失败返回受控的 502 / 503，不透传下游响应正文。当前仅提供平台网关到认证服务的浏览器会话复核，不提供通用员工主体委托；服务认证通过也不授予员工模型、数据或工具权限。生产跨主机或不可信网络必须另行配置 TLS
 
 ## 追踪、日志与错误
 
@@ -253,6 +253,149 @@ Uvicorn 原始访问日志关闭，避免重复记录带查询参数的地址；
 
 根目录提供 [项目总览与新设备开发指引](../README.md) 和 HTML 技术方案，工程配置和详细开发说明集中在 `backend`
 
+## 本地账号登录
+
+当前实现位于 `auth-service`（9001），提供后端接口和离线管理员初始化入口，配套 [前端工作空间](../frontend/README.md) 提供登录和账号页面。飞书、钉钉、部门、角色、数据范围和虚拟 Key 后续接入；当前 `admin` 用于本地账号管理及DeepSeek接入调试，不代表员工模型或工具使用授权。
+
+### 启用步骤
+
+下列步骤会修改本地数据库，须明确授权后执行。本次仅提供代码和操作入口，未执行迁移、授权、初始化或服务重启。
+
+1. 核对目标库为 `blm_ai_platform`，默认存储引擎支持事务和外键（InnoDB），库默认字符集为 utf8mb4；账号统一转为小写 ASCII，唯一索引覆盖完整有效账号的 64 字符。表使用数据库默认配置，不在迁移中修改库配置
+2. 在 `backend` 执行 `.\scripts\migrate-local.ps1`，增加 `platform_user`、`local_credential` 两表，版本升至 `20261220_0002`，不修改原基线。主账号是平台共享身份，本地凭据是同一身份的登录方式，均由认证服务维护，不按业务 owner 隔离；当前单公司 `tenant_id=0`，ID 使用随机正63位整数，接口按字符串返回
+3. 管理员核对 MySQL 中 `blmai_auth` 的实际 Host 后，仅为该运行账号增加两张新表的 SELECT、INSERT、UPDATE 权限；其他服务保持仅查询迁移版本表，不授予迁移或 root 权限。原迁移账号无需注入任何运行服务
+4. 在交互式 PowerShell 的 `backend` 下执行 `.\scripts\initialize-admin-local.ps1`，使用现有专用迁移凭据，显式进入本地模式，创建账号 `admin`，显示名称为“本地管理员”，交互输入两次隐藏密码。该模式仅允许本机 `blm_ai_platform` 开发库，按用户要求允许短初始密码；普通员工创建和改密仍要求12～128字符。员工表必须为空，已有账号时拒绝再次初始化；不会自动生成默认密码，也不提供公开初始化接口
+5. 按现有启动方式重新启动三个服务并检查各自 `/readyz`；应用预期版本已同步升级，尚未迁移时新版本 `/readyz` 会返回 503。不要直接重跑启动脚本覆盖占用端口的进程
+
+数据库默认配置的只读核对语句：
+
+```sql
+SELECT @@default_storage_engine;
+SELECT DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME
+FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = 'blm_ai_platform';
+```
+
+表结构评审 SQL 见 [本地账号表结构](sql/20261220_0002_local_accounts.sql)，字段、默认值、唯一索引和外键对应当前迁移；仅用于评审，正式建表仍执行 Alembic。主账号保存员工身份及账号状态，本地凭据保存密码摘要、凭据状态和会话版本。Redis保存带TTL的登录会话，不新增MySQL会话表。当前不扩展部门、角色或第三方身份表，后续新增迁移接入。
+
+### 接口契约
+
+| 方法与路径 | 输入 | 行为 |
+| --- | --- | --- |
+| `POST /api/v1/auth/local/login` | `username`、`password` | 校验账号和本地凭据状态，设置会话 Cookie，返回当前员工 |
+| `GET /api/v1/me` | 会话 Cookie | 返回 `id`、`username`、`display_name`、`admin` |
+| `POST /api/v1/auth/logout` | 会话 Cookie | 撤销当前会话并清除 Cookie，返回 204；允许重复退出 |
+| `POST /api/v1/auth/local/password` | `current_password`、`new_password` | 本人改密，全部旧会话失效并退出当前会话，返回 204 |
+| `POST /api/v1/users` | `username`、`password`、`display_name` | 仅当前管理员可创建普通本地账号，返回 201；重复账号返回 409 |
+
+账号为 3～64 字符，首位英文或数字，其余允许英文、数字、下划线、点、横线，大小写统一为小写。创建及修改密码为 12～128 字符，密码按原值处理、不裁剪空格；显示名称去除两端空格，1～100 字符。管理员创建员工后，由员工使用初始密码登录并自行改密；当前没有强制首次改密、管理员重置密码或自助找回功能。
+
+所有 POST 请求必须携带 `X-Requested-With: XMLHttpRequest`。如果包含 Origin，还必须与服务识别的请求来源完全一致；当前没有跨域 CORS 授权。前端上线时通过同源反向代理转发这些路径到认证服务，并正确配置可信代理、外部 Host 与 HTTPS 协议。当前未在平台网关9000实现认证接口转发，不要把员工 Cookie 当成内部服务令牌。
+
+登录响应正文不返回会话令牌或密码摘要，浏览器通过 Cookie 自动携带登录态。默认有效期8小时，由 `BLM_AUTH_SERVICE_LOGIN_SESSION_TTL_SECONDS` 配置（300～86400秒），不自动续期。Cookie 使用 HttpOnly、SameSite=Strict；本地名称 `blm_session`，生产名称 `__Host-blm_session` 且启用 Secure，生产必须提供 HTTPS。成功响应设置 `Cache-Control: no-store`。
+
+Redis 仅以随机会话令牌的 SHA-256 摘要作为键，保存员工ID和凭据版本。每次认证读取数据库复核账号、凭据状态和版本；Redis不可用时拒绝认证，改密会递增版本，使其他设备的旧会话在下次请求时失效。退出仅撤销当前会话，旧键按原TTL自然清理。
+
+密码使用现有 cryptography 依赖的 Argon2id（独立随机盐、64MiB、3次迭代、4 lanes）存储 PHC 摘要，不新增依赖。哈希在工作线程执行，并限制每进程最多4个并发任务。登录和当前密码校验共享限速：每账号15分钟最多10次、每直连地址1分钟最多60次，含成功请求；每次尝试更新该键的过期时间。持续尝试会延长等待时间；反向代理部署须核对可信代理与客户端地址，避免所有员工共享同一个地址配额。
+
+### 当前验证边界
+
+本机已执行账号迁移及管理员、两条示例成员初始化，并通过前端代理完成管理员登录、当前身份查询和退出的HTTP核验。三个服务的MySQL、Redis和迁移版本均已就绪。此前53条底座测试未在本次修改后重跑；角色权限、第三方登录及浏览器完整交互尚未验收。
+
+## 模型厂商与资源配置（20261220_0004，本机已建表）
+
+当前支持DeepSeek与阿里云百炼千问，GLM适配、前端入口、启动注入及本机GLM凭据已移除。厂商地址、启停、超时、模型登记与单轮输出限制均从数据库读取；不再使用DeepSeek/GLM API Key环境变量，也不从本机厂商凭据文件回退。厂商调试资源不等同已发布的员工逻辑模型，员工申请、预算及正式Chat仍待后续实现。
+
+### 表结构与数据归属
+
+四张表均由platform-gateway唯一维护，属于公司共享配置，使用tenant_id隔离，当前固定0，不接受客户端指定公司，也不按业务owner划分。所有表包含统一创建/修改/删除审计、逻辑删除与版本字段；使用目标数据库默认InnoDB和utf8mb4配置，不额外指定表级引擎、字符集或排序规则。完整DDL定义冻结在 `alembic/versions/20261220_0004_model_resources.py`。
+
+| 表 | 主要字段与约束 | 当前数据 |
+| --- | --- | --- |
+| `fd_model_provider` | 厂商code、显示名称、官方base_url、status、timeout_seconds、最近凭据检查状态和时间；租户+厂商code唯一 | 2条，DeepSeek/千问 |
+| `fd_model_credential` | provider_id、Fernet密文、加密版本、status；租户+厂商唯一，外键到厂商 | 2份加密凭据 |
+| `fd_model_resource` | provider_id、厂商model_code、显示名称、status、debug_max_tokens、context_window、thinking_mode、catalog_source；租户+厂商+型号唯一 | 4个型号 |
+| `ex_model_config_audit` | provider_id、resource_id、action、request_id、无秘密的变更详情 | 初始化2条；配置变更时追加 |
+
+业务VARCHAR至少300，字符串唯一索引按实际接口上限设置前缀；整数状态为INT，未知上下文窗口用0表示。`debug_max_tokens` 为平台管理员单轮限制，范围32～2048，默认2048，不代表厂商原生最大输出能力。当前只支持 `thinking_mode=2` 关闭思考；DeepSeek发送 `thinking.type=disabled`，千问发送顶层 `enable_thinking=false`。型号来源1表示官方目录，2表示官方文档参考，不代表账号已开通该模型。
+
+初始化时已通过DeepSeek官方只读目录导入 `deepseek-flash`、`deepseek-v4-pro`，目录请求返回200。千问登记 `qwen-plus`、`qwen-flash`，默认北京兼容端点 `https://dashscope.aliyuncs.com/compatible-mode/v1`，凭据状态为待验证，未发送收费生成请求。Key按地域/业务空间使用；如实际Key不属于北京，应在模型页配置对应官方地址，不能把未验证状态视为鉴权成功。
+
+### 凭据与运行配置
+
+厂商API Key由已有cryptography库的Fernet认证加密后存放独立凭据表；读取配置只返回是否已配置，不返回明文、密文或主密钥。解密主密钥只通过 `BLM_PLATFORM_GATEWAY_MODEL_CREDENTIALS_MASTER_KEY` 注入平台服务，本机启动脚本从仓库外 `~/.config/blm-ai-platform/local/models.master.credential.xml` 读取Windows用户/机器绑定加密文件。认证和MCP服务不接收此主密钥，也没有模型表权限。
+
+主密钥不随数据库备份保存；恢复模型配置必须同时安全保有匹配的主密钥，不能在已有密文时直接生成替换主密钥。本机原厂商加密文件只保留为导入凭据，运行时不再读取它们；换Key应使用模型配置接口，使数据库与审计同步。GLM凭据文件已删除。所有源码、文档、日志和前端都不得包含真实Key。
+
+只允许固定DeepSeek地址和百炼官方兼容地址，包括官方地域域名与受约束的业务空间域名。禁止任意URL、重定向、客户端身份头和自动重试。生成超时存于厂商配置，范围5～120秒；前端等待上限150秒。打开、刷新页面与健康检查均不发送生成请求，也不自动请求厂商目录。
+
+### 管理接口与界面
+
+所有以下接口均要求认证服务实时复核的平台管理员身份，写请求还要求同源保护。`provider`只接受`deepseek`、`qwen`。
+
+| 接口 | 行为 |
+| --- | --- |
+| `GET /api/v1/admin/{provider}` | 读取数据库中的配置、凭据存在状态、最近验证状态和已登记型号；不调用厂商 |
+| `PUT /api/v1/admin/{provider}/config` | 保存name、base_url、status、timeout_seconds、version；可选api_key写入加密凭据，省略时保留原Key |
+| `PUT /api/v1/admin/{provider}/models/{model_code}` | 保存status、debug_max_tokens、version，不切换到任意未登记型号 |
+| `POST /api/v1/admin/{provider}/chat` | 从数据库读取最新有效配置，校验厂商/型号启用、输出上限及加密版本后调用；消耗厂商额度 |
+
+配置采用乐观版本校验，冲突返回409，厂商配置与凭据更新、审计在同一事务中提交。改Key或地址后重置凭据验证状态；旧配置请求的结果不会覆盖并发更新后的新配置状态。仅返回最终回答、结束原因及实际Token统计，不保存输入、回答或隐式思维过程，也不虚构金额。异常或超时仍可能产生费用。
+
+前端模型页可切换厂商，在“厂商与模型配置”中保存地址、启停、超时和可选的新Key；型号调试状态与输出限制也持久化。刷新页面和服务重启不会恢复成源码默认值。API Key输入提交后清空，不从数据库回显。此阶段只维护已登记型号的调试配置，不提供员工逻辑模型发布与预算豁免。
+
+### 本机执行记录与验证边界
+
+已执行0004迁移及 `sql/20261220_0004_model_grants.sql`，平台运行账号只获得四张模型表的最小读写权限，没有DDL或删除权限；审计表只查询和追加。迁移前备份：`%LOCALAPPDATA%/blm-ai-platform/backups/20261220-230321/blm_ai_platform_before_0004.sql`，目录仅当前用户和SYSTEM可访问。迁移禁止自动downgrade，避免丢失凭据及配置审计。
+
+已完成数据库写入/回读和服务启动核对：三个readyz返回200，管理员通过前端代理读取两家厂商配置正常，原GLM入口返回404。未提交模型生成请求，千问实际鉴权与生成权限尚未验证；未运行测试用例、TypeScript检查或正式构建，尚未验收浏览器完整交互与配置修改的业务回归。
+
+官方依据：[百炼接入与地域](https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope)、[千问思考模式](https://help.aliyun.com/zh/model-studio/deep-thinking/)、[DeepSeek模型目录](https://api-docs.deepseek.com/api/list-models/)。
+
+## 员工、部门与角色（20261220_0003，本机已启用）
+
+认证服务管理接口与前端页面已提供，本机已完成 `20261220_0003` 迁移、数据库最小授权和示例初始化，并重启三个后端服务。不要在其他设备数据库仍为旧版本时重启到新代码。此阶段不包含模型使用审批、预算和员工模型调用权限，也不接入飞书或钉钉。
+
+### 身份与数据范围
+
+新增 `auth_department`、`auth_role`、`auth_user_role`、`auth_managed_department`、`auth_audit`，员工表增加 `department_id`。这些表是认证服务拥有的公司共享身份数据，用 `tenant_id=0` 隔离当前单公司，不按业务owner隔离；接口不接受客户端指定租户。部门按平级管理，不隐式授予下级部门范围。
+
+内置五种角色：员工、部门负责人、AI资源管理员、平台管理员、审计员。角色动作在版本化后端策略中定义，角色目录只读，管理员可分配和兼任。员工查询仅本人；部门负责人查询本人及明确管理部门中的员工；平台管理员管理公司账号、部门和角色。资源管理员当前仅有本人资料与部门读取，资源ACL待后续工具模块实现；审计员可读公司身份管理审计元数据。各角色都不自动取得模型使用资格、预算豁免或聊天正文读取权。
+
+迁移会为现有未删除员工回填员工角色，为原 `admin=1` 员工增加平台管理员角色，部门默认为未分配；不修改既有账号、密码或会话版本。`admin` 响应兼容字段由角色4计算，不再以员工表旧标记作为鉴权来源。新建账号在同一事务内建立员工角色。
+
+停用/启用、调部门、角色/管理范围变更以及管理员重置密码会递增凭据会话版本，旧会话在下次请求时被拒绝；恢复启用不会恢复旧会话。修改姓名不撤销会话。当前管理员不能停用自己或移除自己的平台管理员角色，本人改密仍须验证当前密码。身份管理写操作复核当前数据库身份，并串行校验，避免并发互相撤权时使用旧权限写入。更新请求必须携带列表返回的 `version`，资料变化返回409，需刷新重试。
+
+### 管理接口
+
+| 接口 | 行为 |
+| --- | --- |
+| `GET /api/v1/users` | 服务端范围过滤后的分页列表；`page`、`page_size`（最多50）、`username_prefix`、`department_id`；不返回摘要 |
+| `POST /api/v1/users` | 管理员创建普通员工，初始密码12～128字符 |
+| `PUT /api/v1/users/{id}` | 管理员修改 `display_name`、`department_id`、`status`、`version` |
+| `PUT /api/v1/users/{id}/roles` | 管理员分配 `role_ids`、`managed_department_ids`、`version`；部门负责人至少指定一个有效部门 |
+| `POST /api/v1/users/{id}/password` | 管理员提交 `new_password`、`version` 重置其他员工密码，不返回密码 |
+| `GET /api/v1/departments` | 本部门及管理范围；平台管理员可读公司全部部门 |
+| `POST /api/v1/departments` | 管理员创建部门，名称公司内唯一 |
+| `PUT /api/v1/departments/{id}` | 管理员更新 `name`、`status`、`version`；有员工或管理范围引用时拒绝停用 |
+| `GET /api/v1/roles` | 已登录员工读取内置角色、当前动作及数据范围说明 |
+| `GET /api/v1/identity-audits?page=1` | 平台管理员/审计员分页读取公司身份变更，每页20条 |
+
+浏览器身份及内部会话复核契约增加部门、角色、权限、明确管理部门；员工及部门ID仍以字符串返回，避免前端整数精度丢失。角色编号为1～5，`department_id=0` 表示未分配。写接口沿用Cookie、同源保护和统一错误处理。
+
+身份成功变更与审计在同一本地事务提交，审计记录操作人、对象、请求ID、状态和角色变更，不保存密码、哈希、会话令牌或聊天正文。失败请求仍由公共请求日志记录状态。关联表允许删除当前关系，历史审计不删除。
+
+### 本地启用步骤与边界
+
+获得明确数据库写入授权后，在本机 `blm_ai_platform` 执行：先备份并停止三个已核对归属的后端进程，运行 `scripts/migrate-local.ps1`，由运维账号执行 `sql/20261220_0003_identity_grants.sql`，再运行 `scripts/start-local.ps1`。迁移账号负责DDL和角色回填，认证运行账号仅增加所列五张表的最小权限；平台和MCP服务不增加身份表权限。不得把此授权SQL用于其他环境或其他账号。
+
+角色锁定读取需要额外权限；认证账号仅额外获得 `auth_role.name` 列的UPDATE，不允许更新角色ID，API仍不提供角色目录编辑。依据：[MySQL锁定读取权限](https://dev.mysql.com/doc/refman/8.4/en/innodb-locking-reads.html)。初次示例初始化因该权限遗漏回滚，补齐后在单个事务中完成初始化，未重复插入数据。
+
+本机示例包含平台管理部、运营部、技术部三个示例部门。现有 `admin` 保留平台管理员角色；`local_member01` 为运营部负责人，明确管理运营部；`local_member02` 为技术部资源管理员。新增 `local_demo_operator`（运营员工）、`local_demo_auditor`（技术部身份审计员），新增密码随机生成并加密保存于仓库外本机凭据目录，不写入源码或文档。共5个账号、5种角色、9条用户角色关系、1条管理范围、13条身份审计。原有三个账号的密码摘要已与迁移前备份核对保持一致。
+
+迁移前备份位于本机 `%LOCALAPPDATA%/blm-ai-platform/backups/20261220-224556/blm_ai_platform_before_0003.sql`，备份目录仅当前用户与SYSTEM可访问。迁移后已核对三个服务readyz均为200，前端代理下管理员登录、员工/部门/角色/身份审计读取及DeepSeek目录均正常；这些是启动与数据回读核对，不替代权限回归测试。
+
+MySQL DDL不能整体事务回滚；迁移中途失败必须按实际对象状态恢复，不自动重跑或降级。本版本禁止自动downgrade，避免抹去身份授权和审计历史。仍需授权验证本人/部门/公司列表边界、越权拒绝、停用及重新启用、角色撤销、密码重置、旧会话失效、并发更新冲突。当前未运行测试用例、编译或前端构建，尚未完成浏览器完整交互验收。
+
 ## 下一步
 
-实现本地账号、部门、角色和权限模块；按确认后的业务表逐批新增迁移与账号授权
+完成模型产品发布、员工申请授权及预算闭环，再开放正式员工模型使用；部门、角色和第三方登录按后续范围推进

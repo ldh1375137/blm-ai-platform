@@ -1,0 +1,31 @@
+import tailwindcss from '@tailwindcss/vite';
+import react from '@vitejs/plugin-react';
+import { defineConfig, loadEnv } from 'vite';
+
+export default defineConfig(({ mode }) => {
+    const env = loadEnv(mode, process.cwd(), 'BLM_');
+    const targets = {
+        auth: env.BLM_AUTH_TARGET || 'http://127.0.0.1:9001',
+        platform: env.BLM_PLATFORM_TARGET || 'http://127.0.0.1:9000',
+        mcp: env.BLM_MCP_TARGET || 'http://127.0.0.1:9002',
+    };
+
+    return {
+        plugins: [react(), tailwindcss()],
+        server: {
+            host: '127.0.0.1',
+            port: 5173,
+            strictPort: true,
+            proxy: {
+                '^/api/v1/admin/deepseek(?:/|$)': { target: targets.platform, changeOrigin: false },
+                '^/api/v1/admin/qwen(?:/|$)': { target: targets.platform, changeOrigin: false },
+                // 保留浏览器 Host，使后端同源 Origin 校验与 Cookie 均沿用前端来源
+                '^/api/v1(?:/|$)': { target: targets.auth, changeOrigin: false },
+                ...Object.fromEntries(Object.entries(targets).map(([name, target]) => [
+                    `^/services/${name}/(?:healthz|readyz)$`,
+                    { target, changeOrigin: false, rewrite: (path: string) => path.replace(`/services/${name}`, '') },
+                ])),
+            },
+        },
+    };
+});

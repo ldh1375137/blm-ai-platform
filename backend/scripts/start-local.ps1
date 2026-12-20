@@ -42,8 +42,12 @@ foreach ($service in $serviceDefinitions) {
     $targets = @{}
     foreach ($peer in $serviceDefinitions) {
         if ($peer.Name -ne $service.Name) {
-            $callers[$peer.Name] = @{ secret = $serviceSecrets[$peer.Name + '>' + $service.Name]; scopes = @('service:inspect') }
-            $targets[$peer.Name] = @{ url = ('http://127.0.0.1:' + $peer.Port); secret = $serviceSecrets[$service.Name + '>' + $peer.Name]; scopes = @('service:inspect') }
+            $callerScopes = @('service:inspect')
+            $targetScopes = @('service:inspect')
+            if ($service.Name -eq 'auth-service' -and $peer.Name -eq 'platform-gateway') { $callerScopes += 'auth:session:inspect' }
+            if ($service.Name -eq 'platform-gateway' -and $peer.Name -eq 'auth-service') { $targetScopes += 'auth:session:inspect' }
+            $callers[$peer.Name] = @{ secret = $serviceSecrets[$peer.Name + '>' + $service.Name]; scopes = $callerScopes }
+            $targets[$peer.Name] = @{ url = ('http://127.0.0.1:' + $peer.Port); secret = $serviceSecrets[$service.Name + '>' + $peer.Name]; scopes = $targetScopes }
         }
     }
     $prefix = 'BLM_' + $service.Name.ToUpper().Replace('-', '_') + '_'
@@ -54,6 +58,12 @@ foreach ($service in $serviceDefinitions) {
     $variables[$prefix + 'REDIS'] = @{ host = '127.0.0.1'; port = 6379; database = 0; username = $redisCredential.UserName; password = $redisCredential.GetNetworkCredential().Password } | ConvertTo-Json -Compress
     $variables[$prefix + 'TRUSTED_CALLERS'] = $callers | ConvertTo-Json -Depth 4 -Compress
     $variables[$prefix + 'INTERNAL_TARGETS'] = $targets | ConvertTo-Json -Depth 4 -Compress
+    $masterCredentialFile = Join-Path $CredentialDirectory 'models.master.credential.xml'
+    if ($service.Name -eq 'platform-gateway' -and (Test-Path -LiteralPath $masterCredentialFile)) {
+        $masterCredential = Import-Clixml -LiteralPath $masterCredentialFile
+        $variables[$prefix + 'MODEL_CREDENTIALS_MASTER_KEY'] = $masterCredential.GetNetworkCredential().Password
+        $masterCredential = $null
+    }
     $preparedServices += @{ Service = $service; Variables = $variables }
 }
 $runDirectory = Join-Path $env:LOCALAPPDATA ('blm-ai-platform\runs\' + (Get-Date -Format 'yyyyMMdd-HHmmss'))

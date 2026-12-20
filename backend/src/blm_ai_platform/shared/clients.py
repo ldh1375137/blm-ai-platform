@@ -3,9 +3,10 @@
 import asyncio
 
 import httpx
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, SecretStr, ValidationError
 
 from blm_ai_platform.shared.context import request_context
+from blm_ai_platform.shared.browser_auth import BrowserPrincipal, session_cookie_name
 from blm_ai_platform.shared.errors import AppError
 from blm_ai_platform.shared.service_auth import issue_service_token
 from blm_ai_platform.shared.settings import ServiceName, ServiceSettings
@@ -47,3 +48,36 @@ class InternalServiceClient:
         if result.service != target:
             raise AppError(502, "invalid_internal_response", "内部服务返回标识不一致")
         return result
+
+    async def get_browser_principal(self, session_cookie: SecretStr) -> BrowserPrincipal:
+        """只向认证服务转交会话引用，复核账号状态；不转交客户端身份头"""
+        target = "auth-service"
+        token = issue_service_token(self.settings, target, frozenset({"auth:session:inspect"}))
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Cookie": f"{session_cookie_name(self.settings.environment)}={session_cookie.get_secret_value()}",
+        }
+        context = request_context.get()
+        if context:
+            headers.update({"X-Request-ID": context.request_id, "X-Trace-ID": context.trace_id})
+        url = str(self.settings.internal_targets[target].url).rstrip("/") + "/internal/v1/auth/session"
+        try:
+            async with asyncio.timeout(self.settings.internal_timeout_seconds):
+                response = await self.client.get(url, headers=headers, follow_redirects=False)
+        except (httpx.RequestError, TimeoutError):
+            raise AppError(503, "identity_service_unavailable", "身份服务暂时不可用") from None
+        if response.status_code == 401:
+            try:
+                code = response.json().get("error", {}).get("code")
+            except (ValueError, AttributeError):
+                code = None
+            if code == "login_required":
+                raise AppError(401, "login_required", "请先登录或重新登录")
+        if response.status_code == 503:
+            raise AppError(503, "identity_service_unavailable", "身份服务暂时不可用")
+        if response.status_code != 200:
+            raise AppError(502, "identity_service_rejected", "身份服务未成功处理请求")
+        try:
+            return BrowserPrincipal.model_validate_json(response.content)
+        except ValidationError:
+            raise AppError(502, "invalid_identity_response", "身份服务返回格式异常") from None

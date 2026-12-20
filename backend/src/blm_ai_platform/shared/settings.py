@@ -93,6 +93,8 @@ class ServiceSettings(BaseSettings):
     redis: RedisSettings | None = Field(default=None, repr=False)
     storage_required: bool = True
     storage_check_timeout_seconds: float = Field(default=3, gt=0, le=10)
+    login_session_ttl_seconds: int = Field(default=28800, ge=300, le=86400)
+    model_credentials_master_key: SecretStr | None = Field(default=None, repr=False)
 
     @model_validator(mode="after")
     def validate_storage_requirement(self):
