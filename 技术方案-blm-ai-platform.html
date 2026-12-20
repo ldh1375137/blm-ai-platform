@@ -1,0 +1,2071 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>blm-ai-platform · 企业 AI 中台 V0.1 技术方案</title><style>
+  :root {
+    --bg: #f5f6f8;
+    --surface: #ffffff;
+    --ink: #1f2733;
+    --ink-soft: #5b6675;
+    --line: #e2e6ec;
+    --accent: #2563eb;
+    --accent-soft: #eaf1ff;
+    --green: #15803d;
+    --green-soft: #e8f5ec;
+    --amber: #b45309;
+    --amber-soft: #fdf3e3;
+    --code-bg: #1e2530;
+    --code-ink: #d7e0ec;
+    --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+    font-size: 15px;
+    line-height: 1.75;
+  }
+  .layout { display: flex; max-width: 1240px; margin: 0 auto; gap: 28px; padding: 32px 24px 64px; }
+  nav {
+    width: 210px; flex: 0 0 210px; position: sticky; top: 32px; align-self: flex-start;
+    background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 16px;
+  }
+  nav h4 { margin: 0 0 12px; font-size: 13px; color: var(--ink-soft); font-weight: 600; letter-spacing: .05em; }
+  nav a { display: block; color: var(--ink-soft); text-decoration: none; font-size: 13px; padding: 5px 8px; border-radius: 6px; }
+  nav a:hover { background: var(--accent-soft); color: var(--accent); }
+  main { flex: 1; min-width: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); padding: 36px 40px 48px; }
+  header h1 { font-size: 26px; margin: 0 0 10px; line-height: 1.4; }
+  .meta { color: var(--ink-soft); font-size: 13px; display: flex; flex-wrap: wrap; gap: 8px 18px; padding-bottom: 20px; border-bottom: 2px solid var(--line); }
+  h2 { font-size: 19px; margin: 40px 0 14px; padding-left: 12px; border-left: 4px solid var(--accent); }
+  h3 { font-size: 16px; margin: 26px 0 10px; }
+  p { margin: 10px 0; }
+  .lead { background: var(--accent-soft); border: 1px solid #cfe0ff; border-radius: var(--radius); padding: 16px 20px; font-size: 15px; }
+  .lead strong { color: var(--accent); }
+  table { width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 14px; }
+  th, td { border: 1px solid var(--line); padding: 9px 12px; text-align: left; vertical-align: top; }
+  th { background: #f0f3f8; font-weight: 600; }
+  tbody tr:nth-child(even) { background: #fafbfd; }
+  .pick { color: var(--green); font-weight: 600; }
+  .no { color: var(--ink-soft); }
+  .tag-yes, .tag-no { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 20px; font-weight: 600; }
+  .tag-yes { background: var(--green-soft); color: var(--green); }
+  .tag-no { background: #eef0f3; color: var(--ink-soft); }
+  .trigger { background: var(--amber-soft); border-left: 3px solid var(--amber); padding: 8px 12px; border-radius: 0 6px 6px 0; }
+  .card { border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; margin: 16px 0; }
+  .card-head { display: flex; gap: 10px; align-items: center; background: #f0f3f8; padding: 10px 16px; font-weight: 600; font-size: 15px; }
+  .card-body { padding: 4px 16px 12px; }
+  pre { background: var(--code-bg); color: var(--code-ink); border-radius: 8px; padding: 16px 18px; overflow-x: auto; font-size: 12.5px; line-height: 1.7; }
+  code { font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace; }
+  .inline-code { background: #eef1f5; color: #b02a5b; padding: 1px 5px; border-radius: 4px; font-family: Consolas, monospace; font-size: 13px; }
+  .note { font-size: 13px; color: var(--ink-soft); background: #f7f9fc; border: 1px dashed var(--line); padding: 10px 14px; border-radius: 8px; }
+  .decision-list { counter-reset: d; list-style: none; padding: 0; }
+  .decision-list li { counter-increment: d; position: relative; padding: 10px 0 10px 38px; border-bottom: 1px solid var(--line); }
+  .decision-list li::before { content: counter(d); position: absolute; left: 0; top: 10px; width: 24px; height: 24px; background: var(--accent); color: #fff; border-radius: 50%; text-align: center; line-height: 24px; font-size: 12px; font-weight: 600; }
+  footer { margin-top: 40px; padding-top: 18px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--ink-soft); }
+  a { color: var(--accent); }
+  @media (max-width: 900px) {
+    .layout { flex-direction: row; padding: 12px; gap: 12px; }
+    nav { width: 132px; flex: 0 0 132px; position: sticky; top: 12px; padding: 12px 8px; }
+    nav h4 { font-size: 12px; margin-bottom: 8px; }
+    nav a { font-size: 12px; padding: 4px 6px; }
+    main { padding: 18px 14px; }
+  }
+  @media print {
+    body { background: #fff; }
+    nav { display: none; }
+    .layout { display: block; padding: 0; }
+    main { border: none; padding: 0; }
+    h2 { break-after: avoid; }
+    table, .card { break-inside: avoid; }
+  }
+
+html{scroll-behavior:smooth;scroll-padding-top:24px}body{overflow-wrap:anywhere}nav{max-height:calc(100vh - 64px);overflow:auto}nav a{line-height:1.6;margin:2px 0}nav a:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:3px}header{margin-bottom:0}header h1{color:var(--ink)}.meta{line-height:1.75}.scope-row{display:flex;flex-wrap:wrap;gap:6px;margin:14px 0}.scope-row .tag-yes{background:var(--accent-soft);color:var(--accent);font-size:11px}.document-actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px;color:#a0a8b3;font-size:12px;margin:14px 0 20px}.document-actions a{color:var(--ink-soft);text-decoration:none}.document-actions a:hover{color:var(--accent);text-decoration:underline}.document-actions button{border:0;background:transparent;color:var(--ink-soft);font:inherit;cursor:pointer;padding:0}.document-actions button:hover{color:var(--accent)}.note p{margin:3px 0}h2,h3{scroll-margin-top:24px}.table-wrap{width:100%;overflow:auto;margin:14px 0}.table-wrap table{margin:0}td,th{min-width:70px}.card-head h3{font-size:15px;line-height:1.65;margin:0;font-weight:600}.card-body>p{margin:12px 0}.card-body>.table-wrap{margin:14px 0}.card-head{border-bottom:1px solid var(--line)}.card-body{padding:4px 16px 14px}blockquote{margin:14px 0;padding:10px 14px;background:#f7f9fc;border-left:3px solid var(--line);color:var(--ink-soft)}pre{margin:16px 0;max-width:100%;tab-size:4}pre code{font-size:inherit;background:none;color:inherit;padding:0}.diagram{margin:18px 0;border:1px solid var(--line);border-radius:var(--radius);background:#fff;padding:18px 12px;text-align:center;overflow:auto}.diagram svg{display:block;max-width:100%;height:auto;margin:auto}.diagram figcaption,.architecture figcaption{font-size:12px;line-height:1.7;color:var(--ink-soft);margin-top:12px}.architecture{margin:18px 0;border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;background:#f5f6f8}.architecture svg{display:block;width:100%;height:auto}.architecture figcaption{text-align:center;margin:0;padding:10px 12px;background:#fff}.footer{display:none}main>h2:first-of-type{margin-top:30px}.decision-list li{margin:0}a{text-underline-offset:3px}ul,ol{padding-left:1.6em}li{margin:5px 0}
+@media(max-width:640px){.layout{display:block;padding:10px}nav{position:static;width:auto;max-height:240px;margin-bottom:12px;padding:14px 16px}nav a{font-size:12px}main{padding:22px 16px 32px}header h1{font-size:23px}.meta{gap:5px 14px}h2{font-size:18px}.lead{padding:14px 16px}.card-body{padding:4px 12px 12px}.card-head{padding:10px 12px}table{font-size:12px}td,th{padding:8px;min-width:68px}.diagram{padding:12px 6px}.document-actions{font-size:11px}}
+@media print{@page{size:A4;margin:16mm 13mm}body{font-size:10pt;line-height:1.7}.document-actions{display:none}.scope-row{display:none}main{border:0;border-radius:0;padding:0}header h1{font-size:20pt}.meta{font-size:9pt}.table-wrap{overflow:visible}table{font-size:8pt}thead{display:table-header-group}td,th{min-width:0;padding:6px}table,.card{break-inside:auto}tr{break-inside:avoid}.card-head{break-after:avoid}h3{break-after:avoid}pre{white-space:pre-wrap;overflow:visible;font-size:8pt}pre code{white-space:pre-wrap;overflow-wrap:anywhere}.diagram,.architecture{break-inside:avoid}.note{font-size:9pt}}
+</style></head><body id="top"><div class="layout"><nav aria-label="文档目录"><h4>目录</h4><a href="#overview">一句话结论</a><a href="#section-1">1 · 修订记录、范围与结论</a><a href="#section-4">2 · 业务对象与概念</a><a href="#section-8">3 · 总体架构</a><a href="#section-11">4 · 用户、部门、角色与数据权限</a><a href="#section-16">5 · 虚拟 Key 设计</a><a href="#section-21">6 · 模型目录与审批</a><a href="#section-27">7 · 统一网关与兼容 API</a><a href="#section-33">8 · 模型降级与可靠性</a><a href="#section-38">9 · 额度、用量与成本账本</a><a href="#section-44">10 · MCP 中心</a><a href="#section-49">11 · Skills 中心</a><a href="#section-54">12 · Chat 会话与执行</a><a href="#section-59">13 · 核心数据模型</a><a href="#section-66">14 · API 清单与关键契约</a><a href="#section-72">15 · 页面与交互</a><a href="#section-76">16 · 工程组织、发布与后台维护</a><a href="#section-77">17 · 审计、监控与验收设计</a><a href="#section-81">18 · 实施顺序与估时</a><a href="#section-84">19 · 关键决策与风险</a><a href="#section-85">20 · 参考依据与验证边界</a></nav><main><header><h1>BLM AI 中台 · 第一版技术方案</h1><div class="meta"><span>项目：blm-ai-platform</span><span>技术路线：Python + FastAPI</span><span>部署：三个 FastAPI 服务</span><span>模型资源：DeepSeek API</span><span>状态：关键范围已确认，参数待补充</span><span>更新：2026-12-19</span></div></header><h2 id="overview">一句话结论</h2><p class="lead"><strong>首期参考 GitHub 底座，直接部署平台网关、认证、MCP 三个 FastAPI 服务，同仓维护、独立运行。</strong>公司统一托管 DeepSeek API 资源，员工通过<strong>本地、飞书、钉钉</strong>登录同一主账号，以个人虚拟 Key 或 Chat 使用；管理员单级审批使用权，<strong>月度金额预算统一约束消耗</strong>，实际 Token 做统计。</p><p class="scope-row"><span class="tag-yes">三 FastAPI 服务</span> <span class="tag-yes">三种登录</span> <span class="tag-yes">DeepSeek API</span> <span class="tag-yes">管理员审批</span> <span class="tag-yes">月度金额预算</span> <span class="tag-yes">WorkBuddy / Codex</span> <span class="tag-yes">MCP / Skills 示例</span></p><div class="document-actions"><a href="#architecture">查看内嵌架构图</a><span>·</span><button type="button" onclick="window.print()">打印 / 另存为 PDF</button></div>
+<div class="note">
+<p>初稿：2026-12-18｜更新：2026-12-19｜状态：关键范围已确认，参数待补充｜项目：<code class="inline-code">C:/IdeaProject/blm-ai-platform</code>
+核心定位：公司统一采购与托管 AI 资源，员工以个人虚拟 Key 或内部 Chat 使用，平台统一审批、授权、计量和审计
+本方案按最新需求重新定义第一阶段；此前“WMS 出库助手先行”的排期不再作为当前首期范围</p>
+</div>
+<h2 id="section-1">1. 修订记录、范围与结论</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>设计版本</th>
+<th>日期</th>
+<th>修订人</th>
+<th>内容</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>V0.1 草案</td>
+<td>2026-12-18</td>
+<td>Codex</td>
+<td>首期调整为网关、模型审批、模型降级、MCP、Skills、Chat、用户与数据权限</td>
+</tr>
+<tr>
+<td>V0.1 决策更新</td>
+<td>2026-12-19</td>
+<td>Codex</td>
+<td>确认本地/飞书/钉钉登录、DeepSeek API、管理员单级审批、月度金额预算，以及 WorkBuddy/Codex 双协议接入目标</td>
+</tr>
+<tr>
+<td>V0.1 架构收敛</td>
+<td>2026-12-19</td>
+<td>Codex</td>
+<td>阶段性单应用建议，已由本轮多服务部署决策替代；统一模型执行链的原则保留</td>
+</tr>
+<tr>
+<td>V0.1 多服务定稿</td>
+<td>2026-12-19</td>
+<td>Codex</td>
+<td>首期参考 GitHub 底座部署平台网关、认证、MCP 三个 FastAPI 服务；明确内部契约、数据归属、故障隔离、发布及后续演进</td>
+</tr>
+<tr><td>V0.1 命名与文档归一</td><td>2026-12-19</td><td>Codex</td><td>项目统一命名 blm-ai-platform；根目录仅保留最新 HTML，图件内嵌，历史文件归档至项目外</td></tr>
+</tbody></table></div>
+<p><strong>第一版先做公司 AI 资源与使用平台。员工拿到一个虚拟 Key，就能在批准范围内使用公司的模型资源；也可以直接在平台 Chat 中使用。两条入口共用员工身份、模型授权和额度。</strong></p>
+<h3 id="section-2">1.1 已确定与建议</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>类型</th>
+<th>内容</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>已确定</td>
+<td>独立工程与部署；Python + FastAPI；内部员工；长期由用户维护</td>
+</tr>
+<tr>
+<td>已确定</td>
+<td>首期直接采用多个 FastAPI 服务；按 GitHub 底座划分平台网关、认证、MCP 三个核心服务，同仓维护、独立进程部署</td>
+</tr>
+<tr>
+<td>已确定</td>
+<td>首期包含网关、模型审批、降级、MCP、Skills、Chat、用户和数据权限</td>
+</tr>
+<tr>
+<td>已确定</td>
+<td>公司统一管理 AI 资源，向员工分配个人虚拟 Key</td>
+</tr>
+<tr>
+<td>已确定</td>
+<td>不依赖 WMS 内 ai-all 的实现，参考 GitHub 项目的平台设计</td>
+</tr>
+<tr>
+<td>设计建议</td>
+<td>“模型审批”指模型使用权、额度、有效期及允许降级范围的审批；不逐条审批聊天消息</td>
+</tr>
+<tr>
+<td>设计建议</td>
+<td>默认每人一个有效个人 Key；审批按员工授权，不按每个模型额外发 Key</td>
+</tr>
+<tr>
+<td>已确定</td>
+<td>同时支持本地账号、飞书和钉钉登录，绑定同一平台员工身份</td>
+</tr>
+<tr>
+<td>已确定</td>
+<td>首期公司模型资源为 DeepSeek API；具体发布型号及主备组合待选定</td>
+</tr>
+<tr>
+<td>已确定</td>
+<td>员工模型使用申请采用管理员单级审批</td>
+</tr>
+<tr>
+<td>已确定</td>
+<td>按月管理；实际 Token 做统计，金额预算约束跨模型消耗</td>
+</tr>
+<tr>
+<td>已确定</td>
+<td>模型新增和发布不走审批，仅平台管理员角色允许操作</td>
+</tr>
+<tr>
+<td>已确定</td>
+<td>虚拟 Key 目标客户端包含 WorkBuddy、Codex；实际支持范围须按客户端版本联调</td>
+</tr>
+<tr>
+<td>已确定</td>
+<td>MCP 与 Skills 先提供管理能力，加少量示例验证闭环</td>
+</tr>
+<tr>
+<td>设计建议</td>
+<td>Skills 是经过发布的提示词与工具组合，首期不执行其中任意脚本</td>
+</tr>
+<tr>
+<td>待确认</td>
+<td>登录应用与账号绑定配置、具体模型和备用资源、预算数值/币种、管理员名单、客户端版本、生产资源和数据发送范围</td>
+</tr>
+</tbody></table></div>
+<h3 id="section-3">1.2 首期范围</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>包含</th>
+<th>具体交付</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>统一 AI 网关</td>
+<td>浏览器及外部客户端入口、身份识别、模型可见性、鉴权、限流、额度、追踪</td>
+</tr>
+<tr>
+<td>模型与审批</td>
+<td>厂商凭据托管、逻辑模型目录、部署、使用申请、审批、授权撤销</td>
+</tr>
+<tr>
+<td>模型降级</td>
+<td>已批准后端中的主备切换、能力过滤、流式边界、失败及用量归因</td>
+</tr>
+<tr>
+<td>MCP</td>
+<td>Server 登记、工具发现与发布、工具权限、受控调用、执行记录</td>
+</tr>
+<tr>
+<td>Skills</td>
+<td>技能目录、版本、发布、使用授权、注入 Chat 的受控执行上下文</td>
+</tr>
+<tr>
+<td>Chat</td>
+<td>会话、消息、模型选择、Skill 选择、工具调用、流式响应与历史</td>
+</tr>
+<tr>
+<td>用户及权限</td>
+<td>用户、部门、角色、操作权限、本人/部门/公司数据范围</td>
+</tr>
+<tr>
+<td>最小运营能力</td>
+<td>实际用量、估算成本、额度、调用记录、审批和配置审计</td>
+</tr>
+</tbody></table></div>
+<p>首期暂不建设共享 RAG、WMS 专业助手、复杂多 Agent、任意脚本运行、业务写工具、全功能工作流编辑器和计费收费系统。保留后续接入边界，不先建空模块。</p>
+<h2 id="section-4">2. 业务对象与概念</h2>
+<h3 id="section-5">2.1 “公司的 Token”是什么</h3>
+<p>这里的 Token 指模型消耗的输入/输出计量单位，对应公司采购的 API 资源或账单；不是员工登录 Token，也不是可以按字面转发给每个人的厂商密钥。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>对象</th>
+<th>含义</th>
+<th>谁能看到</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>厂商 API Key</td>
+<td>公司向模型服务商调用模型的凭据</td>
+<td>仅平台服务端托管；管理员录入不回显</td>
+</tr>
+<tr>
+<td>员工虚拟 Key</td>
+<td>中台颁发的个人调用凭据</td>
+<td>员工首次领取或轮换时看一次</td>
+</tr>
+<tr>
+<td>平台会话</td>
+<td>内部 Chat 与管理界面登录态</td>
+<td>浏览器安全 Cookie，不当作厂商凭据</td>
+</tr>
+<tr>
+<td>模型使用授权</td>
+<td>员工可使用的逻辑模型、额度、有效期、路由版本</td>
+<td>本人及具有对应管理权限的人</td>
+</tr>
+<tr>
+<td>Token 用量</td>
+<td>输入、输出及厂商细分计量</td>
+<td>本人查看；按权限聚合</td>
+</tr>
+<tr>
+<td>使用额度</td>
+<td>平台允许消耗的上限</td>
+<td>平台策略，不改变公司厂商真实余额</td>
+</tr>
+</tbody></table></div>
+<h3 id="section-6">2.2 关键业务关系</h3>
+<p>公司 → 部门 → 员工；员工 → 个人虚拟 Key；员工 → 申请 → 审批 → 模型授权；逻辑模型 → 已发布路由版本 → 多个真实部署 → 厂商凭据；Chat → 运行 → 多次模型尝试/工具调用 → 用量明细。</p>
+<p>同一员工可以申请多个模型，仍使用同一个个人 Key。权限撤销或额度耗尽后，该 Key 不能继续调用对应模型。</p>
+<h3 id="section-7">2.3 员工使用示例</h3>
+<ol>
+<li>公司管理员配置模型资源并发布 <code class="inline-code">general-chat</code>。</li>
+<li>员工登录，进入“我的 Key”完成首次领取。</li>
+<li>员工申请 <code class="inline-code">general-chat</code> 使用权及月度额度。</li>
+<li>审批人批准后生成授权，Key 无需更换。</li>
+<li>员工在平台 Chat 使用，或将 Base URL 和虚拟 Key 配置到已支持的客户端。</li>
+<li>所有调用经中台转发，归到同一个员工额度与账本。</li>
+<li>员工能看剩余额度和自己的调用；管理员按管理范围看使用统计。</li>
+</ol>
+<p>只有 Key 而未获模型授权时拒绝调用；拿到 Key 不等于拥有公司所有模型。</p>
+<h2 id="section-8">3. 总体架构</h2>
+<figure id="architecture" class="architecture"><svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1340" viewBox="0 0 1600 1340" role="img" aria-labelledby="v01multi1-title v01multi1-desc"><title id="v01multi1-title">BLM AI 中台 V0.1 多 FastAPI 服务总体架构</title><desc id="v01multi1-desc">平台网关、认证服务、MCP 网关三个 FastAPI 应用，同仓共享工程底座，各自独立部署；模型授权和预算账本归平台，身份归认证，工具归 MCP。</desc><defs><marker id="v01multi1-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#779aaf"/></marker></defs><g font-family="Microsoft YaHei, PingFang SC, Arial, sans-serif"><rect x="0" y="0" width="1600" height="1340" rx="0" fill="#f5f6f8" stroke="#f5f6f8"/>
+<rect x="0" y="0" width="1600" height="140" rx="0" fill="#f0f3f8" stroke="#f0f3f8"/>
+<text x="44" y="36" fill="#5b6675" font-size="15" font-weight="600">BLM AI PLATFORM / MULTI-SERVICE FOUNDATION</text>
+<text x="44" y="89" fill="#1f2733" font-size="38" font-weight="700">BLM AI 中台 · 多服务基础架构</text>
+<text x="46" y="120" fill="#5b6675" font-size="19" font-weight="400">同仓共享工程底座 · 三个 FastAPI 服务独立部署 · 一个对外业务入口</text>
+<rect x="1290" y="33" width="258" height="32" rx="16" fill="#2563eb" stroke="#2563eb"/>
+<text x="1306" y="55" fill="#fff" font-size="17" font-weight="600">V0.1 / Python + FastAPI</text>
+<text x="44" y="177" fill="#1f2733" font-size="22" font-weight="700">01  统一访问入口</text>
+<rect x="44" y="197" width="1512" height="95" rx="14" fill="#fff" stroke="#e2e6ec"/>
+<text x="68" y="233" fill="#1f2733" font-size="23" font-weight="600">员工工作台 / 管理端</text>
+<text x="68" y="265" fill="#5b6675" font-size="17" font-weight="400">本地 · 飞书 · 钉钉登录</text>
+<text x="570" y="233" fill="#1f2733" font-size="23" font-weight="600">WorkBuddy / Codex</text>
+<text x="570" y="265" fill="#5b6675" font-size="17" font-weight="400">同一个人虚拟 Key · 双协议模型调用</text>
+<text x="1090" y="233" fill="#1f2733" font-size="23" font-weight="600">统一 TLS 域名</text>
+<text x="1090" y="265" fill="#5b6675" font-size="17" font-weight="400">反向代理 / 静态页面 → 平台网关</text>
+<path d="M800 293L800 325" fill="none" stroke="#779aaf" stroke-width="2.5" marker-end="url(#v01multi1-arrow)"/>
+<rect x="44" y="329" width="1512" height="286" rx="16" fill="#eaf1ff" stroke="#b9cff5"/>
+<text x="68" y="371" fill="#1d4ed8" font-size="30" font-weight="700">platform-gateway  :9000</text>
+<text x="925" y="367" fill="#1d4ed8" font-size="21" font-weight="600">FastAPI 服务 01 · 唯一对外业务入口</text>
+<rect x="64" y="393" width="480" height="72" rx="10" fill="#fff" stroke="#dce5f3"/>
+<text x="82" y="421" fill="#1d4ed8" font-size="20" font-weight="600">模型目录 / 路由 / 凭据</text>
+<text x="82" y="447" fill="#5b6675" font-size="16" font-weight="400">平台管理员新增发布 · DeepSeek API</text>
+<rect x="560" y="393" width="480" height="72" rx="10" fill="#fff" stroke="#dce5f3"/>
+<text x="578" y="421" fill="#1d4ed8" font-size="20" font-weight="600">个人 Key / 使用申请 / 审批</text>
+<text x="578" y="447" fill="#5b6675" font-size="16" font-weight="400">单级审批 · 当前模型授权</text>
+<rect x="1056" y="393" width="480" height="72" rx="10" fill="#fff" stroke="#dce5f3"/>
+<text x="1074" y="421" fill="#1d4ed8" font-size="20" font-weight="600">月度预算 / 实际用量 / 结算</text>
+<text x="1074" y="447" fill="#5b6675" font-size="16" font-weight="400">金额预占与结算 · 实际 Token 统计</text>
+<rect x="64" y="479" width="480" height="72" rx="10" fill="#fff" stroke="#dce5f3"/>
+<text x="82" y="507" fill="#1d4ed8" font-size="20" font-weight="600">统一模型执行链 / 降级</text>
+<text x="82" y="533" fill="#5b6675" font-size="16" font-weight="400">Chat 与外部客户端共用同一执行逻辑</text>
+<rect x="560" y="479" width="480" height="72" rx="10" fill="#fff" stroke="#dce5f3"/>
+<text x="578" y="507" fill="#1d4ed8" font-size="20" font-weight="600">Chat / 会话 / Skills</text>
+<text x="578" y="533" fill="#5b6675" font-size="16" font-weight="400">会话隔离 · 已发布技能 · 不执行脚本</text>
+<rect x="1056" y="479" width="480" height="72" rx="10" fill="#fff" stroke="#dce5f3"/>
+<text x="1074" y="507" fill="#1d4ed8" font-size="20" font-weight="600">管理入口 / 审计查询 / 内部代理</text>
+<text x="1074" y="533" fill="#5b6675" font-size="16" font-weight="400">认证与 MCP 路由白名单转发</text>
+<text x="70" y="594" fill="#1d4ed8" font-size="18" font-weight="500">审批决定、模型授权、预算规则本地事务生效；模型预占、尝试和结算由平台唯一管理</text>
+<path d="M420 616L420 671" fill="none" stroke="#779aaf" stroke-width="2.5" marker-end="url(#v01multi1-arrow)"/>
+<path d="M1180 616L1180 671" fill="none" stroke="#779aaf" stroke-width="2.5" marker-end="url(#v01multi1-arrow)"/>
+<text x="455" y="649" fill="#5b6675" font-size="17" font-weight="400">内部 HTTP · 身份 / 当前权限</text>
+<text x="1212" y="649" fill="#5b6675" font-size="16" font-weight="400">内部 HTTP · 工具目录 / 调用</text>
+<rect x="44" y="675" width="748" height="254" rx="16" fill="#fff" stroke="#cbd9ec"/>
+<rect x="812" y="675" width="744" height="254" rx="16" fill="#fff" stroke="#cbd9ec"/>
+<text x="68" y="715" fill="#1d4ed8" font-size="29" font-weight="700">auth-service  :9001</text>
+<text x="558" y="714" fill="#5b6675" font-size="19" font-weight="600">FastAPI 服务 02</text>
+<text x="68" y="755" fill="#1f2733" font-size="21" font-weight="600">本地 / 飞书 / 钉钉登录 · 稳定员工身份绑定</text>
+<text x="68" y="793" fill="#5b6675" font-size="19" font-weight="400">员工 / 部门 / 角色 / 数据范围 / 登录会话</text>
+<text x="68" y="828" fill="#5b6675" font-size="19" font-weight="400">当前主体与权限校验 · 停用 / 撤权及时生效</text>
+<text x="68" y="881" fill="#15803d" font-size="19" font-weight="600">身份数据唯一写入方 · 仅内网开放</text>
+<text x="836" y="715" fill="#1d4ed8" font-size="29" font-weight="700">mcp-gateway  :9002</text>
+<text x="1322" y="714" fill="#5b6675" font-size="19" font-weight="600">FastAPI 服务 03</text>
+<text x="836" y="755" fill="#1f2733" font-size="21" font-weight="600">Server / 工具发现 / Schema / 版本 / ACL</text>
+<text x="836" y="793" fill="#5b6675" font-size="19" font-weight="400">受控工具调用 · 主体复核 · 下游凭据与数据权限</text>
+<text x="836" y="828" fill="#5b6675" font-size="19" font-weight="400">tool_call_id 幂等状态 · 超时核对 · 执行审计</text>
+<text x="836" y="881" fill="#15803d" font-size="19" font-weight="600">工具数据唯一写入方 · 仅内网开放</text>
+<text x="44" y="976" fill="#1f2733" font-size="22" font-weight="700">02  同仓共享工程底座与维护</text>
+<rect x="44" y="995" width="986" height="107" rx="14" fill="#fff" stroke="#e2e6ec"/>
+<rect x="1050" y="995" width="506" height="107" rx="14" fill="#fff" stroke="#e2e6ec"/>
+<text x="68" y="1033" fill="#1f2733" font-size="23" font-weight="600">统一应用工厂 · 配置 · 契约 · 错误 · 日志 · Trace · 数据库迁移</text>
+<text x="68" y="1072" fill="#5b6675" font-size="18" font-weight="400">工程代码复用，每服务独立初始化；共享库不绕过服务边界读写业务数据</text>
+<text x="1074" y="1033" fill="#1f2733" font-size="23" font-weight="600">维护 Worker（普通 Python）</text>
+<text x="1074" y="1072" fill="#5b6675" font-size="17" font-weight="400">受限内部 API · 租约抢占 · 未决用量核对</text>
+<text x="44" y="1143" fill="#1f2733" font-size="22" font-weight="700">03  共享支撑与外部资源</text>
+<rect x="44" y="1163" width="363" height="96" rx="14" fill="#fff" stroke="#e2e6ec"/>
+<text x="62" y="1200" fill="#1f2733" font-size="24" font-weight="600">MySQL</text>
+<text x="62" y="1234" fill="#5b6675" font-size="16" font-weight="400">共库运维 · 按表归属 · 单一写入方</text>
+<rect x="427" y="1163" width="363" height="96" rx="14" fill="#fff" stroke="#e2e6ec"/>
+<text x="445" y="1200" fill="#1f2733" font-size="24" font-weight="600">Redis / 文件存储</text>
+<text x="445" y="1234" fill="#5b6675" font-size="16" font-weight="400">登录态 · 分布式流控 · 版本资料</text>
+<rect x="810" y="1163" width="363" height="96" rx="14" fill="#fff" stroke="#e2e6ec"/>
+<text x="828" y="1200" fill="#1f2733" font-size="24" font-weight="600">DeepSeek API</text>
+<text x="828" y="1234" fill="#5b6675" font-size="16" font-weight="400">仅平台持有模型调用凭据</text>
+<rect x="1193" y="1163" width="363" height="96" rx="14" fill="#fff" stroke="#e2e6ec"/>
+<text x="1211" y="1200" fill="#1f2733" font-size="24" font-weight="600">远程 MCP Server</text>
+<text x="1211" y="1234" fill="#5b6675" font-size="16" font-weight="400">仅经 MCP 网关调用批准工具</text>
+<text x="44" y="1311" fill="#5b6675" font-size="19" font-weight="400">首期三个服务各一个实例；后续独立扩容、增加 WMS 适配器或继续拆分模型执行服务</text></g></svg><figcaption>首期多服务总体架构 · 三个 FastAPI 服务独立部署 · SVG 内嵌，支持离线阅读</figcaption></figure>
+
+<p class="note">总体架构、物理部署、审批、预算、实体关系和服务交互图均已内嵌，本文件可独立离线阅读。</p>
+<h3 id="section-9">3.1 架构说明</h3>
+<p>首期直接采用多 FastAPI 服务，参考 GitHub 的 platform_gateway、auth_service、mcp_gateway 边界，在同一仓库维护三个应用，各自独立启动、部署、监控和扩容。此前单应用起步的建议已被本次决策替代。</p>
+<p>平台网关是员工浏览器、WorkBuddy、Codex 和外部获准 MCP 客户端的统一业务入口。认证与 MCP 服务仅在内部网络开放；反向代理负责 TLS 和静态页面。外部请求不能直接访问内部管理、身份校验或工具执行接口。</p>
+<p>模型网关是 platform-gateway 内的治理模块，模型目录、审批、Key、月度预算、模型执行、Chat 和 Skills 也先归该服务；首期不额外拆出独立模型计费服务或 Agent 服务。业务系统适配器按后续真实接入需求新增，首期不启动空 WMS、Dify、知识库或 RAG 服务。</p>
+<h3 id="multi-3-1">3.2 首期服务与支撑组件</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>部署单元</th>
+<th>建议内网端口</th>
+<th>首期职责</th>
+<th>暴露范围</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>platform-gateway（FastAPI）</td>
+<td>9000</td>
+<td>统一入口、反向代理认证/MCP、虚拟 Key、模型目录、审批、预算、模型执行与降级、Chat、Skills、用量查询</td>
+<td>经 TLS 代理面向员工；只有该服务承担业务入口</td>
+</tr>
+<tr>
+<td>auth-service（FastAPI）</td>
+<td>9001</td>
+<td>本地/飞书/钉钉登录、账号绑定、员工与部门、角色与数据范围、登录会话、当前主体及权限校验</td>
+<td>内部网络；浏览器认证路由经平台转发</td>
+</tr>
+<tr>
+<td>mcp-gateway（FastAPI）</td>
+<td>9002</td>
+<td>Server 与工具目录、发现、Schema、版本与 ACL、发布、工具执行与审计</td>
+<td>内部网络；外部 /mcp 和管理路由经平台转发</td>
+</tr>
+<tr>
+<td>维护任务入口（普通 Python Worker）</td>
+<td>无 HTTP 端口</td>
+<td>平台未决用量、租约与日志核对；调用所属服务维护接口</td>
+<td>同仓独立进程，不计为第四个 FastAPI 服务</td>
+</tr>
+<tr>
+<td>MySQL</td>
+<td>内部数据库端口</td>
+<td>用户、配置、授权、会话、预算、账本和各服务审计</td>
+<td>共用一个实例及逻辑库，按表归属限制写权限</td>
+</tr>
+<tr>
+<td>Redis</td>
+<td>内部缓存端口</td>
+<td>登录会话、分布式限流与并发租约、运行控制通知</td>
+<td>按 auth/platform/mcp 区分键前缀；不作为预算唯一账本</td>
+</tr>
+<tr>
+<td>反向代理 / 静态前端</td>
+<td>TLS 入口</td>
+<td>TLS、静态资源及到 platform-gateway 的路由</td>
+<td>对员工开放一个域名</td>
+</tr>
+</tbody></table></div>
+<p>端口是设计约定，可在部署时调整。建议前端 Vue 3 + TypeScript + Element Plus；Docker Compose 统一编排同仓镜像的不同启动入口，每个服务可单独重启。首期每个 FastAPI 服务先一个实例；多服务不等于每个服务已经高可用。</p>
+<p>厂商凭据只挂载给 platform-gateway；MCP 连接凭据只挂载给 mcp-gateway；身份应用凭据只挂载给 auth-service。Worker 不持有厂商 Key，不能重放模型请求。Skill 资料使用受控文件目录，后续多实例前改为共享存储。首期不引入 Milvus、LangGraph、通用执行沙箱、服务注册中心或分布式事务组件。</p>
+<h3 id="multi-3-2">3.3 服务内部模块与数据归属</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>所属服务</th>
+<th>内部模块</th>
+<th>写入与调用边界</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>auth-service</td>
+<td>identity、organization、rbac、login_sessions</td>
+<td>唯一维护员工、组织、角色、身份绑定与登录状态；向其他服务提供当前主体和权限判断</td>
+</tr>
+<tr>
+<td>platform-gateway</td>
+<td>keys、models、approvals、quotas</td>
+<td>唯一维护个人 Key、模型使用授权、路由和预算账本；审批决定、授权、预算规则与审计在本地事务内生效</td>
+</tr>
+<tr>
+<td>platform-gateway</td>
+<td>gateway、chat、skills</td>
+<td>Chat 与兼容 API 共用模型执行链；Skill 经 Chat 组装，不直连厂商；模型尝试与结算同服务管理</td>
+</tr>
+<tr>
+<td>mcp-gateway</td>
+<td>registry、tool_versions、tool_acl、executor</td>
+<td>唯一维护 MCP 配置、工具版本与工具 ACL，执行时校验主体、范围、Schema 和目标地址</td>
+</tr>
+<tr>
+<td>各 FastAPI 服务</td>
+<td>audit、observability</td>
+<td>在本服务业务事务记录管理审计；拒绝审计使用独立事务；统一 trace_id，可由平台按授权汇总查询</td>
+</tr>
+<tr>
+<td>shared 公共库</td>
+<td>app_factory、settings、errors、contracts、db、logging、security_client</td>
+<td>三个服务复用工程能力和契约定义；不能借公共 ORM 绕过服务边界写其他服务的表</td>
+</tr>
+</tbody></table></div>
+<p>服务内模块直接通过 Python 接口调用；服务间通过版本化 HTTP API 通信。首期共享 MySQL 便于运维，但每类表只有一个业务写入服务；跨服务对象只保存稳定 ID、版本和必要历史快照。不得把共享数据库当作跨服务共享事务，也不通过跨服务 ORM 导航隐式读写对方表。</p>
+<h3 id="section-3-added-2">3.4 首期物理部署图</h3>
+<figure class="diagram"><svg aria-roledescription="flowchart-v2" role="graphics-document document" viewBox="-43 -8 833.67236328125 518.0540466308594" style="max-width: 833.67236328125px;" xmlns="http://www.w3.org/2000/svg" width="100%" id="v01multi2-multiservice-diagram-0"><style>#v01multi2-multiservice-diagram-0{font-family:Microsoft YaHei,Arial,sans-serif;font-size:17px;fill:#1f2733;}#v01multi2-multiservice-diagram-0 .error-icon{fill:hsl(40, 100%, 100%);}#v01multi2-multiservice-diagram-0 .error-text{fill:#000000;stroke:#000000;}#v01multi2-multiservice-diagram-0 .edge-thickness-normal{stroke-width:2px;}#v01multi2-multiservice-diagram-0 .edge-thickness-thick{stroke-width:3.5px;}#v01multi2-multiservice-diagram-0 .edge-pattern-solid{stroke-dasharray:0;}#v01multi2-multiservice-diagram-0 .edge-pattern-dashed{stroke-dasharray:3;}#v01multi2-multiservice-diagram-0 .edge-pattern-dotted{stroke-dasharray:2;}#v01multi2-multiservice-diagram-0 .marker{fill:#779aaf;stroke:#779aaf;}#v01multi2-multiservice-diagram-0 .marker.cross{stroke:#779aaf;}#v01multi2-multiservice-diagram-0 svg{font-family:Microsoft YaHei,Arial,sans-serif;font-size:17px;}#v01multi2-multiservice-diagram-0 .label{font-family:Microsoft YaHei,Arial,sans-serif;color:#1f2733;}#v01multi2-multiservice-diagram-0 .cluster-label text{fill:#000000;}#v01multi2-multiservice-diagram-0 .cluster-label span,#v01multi2-multiservice-diagram-0 p{color:#000000;}#v01multi2-multiservice-diagram-0 .label text,#v01multi2-multiservice-diagram-0 span,#v01multi2-multiservice-diagram-0 p{fill:#1f2733;color:#1f2733;}#v01multi2-multiservice-diagram-0 .node rect,#v01multi2-multiservice-diagram-0 .node circle,#v01multi2-multiservice-diagram-0 .node ellipse,#v01multi2-multiservice-diagram-0 .node polygon,#v01multi2-multiservice-diagram-0 .node path{fill:#eaf1ff;stroke:#93b4ef;stroke-width:1px;}#v01multi2-multiservice-diagram-0 .flowchart-label text{text-anchor:middle;}#v01multi2-multiservice-diagram-0 .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#v01multi2-multiservice-diagram-0 .node .label{text-align:center;}#v01multi2-multiservice-diagram-0 .node.clickable{cursor:pointer;}#v01multi2-multiservice-diagram-0 .arrowheadPath{fill:#0b0b0b;}#v01multi2-multiservice-diagram-0 .edgePath .path{stroke:#779aaf;stroke-width:2.0px;}#v01multi2-multiservice-diagram-0 .flowchart-link{stroke:#779aaf;fill:none;}#v01multi2-multiservice-diagram-0 .edgeLabel{background-color:hsl(100, 100%, 95.8823529412%);text-align:center;}#v01multi2-multiservice-diagram-0 .edgeLabel rect{opacity:0.5;background-color:hsl(100, 100%, 95.8823529412%);fill:hsl(100, 100%, 95.8823529412%);}#v01multi2-multiservice-diagram-0 .labelBkg{background-color:rgba(241.0000000001, 255, 234.0000000001, 0.5);}#v01multi2-multiservice-diagram-0 .cluster rect{fill:#f7f9fc;stroke:#cfe0ff;stroke-width:1px;}#v01multi2-multiservice-diagram-0 .cluster text{fill:#000000;}#v01multi2-multiservice-diagram-0 .cluster span,#v01multi2-multiservice-diagram-0 p{color:#000000;}#v01multi2-multiservice-diagram-0 div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:Microsoft YaHei,Arial,sans-serif;font-size:12px;background:hsl(40, 100%, 100%);border:1px solid hsl(40, 60%, 90%);border-radius:2px;pointer-events:none;z-index:100;}#v01multi2-multiservice-diagram-0 .flowchartTitleText{text-anchor:middle;font-size:18px;fill:#1f2733;}#v01multi2-multiservice-diagram-0 :root{--mermaid-font-family:Microsoft YaHei,Arial,sans-serif;}</style><g><marker orient="auto" markerHeight="12" markerWidth="12" markerUnits="userSpaceOnUse" refY="5" refX="6" viewBox="0 0 10 10" class="marker flowchart" id="v01multi2-multiservice-diagram-0_flowchart-pointEnd"><path style="stroke-width: 1; stroke-dasharray: 1, 0;" class="arrowMarkerPath" d="M 0 0 L 10 5 L 0 10 z"></path></marker><marker orient="auto" markerHeight="12" markerWidth="12" markerUnits="userSpaceOnUse" refY="5" refX="4.5" viewBox="0 0 10 10" class="marker flowchart" id="v01multi2-multiservice-diagram-0_flowchart-pointStart"><path style="stroke-width: 1; stroke-dasharray: 1, 0;" class="arrowMarkerPath" d="M 0 5 L 10 10 L 10 0 z"></path></marker><marker orient="auto" markerHeight="11" markerWidth="11" markerUnits="userSpaceOnUse" refY="5" refX="11" viewBox="0 0 10 10" class="marker flowchart" id="v01multi2-multiservice-diagram-0_flowchart-circleEnd"><circle style="stroke-width: 1; stroke-dasharray: 1, 0;" class="arrowMarkerPath" r="5" cy="5" cx="5"></circle></marker><marker orient="auto" markerHeight="11" markerWidth="11" markerUnits="userSpaceOnUse" refY="5" refX="-1" viewBox="0 0 10 10" class="marker flowchart" id="v01multi2-multiservice-diagram-0_flowchart-circleStart"><circle style="stroke-width: 1; stroke-dasharray: 1, 0;" class="arrowMarkerPath" r="5" cy="5" cx="5"></circle></marker><marker orient="auto" markerHeight="11" markerWidth="11" markerUnits="userSpaceOnUse" refY="5.2" refX="12" viewBox="0 0 11 11" class="marker cross flowchart" id="v01multi2-multiservice-diagram-0_flowchart-crossEnd"><path style="stroke-width: 2; stroke-dasharray: 1, 0;" class="arrowMarkerPath" d="M 1,1 l 9,9 M 10,1 l -9,9"></path></marker><marker orient="auto" markerHeight="11" markerWidth="11" markerUnits="userSpaceOnUse" refY="5.2" refX="-1" viewBox="0 0 11 11" class="marker cross flowchart" id="v01multi2-multiservice-diagram-0_flowchart-crossStart"><path style="stroke-width: 2; stroke-dasharray: 1, 0;" class="arrowMarkerPath" d="M 1,1 l 9,9 M 10,1 l -9,9"></path></marker><g class="root"><g class="clusters"></g><g class="edgePaths"><path marker-end="url(#v01multi2-multiservice-diagram-0_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-E LE-P" id="v01multi2-L-E-P-0" d="M294.836,37L294.836,41.167C294.836,45.333,294.836,53.667,294.836,61.117C294.836,68.567,294.836,75.133,294.836,78.417L294.836,81.7"></path><path marker-end="url(#v01multi2-multiservice-diagram-0_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-P LE-G" id="v01multi2-L-P-G-0" d="M294.836,141L294.836,145.167C294.836,149.333,294.836,157.667,294.836,165.117C294.836,172.567,294.836,179.133,294.836,182.417L294.836,185.7"></path><path marker-end="url(#v01multi2-multiservice-diagram-0_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-G LE-A" id="v01multi2-L-G-A-0" d="M224.002,245L213.071,249.167C202.139,253.333,180.277,261.667,169.346,269.117C158.414,276.567,158.414,283.133,158.414,286.417L158.414,289.7"></path><path marker-end="url(#v01multi2-multiservice-diagram-0_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-G LE-M" id="v01multi2-L-G-M-0" d="M450.347,239.894L485.985,244.912C521.624,249.93,592.902,259.965,628.541,268.266C664.18,276.567,664.18,283.133,664.18,286.417L664.18,289.7"></path><path marker-end="url(#v01multi2-multiservice-diagram-0_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-G LE-V" id="v01multi2-L-G-V-0" d="M365.671,245L376.602,249.167C387.533,253.333,409.396,261.667,420.327,270.533C431.258,279.4,431.258,288.8,431.258,293.5L431.258,298.2"></path><path marker-end="url(#v01multi2-multiservice-diagram-0_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-M LE-T" id="v01multi2-L-M-T-0" d="M669.372,349L670.174,353.167C670.975,357.333,672.578,365.667,673.379,378.621C674.18,391.576,674.18,409.151,674.18,417.939L674.18,426.727"></path><path marker-end="url(#v01multi2-multiservice-diagram-0_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-G LE-D" id="v01multi2-L-G-D-0" d="M139.326,242.517L110.272,247.097C81.217,251.678,23.109,260.839,-5.946,274.086C-35,287.333,-35,304.667,-35,322C-35,339.333,-35,356.667,-23.211,372.559C-11.423,388.452,12.154,402.904,23.943,410.129L35.732,417.355"></path><path marker-end="url(#v01multi2-multiservice-diagram-0_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-A LE-D" id="v01multi2-L-A-D-0" d="M158.414,349L158.414,353.167C158.414,357.333,158.414,365.667,158.414,373.117C158.414,380.567,158.414,387.133,158.414,390.417L158.414,393.7"></path><path marker-end="url(#v01multi2-multiservice-diagram-0_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-M LE-D" id="v01multi2-L-M-D-0" d="M545.688,347.369L524.956,351.807C504.224,356.246,462.761,365.123,418.757,376.336C374.754,387.549,328.211,401.098,304.939,407.873L281.667,414.647"></path></g><g class="edgeLabels"><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><rect height="0" width="0" ry="0" rx="0"></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve"></tspan></text></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><rect height="0" width="0" ry="0" rx="0"></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve"></tspan></text></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><rect height="0" width="0" ry="0" rx="0"></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve"></tspan></text></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><rect height="0" width="0" ry="0" rx="0"></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve"></tspan></text></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><rect height="0" width="0" ry="0" rx="0"></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve"></tspan></text></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><rect height="0" width="0" ry="0" rx="0"></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve"></tspan></text></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><rect height="0" width="0" ry="0" rx="0"></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve"></tspan></text></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><rect height="0" width="0" ry="0" rx="0"></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve"></tspan></text></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><rect height="0" width="0" ry="0" rx="0"></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve"></tspan></text></g></g></g><g class="nodes"><g transform="translate(294.8363037109375, 18.5)" data-id="v01multi2-E" data-node="true" id="v01multi2-flowchart-E-0" class="node default default flowchart-label"><rect height="37" width="281.64794921875" y="-18.5" x="-140.823974609375" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(0, -11)" style="" class="label"><rect></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">员工浏览器 / WorkBuddy / Codex</tspan></text></g></g><g transform="translate(294.8363037109375, 114)" data-id="v01multi2-P" data-node="true" id="v01multi2-flowchart-P-1" class="node default default flowchart-label"><rect height="54" width="170.32373046875" y="-27" x="-85.161865234375" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(0, -19.5)" style="" class="label"><rect></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">统一 TLS 域名</tspan><tspan class="row" x="0" dy="1em" xml:space="preserve">反向代理 / 静态前端</tspan></text></g></g><g transform="translate(294.8363037109375, 218)" data-id="v01multi2-G" data-node="true" id="v01multi2-flowchart-G-3" class="node default default flowchart-label"><rect height="54" width="311.0205078125" y="-27" x="-155.51025390625" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(0, -19.5)" style="" class="label"><rect></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">platform-gateway :9000</tspan><tspan class="row" x="0" dy="1em" xml:space="preserve">Key / 模型 / 审批 / 预算 / Chat / Skills</tspan></text></g></g><g transform="translate(158.414306640625, 322)" data-id="v01multi2-A" data-node="true" id="v01multi2-flowchart-A-5" class="node default default flowchart-label"><rect height="54" width="316.82861328125" y="-27" x="-158.414306640625" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(0, -19.5)" style="" class="label"><rect></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">auth-service :9001</tspan><tspan class="row" x="0" dy="1em" xml:space="preserve">三种登录 / 员工组织 / RBAC / 当前主体</tspan></text></g></g><g transform="translate(664.18017578125, 322)" data-id="v01multi2-M" data-node="true" id="v01multi2-flowchart-M-7" class="node default default flowchart-label"><rect height="54" width="236.984375" y="-27" x="-118.4921875" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(0, -19.5)" style="" class="label"><rect></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">mcp-gateway :9002</tspan><tspan class="row" x="0" dy="1em" xml:space="preserve">工具发现 / 发布 / 授权 / 调用</tspan></text></g></g><g transform="translate(431.25830078125, 322)" data-id="v01multi2-V" data-node="true" id="v01multi2-flowchart-V-9" class="node default default flowchart-label"><rect height="37" width="128.859375" y="-18.5" x="-64.4296875" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(0, -11)" style="" class="label"><rect></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">DeepSeek API</tspan></text></g></g><g transform="translate(674.18017578125, 450.5270233154297)" data-id="v01multi2-T" data-node="true" id="v01multi2-flowchart-T-11" class="node default default flowchart-label"><rect height="37" width="201.59130859375" y="-18.5" x="-100.795654296875" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(0, -11)" style="" class="label"><rect></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">批准的远程 MCP Server</tspan></text></g></g><g transform="translate(158.414306640625, 450.5270233154297)" data-id="v01multi2-D" data-node="true" id="v01multi2-flowchart-D-12" class="node default default flowchart-label"><path transform="translate(-118.1640625,-51.52702702702703)" d="M 0,16.35135135135135 a 118.1640625,16.35135135135135 0,0,0 236.328125 0 a 118.1640625,16.35135135135135 0,0,0 -236.328125 0 l 0,70.35135135135135 a 118.1640625,16.35135135135135 0,0,0 236.328125 0 l 0,-70.35135135135135" style=""></path><g transform="translate(0, -19.5)" style="" class="label"><rect></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">MySQL / Redis</tspan><tspan class="row" x="0" dy="1em" xml:space="preserve">共享基础设施 / 数据归属明确</tspan></text></g></g></g></g></g></svg><figcaption>首期物理部署 · 平台 / 认证 / MCP 三个 FastAPI 服务</figcaption></figure>
+
+<p>图中三个 FastAPI 节点分别部署。平台内部模型执行链共用一个实现；跨到认证与 MCP 才发生内部 HTTP 调用。维护 Worker 通过第 14.6 节内部接口领取和推进维护任务；不另加公开入口。</p>
+<h3 id="section-3-added-3">3.5 GitHub 底座的借鉴与调整</h3>
+<p>以第 20 节固定提交的源码为依据，借鉴服务边界和契约并独立实现；图中部署方式为本平台设计，不代表参考项目已具备全部治理能力。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>参考项目设计</th>
+<th>本平台采用方式</th>
+<th>调整部分</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>platform_gateway、auth_service、mcp_gateway 独立 FastAPI 应用</td>
+<td>首期直接三个服务，同仓共享基础库与一个对外业务入口</td>
+<td>不提前复制尚无实际业务的 IFS、Dify、知识库适配服务</td>
+</tr>
+<tr>
+<td>统一 create_service_app 工厂</td>
+<td>每个服务调用同一个工厂，装配中间件、数据库、认证、审计、健康检查和生命周期</td>
+<td>每进程独立状态；服务只装配自己的路由和所需资源</td>
+</tr>
+<tr>
+<td>SQLAlchemy + Alembic 与 schema 检查</td>
+<td>单独迁移任务执行一次，各服务启动检查 schema</td>
+<td>禁止三个服务启动时分别建表或初始化演示账号</td>
+</tr>
+<tr>
+<td>登录、虚拟 Key 与模型订阅分开</td>
+<td>身份归 auth；Key、模型授权和预算归 platform</td>
+<td>Key scope 只能收窄授权；身份停用必须在实际执行入口生效</td>
+</tr>
+<tr>
+<td>Chat 流式保护与降级模块</td>
+<td>平台 Chat、Chat Completions、Responses 共用模型执行链</td>
+<td>外部兼容路由不能直接调用 Provider 绕过降级和预算</td>
+</tr>
+<tr>
+<td>Token 额度拦截、金额告警</td>
+<td>实际 Token 统计、月度金额预算预占及结算</td>
+<td>不照搬 Token 硬限额，也不把金额告警当硬预算</td>
+</tr>
+<tr>
+<td>MCP 独立治理、轻量 Skill 模板</td>
+<td>MCP 独立服务；Skills 先在平台服务提供管理和 Chat 组装</td>
+<td>增加工具版本、ACL；不执行 Skill 中的任意脚本</td>
+</tr>
+</tbody></table></div>
+<p>首期关键取舍是：身份与工具执行独立部署，模型使用审批与预算结算保持同一服务，减少不必要的跨服务一致性问题。</p>
+<h2 id="section-11">4. 用户、部门、角色与数据权限</h2>
+<h3 id="section-12">4.1 用户模块</h3>
+<p>首期同时提供本地账号、飞书、钉钉三种登录方式，并提供用户启用/停用、部门归属、角色分配、模型授权、个人 Key 状态、用量查看。</p>
+<p>三种方式统一绑定平台内部稳定 user_id。一个员工通过不同入口登录，仍是同一主账号、同一有效个人 Key、同一用量和预算；第三方登录主体不能成为新的额度身份。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>登录方式</th>
+<th>首期实现边界</th>
+<th>上线前配置</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>本地账号</td>
+<td>管理员创建账号，首次设置/重置密码，密码单向哈希保存，登录会话可撤销</td>
+<td>初始管理员、账号命名及密码策略</td>
+</tr>
+<tr>
+<td>飞书登录</td>
+<td>对接公司飞书应用，服务端处理授权回调并验证身份，再关联平台员工</td>
+<td>公司应用标识、允许租户/组织、回调域名、必要身份权限；Secret 安全配置</td>
+</tr>
+<tr>
+<td>钉钉登录</td>
+<td>对接公司钉钉应用，服务端验证授权结果，再关联平台员工</td>
+<td>公司应用标识、允许组织、回调域名、必要身份权限；Secret 安全配置</td>
+</tr>
+</tbody></table></div>
+<p>本方案不要求在聊天中提供 Secret。飞书/钉钉已登录不自动代表属于本公司；必须验证允许的组织并完成员工准入。第三方 Token 不用于绕过平台停用、审批或预算。</p>
+<p>账号绑定建议：管理员预建主账号与绑定关系，或员工在已认证主账号下完成第三方账号绑定。禁止仅凭同名、同邮箱或前端传入 user_id 自动合并；外部身份唯一键包含 provider + 应用/组织作用域 + external_subject。同一外部身份不能绑定多个员工。解绑不能删除历史用量；绑定和解绑均审计。</p>
+<p>首期建议平台部门与角色由管理员维护，飞书/钉钉仅承担登录与账号关联；是否同步两边通讯录、以哪个组织为准仍需确定，不因支持登录默认建设两套全量通讯录同步。</p>
+<p>停用员工后：新会话和 Key 调用立即拒绝，撤销登录会话、限制未开始的运行；进行中的请求尽力取消，已发生用量继续归账。员工离职不删除历史审计。</p>
+<h3 id="section-13">4.2 初始角色建议</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>角色</th>
+<th>操作职责</th>
+<th>默认数据范围</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>员工</td>
+<td>申请模型、领取 Key、Chat、使用已授权工具和 Skills</td>
+<td>本人</td>
+</tr>
+<tr>
+<td>部门负责人</td>
+<td>查看授权部门的额度和聚合用量；首期不默认授予模型审批权</td>
+<td>明确管理的部门</td>
+</tr>
+<tr>
+<td>AI 资源管理员</td>
+<td>被授权的 MCP/Skills 管理及模型配置元数据查看；无平台管理员角色时不能新增和发布模型</td>
+<td>被授权资源元数据</td>
+</tr>
+<tr>
+<td>平台管理员</td>
+<td>用户、角色、部门、全局策略、模型新增/发布，以及首期单级使用申请审批</td>
+<td>公司配置，不默认读所有聊天正文</td>
+</tr>
+<tr>
+<td>审计员</td>
+<td>查询审计与用量、查看授权的故障摘要</td>
+<td>授权审计范围；正文需单独许可</td>
+</tr>
+</tbody></table></div>
+<p>角色可以兼任，但审批范围、配置管理和正文读取是不同权限。不能以“管理员”为理由绕过公司预算或员工使用授权。</p>
+<p>模型创建/发布入口后端必须校验平台管理员角色，不能只隐藏按钮，也不能仅凭其他角色拥有通用资源写权限放行。平台管理员新增/发布模型直接生效，不生成待审批工单；契约、能力、价格和端点配置校验仍需执行并留下发布记录。</p>
+<h3 id="section-14">4.3 权限模型</h3>
+<p>RBAC 决定能执行什么操作；数据范围决定作用于哪些对象。动作码示例：<code class="inline-code">model:apply</code>、<code class="inline-code">model:approve</code>、<code class="inline-code">model:manage</code>、<code class="inline-code">key:rotate:self</code>、<code class="inline-code">mcp:tool:invoke</code>、<code class="inline-code">skill:publish</code>、<code class="inline-code">chat:read:self</code>、<code class="inline-code">usage:read:department</code>、<code class="inline-code">chat:content:audit</code>。</p>
+<p>有效权限 = 角色动作 ∩ 用户当前数据范围 ∩ 资源 ACL ∩ 当前模型授权 ∩ 凭据 scope。各项不适用时按对象定义，不因空配置自动放行。</p>
+<h3 id="section-15">4.4 数据权限矩阵</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>对象</th>
+<th>员工</th>
+<th>部门负责人</th>
+<th>平台/资源管理员</th>
+<th>审计员</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>用户资料</td>
+<td>本人必要资料</td>
+<td>管理范围内必要资料</td>
+<td>按用户管理权限</td>
+<td>授权范围</td>
+</tr>
+<tr>
+<td>模型申请</td>
+<td>本人申请</td>
+<td>默认不审批，不默认看他人申请正文</td>
+<td>平台管理员单级审批；其他管理角色不自动取得审批权</td>
+<td>元数据只读</td>
+</tr>
+<tr>
+<td>虚拟 Key</td>
+<td>本人领取/轮换，随后仅看掩码</td>
+<td>不查看明文</td>
+<td>可吊销，不恢复员工明文</td>
+<td>只看状态与操作记录</td>
+</tr>
+<tr>
+<td>模型目录</td>
+<td>申请可见目录及可用状态</td>
+<td>同左</td>
+<td>管理已分配资源</td>
+<td>配置元数据</td>
+</tr>
+<tr>
+<td>用量</td>
+<td>本人明细</td>
+<td>部门聚合，明细另授予</td>
+<td>按管理范围</td>
+<td>授权范围</td>
+</tr>
+<tr>
+<td>会话与消息</td>
+<td>本人</td>
+<td>默认无权读下属正文</td>
+<td>默认无权读正文</td>
+<td>有审计正文权限且记录目的才可读</td>
+</tr>
+<tr>
+<td>MCP/Skills</td>
+<td>已发布且 ACL 可见</td>
+<td>同左</td>
+<td>管理被授权资源</td>
+<td>发布与调用记录</td>
+</tr>
+</tbody></table></div>
+<p>所有查询在后端生成过滤条件，列表、详情、统计、导出和 SSE 保持一致。客户端提交的 company_id/dept_id/user_id 不能替代服务端身份。首期一个公司组织，也保留 company_id 隔离，暂不做公司入驻/计费等 SaaS 能力。</p>
+<p>部门调动后，管理列表按当前职责变化；历史用量保留“消耗时部门”用于成本归因。用户不能通过调部门重置月度个人额度。离职或角色回收后重新校验历史读取权限。</p>
+<h2 id="section-16">5. 虚拟 Key 设计</h2>
+<section class="card"><div class="card-head"><h3 id="section-17">5.1 Key 生命周期</h3></div><div class="card-body">
+<p>用户建立 → 可领取个人 Key → 员工首次领取 → active → rotated/revoked/expired。建议 Key 有效期作为公司策略可配置，具体天数待确认。</p>
+<p>虚拟 Key 形式示意：<code class="inline-code">vk_corp_&lt;public_id&gt;.&lt;random_secret&gt;</code>。这是格式设计，不是真实 Key。随机部分由安全随机源生成至少 32 字节，数据库只存 SHA-256 摘要及公开定位 ID，不存可恢复的员工明文。</p>
+<p>员工只在首次领取或轮换响应看到明文一次；响应不缓存，不进入分析日志。丢失后轮换，不能“找回 Key”。管理者可撤销，但不能代替员工读取明文。首次领取和轮换都要求有效登录态。</p>
+</div></section><section class="card"><div class="card-head"><h3 id="section-18">5.2 每人一个有效 Key</h3></div><div class="card-body">
+<ul>
+<li>首期一个有效个人 Key 绑定一个用户，不按模型分别发 Key。</li>
+<li>user.primary_key_id 是当前有效指针；领取/轮换锁定用户行，创建新 Key 并原子吊销旧 Key。</li>
+<li>轮换默认立即替换，无无限期双 Key 并存窗口。</li>
+<li>领取/轮换命令以 user_id+request_key 持久化幂等记录；重试不再次轮换、不重新返回旧明文。响应丢失后由员工发起新的显式轮换，避免网络重试使刚领取的 Key 再次失效。</li>
+<li>Key scope 默认仅 <code class="inline-code">models:invoke</code>；调用 MCP 需要另外授予 <code class="inline-code">mcp:invoke</code> 及具体工具授权。</li>
+<li>不能用员工 Key 管理用户、审批申请或修改模型资源。</li>
+<li>不开放自助无限创建 Key，避免多 Key 分散额度与责任。</li>
+</ul>
+</div></section><section class="card"><div class="card-head"><h3 id="section-19">5.3 浏览器 Chat 与 Key 调用</h3></div><div class="card-body">
+<p>浏览器使用安全登录会话，不在前端持久化个人虚拟 Key。网关将两种认证统一为 <code class="inline-code">UserPrincipal</code>，二者都走相同的模型授权、员工额度和审计。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>操作</th>
+<th>影响</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>吊销一个虚拟 Key</td>
+<td>阻止该 Key 后续 API/MCP 调用；不会自动等于禁用员工浏览器会话</td>
+</tr>
+<tr>
+<td>撤销某模型授权</td>
+<td>Key 和 Chat 均不能再用该模型</td>
+</tr>
+<tr>
+<td>停用员工</td>
+<td>Key 和 Chat 全部拒绝</td>
+</tr>
+<tr>
+<td>用尽员工额度</td>
+<td>Key 和 Chat 均停止产生新的受限资源调用</td>
+</tr>
+</tbody></table></div>
+<p>这一区分必须体现在管理界面，避免管理员以为“撤销 Key”就停止了员工所有 AI 使用。</p>
+</div></section><section class="card"><div class="card-head"><h3 id="section-20">5.4 每次请求的 Key 校验</h3></div><div class="card-body">
+<p>定位公开 ID → 恒定时间比较摘要 → 校验当前主 Key、状态和有效期 → 校验员工与公司状态 → 解析 Key scope → 查询当前授权与额度 → 执行。</p>
+<p>首期 platform-gateway 每次读取本服务的权威 Key 状态，并通过 auth-service 内部接口检查当前员工状态及权限版本，避免跨服务本地缓存导致撤销延迟。认证服务不可达时拒绝新的受限调用，不将旧身份缓存当作有效授权。明确瓶颈后才评估带版本与失效传播的缓存。</p>
+</div></section><h2 id="section-21">6. 模型目录与审批</h2>
+<section class="card"><div class="card-head"><h3 id="section-22">6.1 模型资源结构</h3></div><div class="card-body">
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>对象</th>
+<th>示例</th>
+<th>作用</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>厂商</td>
+<td>vendor_a</td>
+<td>凭据引用、固定端点、允许数据等级</td>
+</tr>
+<tr>
+<td>真实部署</td>
+<td>general_primary</td>
+<td>真实模型标识、能力、上下文、价格配置、健康状态</td>
+</tr>
+<tr>
+<td>逻辑模型</td>
+<td>general-chat</td>
+<td>员工可申请和客户端调用的稳定名称</td>
+</tr>
+<tr>
+<td>路由版本</td>
+<td>general-chat@v1</td>
+<td>主部署及允许备用部署、能力约束、超时与费用约束</td>
+</tr>
+<tr>
+<td>使用授权</td>
+<td>employee + general-chat</td>
+<td>批准路由版本、额度、期限和状态</td>
+</tr>
+</tbody></table></div>
+<p>员工调用逻辑模型，厂商模型标识由网关解析。首期模型供应商已确定为 DeepSeek API；管理员可发布通用对话、代码/工具调用等实际需要的逻辑模型，具体真实型号、参数与价格版本实施前选定，不把逻辑模型名称当作已采购型号。</p>
+<p>DeepSeek 公司 API Key 只由平台服务端持有，员工客户端填个人虚拟 Key 和公司网关地址，不直填公司 DeepSeek Key。平台管理员新增和发布模型无审批流程；员工使用该模型仍需单级申请审批，二者分开。</p>
+</div></section><section class="card"><div class="card-head"><h3 id="section-23">6.2 审批内容</h3></div><div class="card-body">
+<p>申请表：逻辑模型、用途、预计使用量、申请月度金额额度、有效期；管理员可以调整批准金额额度与期限。实际 Token 用于统计，首期不额外设置员工月度 Token 硬额度。平台展示模型的数据发送范围和可降级后端，避免员工不知道数据可能流向哪里。</p>
+<p>审批批准的是使用权，不是厂商 Key，也不逐条审批对话。批准额度是上限，不是保证一定可以消费的预分配余额；公司或部门共享上限先耗尽时，员工仍需停止。</p>
+</div></section><section class="card"><div class="card-head"><h3 id="section-24">6.3 审批状态与流程</h3></div><div class="card-body">
+<figure class="diagram"><svg aria-roledescription="flowchart-v2" role="graphics-document document" viewBox="-8 -8 1158.859375 140" style="max-width: 1158.859375px;" xmlns="http://www.w3.org/2000/svg" width="100%" id="v01multi3-multiservice-diagram-1"><style>#v01multi3-multiservice-diagram-1{font-family:Microsoft YaHei,Arial,sans-serif;font-size:17px;fill:#1f2733;}#v01multi3-multiservice-diagram-1 .error-icon{fill:hsl(40, 100%, 100%);}#v01multi3-multiservice-diagram-1 .error-text{fill:#000000;stroke:#000000;}#v01multi3-multiservice-diagram-1 .edge-thickness-normal{stroke-width:2px;}#v01multi3-multiservice-diagram-1 .edge-thickness-thick{stroke-width:3.5px;}#v01multi3-multiservice-diagram-1 .edge-pattern-solid{stroke-dasharray:0;}#v01multi3-multiservice-diagram-1 .edge-pattern-dashed{stroke-dasharray:3;}#v01multi3-multiservice-diagram-1 .edge-pattern-dotted{stroke-dasharray:2;}#v01multi3-multiservice-diagram-1 .marker{fill:#779aaf;stroke:#779aaf;}#v01multi3-multiservice-diagram-1 .marker.cross{stroke:#779aaf;}#v01multi3-multiservice-diagram-1 svg{font-family:Microsoft YaHei,Arial,sans-serif;font-size:17px;}#v01multi3-multiservice-diagram-1 .label{font-family:Microsoft YaHei,Arial,sans-serif;color:#1f2733;}#v01multi3-multiservice-diagram-1 .cluster-label text{fill:#000000;}#v01multi3-multiservice-diagram-1 .cluster-label span,#v01multi3-multiservice-diagram-1 p{color:#000000;}#v01multi3-multiservice-diagram-1 .label text,#v01multi3-multiservice-diagram-1 span,#v01multi3-multiservice-diagram-1 p{fill:#1f2733;color:#1f2733;}#v01multi3-multiservice-diagram-1 .node rect,#v01multi3-multiservice-diagram-1 .node circle,#v01multi3-multiservice-diagram-1 .node ellipse,#v01multi3-multiservice-diagram-1 .node polygon,#v01multi3-multiservice-diagram-1 .node path{fill:#eaf1ff;stroke:#93b4ef;stroke-width:1px;}#v01multi3-multiservice-diagram-1 .flowchart-label text{text-anchor:middle;}#v01multi3-multiservice-diagram-1 .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#v01multi3-multiservice-diagram-1 .node .label{text-align:center;}#v01multi3-multiservice-diagram-1 .node.clickable{cursor:pointer;}#v01multi3-multiservice-diagram-1 .arrowheadPath{fill:#0b0b0b;}#v01multi3-multiservice-diagram-1 .edgePath .path{stroke:#779aaf;stroke-width:2.0px;}#v01multi3-multiservice-diagram-1 .flowchart-link{stroke:#779aaf;fill:none;}#v01multi3-multiservice-diagram-1 .edgeLabel{background-color:hsl(100, 100%, 95.8823529412%);text-align:center;}#v01multi3-multiservice-diagram-1 .edgeLabel rect{opacity:0.5;background-color:hsl(100, 100%, 95.8823529412%);fill:hsl(100, 100%, 95.8823529412%);}#v01multi3-multiservice-diagram-1 .labelBkg{background-color:rgba(241.0000000001, 255, 234.0000000001, 0.5);}#v01multi3-multiservice-diagram-1 .cluster rect{fill:#f7f9fc;stroke:#cfe0ff;stroke-width:1px;}#v01multi3-multiservice-diagram-1 .cluster text{fill:#000000;}#v01multi3-multiservice-diagram-1 .cluster span,#v01multi3-multiservice-diagram-1 p{color:#000000;}#v01multi3-multiservice-diagram-1 div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:Microsoft YaHei,Arial,sans-serif;font-size:12px;background:hsl(40, 100%, 100%);border:1px solid hsl(40, 60%, 90%);border-radius:2px;pointer-events:none;z-index:100;}#v01multi3-multiservice-diagram-1 .flowchartTitleText{text-anchor:middle;font-size:18px;fill:#1f2733;}#v01multi3-multiservice-diagram-1 :root{--mermaid-font-family:Microsoft YaHei,Arial,sans-serif;}</style><g><marker orient="auto" markerHeight="12" markerWidth="12" markerUnits="userSpaceOnUse" refY="5" refX="6" viewBox="0 0 10 10" class="marker flowchart" id="v01multi3-multiservice-diagram-1_flowchart-pointEnd"><path style="stroke-width: 1; stroke-dasharray: 1, 0;" class="arrowMarkerPath" d="M 0 0 L 10 5 L 0 10 z"></path></marker><marker orient="auto" markerHeight="12" markerWidth="12" markerUnits="userSpaceOnUse" refY="5" refX="4.5" viewBox="0 0 10 10" class="marker flowchart" id="v01multi3-multiservice-diagram-1_flowchart-pointStart"><path style="stroke-width: 1; stroke-dasharray: 1, 0;" class="arrowMarkerPath" d="M 0 5 L 10 10 L 10 0 z"></path></marker><marker orient="auto" markerHeight="11" markerWidth="11" markerUnits="userSpaceOnUse" refY="5" refX="11" viewBox="0 0 10 10" class="marker flowchart" id="v01multi3-multiservice-diagram-1_flowchart-circleEnd"><circle style="stroke-width: 1; stroke-dasharray: 1, 0;" class="arrowMarkerPath" r="5" cy="5" cx="5"></circle></marker><marker orient="auto" markerHeight="11" markerWidth="11" markerUnits="userSpaceOnUse" refY="5" refX="-1" viewBox="0 0 10 10" class="marker flowchart" id="v01multi3-multiservice-diagram-1_flowchart-circleStart"><circle style="stroke-width: 1; stroke-dasharray: 1, 0;" class="arrowMarkerPath" r="5" cy="5" cx="5"></circle></marker><marker orient="auto" markerHeight="11" markerWidth="11" markerUnits="userSpaceOnUse" refY="5.2" refX="12" viewBox="0 0 11 11" class="marker cross flowchart" id="v01multi3-multiservice-diagram-1_flowchart-crossEnd"><path style="stroke-width: 2; stroke-dasharray: 1, 0;" class="arrowMarkerPath" d="M 1,1 l 9,9 M 10,1 l -9,9"></path></marker><marker orient="auto" markerHeight="11" markerWidth="11" markerUnits="userSpaceOnUse" refY="5.2" refX="-1" viewBox="0 0 11 11" class="marker cross flowchart" id="v01multi3-multiservice-diagram-1_flowchart-crossStart"><path style="stroke-width: 2; stroke-dasharray: 1, 0;" class="arrowMarkerPath" d="M 1,1 l 9,9 M 10,1 l -9,9"></path></marker><g class="root"><g class="clusters"></g><g class="edgePaths"><path marker-end="url(#v01multi3-multiservice-diagram-1_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-A LE-B" id="v01multi3-L-A-B-0" d="M118,62L122.167,62C126.333,62,134.667,62,142.117,62C149.567,62,156.133,62,159.417,62L162.7,62"></path><path marker-end="url(#v01multi3-multiservice-diagram-1_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-B LE-C" id="v01multi3-L-B-C-0" d="M236,62L240.167,62C244.333,62,252.667,62,260.2,62.066C267.734,62.132,274.467,62.264,277.834,62.33L281.201,62.396"></path><path marker-end="url(#v01multi3-multiservice-diagram-1_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-C LE-D" id="v01multi3-L-C-D-0" d="M388.623,44.623L398.603,40.269C408.582,35.916,428.541,27.208,444.721,22.854C460.9,18.5,473.3,18.5,479.5,18.5L485.7,18.5"></path><path marker-end="url(#v01multi3-multiservice-diagram-1_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-C LE-E" id="v01multi3-L-C-E-0" d="M388.623,80.377L398.603,84.564C408.582,88.751,428.541,97.126,448.887,101.313C469.233,105.5,489.967,105.5,500.333,105.5L510.7,105.5"></path><path marker-end="url(#v01multi3-multiservice-diagram-1_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-D LE-F" id="v01multi3-L-D-F-0" d="M659,18.5L663.167,18.5C667.333,18.5,675.667,18.5,683.117,18.5C690.567,18.5,697.133,18.5,700.417,18.5L703.7,18.5"></path><path marker-end="url(#v01multi3-multiservice-diagram-1_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-F LE-G" id="v01multi3-L-F-G-0" d="M890.859,18.5L895.026,18.5C899.193,18.5,907.526,18.5,914.976,18.5C922.426,18.5,928.993,18.5,932.276,18.5L935.559,18.5"></path></g><g class="edgeLabels"><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><rect height="0" width="0" ry="0" rx="0"></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve"></tspan></text></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><rect height="0" width="0" ry="0" rx="0"></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve"></tspan></text></g></g><g transform="translate(448.5, 18.5)" class="edgeLabel"><g transform="translate(-17.5, -11)" class="label"><rect height="22" width="35" ry="0" rx="0"></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">通过</tspan></text></g></g><g transform="translate(448.5, 105.5)" class="edgeLabel"><g transform="translate(-17.5, -11)" class="label"><rect height="22" width="35" ry="0" rx="0"></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">驳回</tspan></text></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><rect height="0" width="0" ry="0" rx="0"></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve"></tspan></text></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><rect height="0" width="0" ry="0" rx="0"></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve"></tspan></text></g></g></g><g class="nodes"><g transform="translate(59, 62)" data-id="v01multi3-A" data-node="true" id="v01multi3-flowchart-A-19" class="node default default flowchart-label"><rect height="37" width="118" y="-18.5" x="-59" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(0, -11)" style="" class="label"><rect></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">员工提交申请</tspan></text></g></g><g transform="translate(202, 62)" data-id="v01multi3-B" data-node="true" id="v01multi3-flowchart-B-20" class="node default default flowchart-label"><rect height="37" width="68" y="-18.5" x="-34" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(0, -11)" style="" class="label"><rect></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">待审批</tspan></text></g></g><g transform="translate(346, 62)" data-id="v01multi3-C" data-node="true" id="v01multi3-flowchart-C-22" class="node default default flowchart-label"><polygon style="" transform="translate(-60,60)" class="label-container" points="60,0 120,-60 60,-120 0,-60"></polygon><g transform="translate(0, -11)" style="" class="label"><rect></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">审批决定</tspan></text></g></g><g transform="translate(575, 18.5)" data-id="v01multi3-D" data-node="true" id="v01multi3-flowchart-D-24" class="node default default flowchart-label"><rect height="37" width="168" y="-18.5" x="-84" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(0, -11)" style="" class="label"><rect></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">事务写入授权和额度</tspan></text></g></g><g transform="translate(575, 105.5)" data-id="v01multi3-E" data-node="true" id="v01multi3-flowchart-E-26" class="node default default flowchart-label"><rect height="37" width="118" y="-18.5" x="-59" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(0, -11)" style="" class="label"><rect></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">记录驳回原因</tspan></text></g></g><g transform="translate(799.9296875, 18.5)" data-id="v01multi3-F" data-node="true" id="v01multi3-flowchart-F-28" class="node default default flowchart-label"><rect height="37" width="181.859375" y="-18.5" x="-90.9296875" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(0, -11)" style="" class="label"><rect></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">Key 与 Chat 均可使用</tspan></text></g></g><g transform="translate(1041.859375, 18.5)" data-id="v01multi3-G" data-node="true" id="v01multi3-flowchart-G-30" class="node default default flowchart-label"><rect height="37" width="202" y="-18.5" x="-101" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(0, -11)" style="" class="label"><rect></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">到期或撤销后拒绝新调用</tspan></text></g></g></g></g></g></svg><figcaption>模型使用申请与审批</figcaption></figure>
+
+<p>申请状态：pending、approved、rejected、cancelled。授权状态：active、revoked、expired、suspended。申请批准事实与授权当前状态分开保存，不因为撤权把过去审批改成未批准。</p>
+</div></section><section class="card"><div class="card-head"><h3 id="section-25">6.4 事务与生效</h3></div><div class="card-body">
+<p>批准时锁定申请并校验 pending、管理员身份与范围、模型仍已发布、路由版本有效、额度未超出管理员可批范围。一个数据库事务内写审批决定、使用授权、金额预算规则和审计事件；任一步失败全部回滚。</p>
+<p>同申请仅允许一次有效审批；重复请求使用决定 request_key 防重复。并发通过/驳回只有一个成功。正常审批不允许自批；只有一个维护者的初始化账号，可通过明确记录的初始化授予基础资源，日常额度提升仍走指定审批人，具体人员待定。</p>
+<p>公司、部门总额度不会因为员工审批自动提高。审批无可用父级预算时需提示，不默默生成无限额度。</p>
+</div></section><section class="card"><div class="card-head"><h3 id="section-26">6.5 路由版本与授权变化</h3></div><div class="card-body">
+<p>授权绑定经批准的路由版本。主备顺序、后端模型或厂商变化生成新路由版本；增加新的数据发送方或能力/价格边界，不能自动扩大旧授权。</p>
+<p>同厂商凭据轮换可保持已批准部署身份，但要审计。紧急禁用部署或模型立即覆盖旧版本授权；不能为了历史可复现继续使用已停用资源。</p>
+</div></section><h2 id="section-27">7. 统一网关与兼容 API</h2>
+<section class="card"><div class="card-head"><h3 id="section-28">7.1 两种接口</h3></div><div class="card-body">
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>类型</th>
+<th>路径</th>
+<th>使用者</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>管理与产品 API</td>
+<td><code class="inline-code">/api/v1/...</code></td>
+<td>平台工作台、管理端</td>
+</tr>
+<tr>
+<td>模型兼容 API</td>
+<td><code class="inline-code">/v1/models</code>、<code class="inline-code">/v1/chat/completions</code>、<code class="inline-code">/v1/responses</code></td>
+<td>WorkBuddy、自定义 Provider 模式的 Codex 等已核验客户端</td>
+</tr>
+<tr>
+<td>MCP 协议入口</td>
+<td><code class="inline-code">/mcp</code></td>
+<td>明确支持并获准的 MCP 客户端</td>
+</tr>
+</tbody></table></div>
+<p>第一版需要同时设计 Chat Completions 与 Responses 两个受控协议入口，不能仅用 Chat Completions 宣称支持 Codex。文件、语音、图片生成、其他供应商协议及任意扩展字段不在首期兼容承诺内；具体协议子集以目标客户端和 DeepSeek 官方能力的交集为准。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>目标入口</th>
+<th>协议与配置</th>
+<th>设计结论及验证边界</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>平台 Chat</td>
+<td>内部产品 API → 统一模型调用模块</td>
+<td>统一授权、预算、消息和工具循环</td>
+</tr>
+<tr>
+<td>WorkBuddy 自定义模型</td>
+<td>公司网关 Base URL + 个人虚拟 Key + 平台逻辑模型；Chat Completions 路径</td>
+<td>官方支持自定义 URL/Key/模型配置；仍需指定客户端版本验证文本、流式和工具调用</td>
+</tr>
+<tr>
+<td>Codex 自定义 Provider</td>
+<td>公司网关 Base URL + 个人虚拟 Key + 平台逻辑模型；Responses 协议</td>
+<td>官方当前 wire_api 为 responses；按支持自定义 Provider 的具体本地客户端验收，不泛化到所有云端执行模式</td>
+</tr>
+</tbody></table></div>
+<p>DeepSeek 官方已提供 Responses API 及 Codex 接入说明，因此首期建议按 Responses 原生路由至 DeepSeek，而不是先自行将 Responses 转译成 Chat Completions。该官方能力是文档证据，不是本中台完成联调的证明。<a href="https://api-docs.deepseek.com/guides/responses_api/">DeepSeek Responses</a>、<a href="https://developers.openai.com/codex/config-reference/">Codex 配置参考</a>、<a href="https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Model">WorkBuddy 模型配置</a></p>
+<p>WorkBuddy/Codex 的客户端本地工具执行与中台 MCP 是不同路径；配置中台推理模型不会自动把客户端 Skills、插件和本地文件操作转为中台执行。只有实际经过公司网关的请求能统一计量；客户端内置模型、其他服务和辅助任务若未配置走公司网关，不声称纳入平台额度。</p>
+</div></section><section class="card"><div class="card-head"><h3 id="section-29">7.2 首期支持子集</h3></div><div class="card-body">
+<ul>
+<li><code class="inline-code">model</code>、文本 <code class="inline-code">messages</code>、<code class="inline-code">stream</code>、有明确适配的输出上限、可映射的 temperature。</li>
+<li><code class="inline-code">n=1</code>；工具能力可用时支持 function tools、tool_choice 和 tool_calls 返回。</li>
+<li>JSON mode / JSON Schema 只有部署明确支持且路由所有候选兼容时才开放。</li>
+<li>不支持的多模态、参数或组合返回明确错误，不静默丢弃。</li>
+<li>不接受 <code class="inline-code">base_url</code>、厂商凭据、公司身份或任意 provider 参数覆盖路由。</li>
+<li><code class="inline-code">GET /v1/models</code> 只返回当前员工已获批、未到期、未停用且 Key scope 允许的模型。</li>
+<li>尚未获批但可申请的模型只在内部资源目录展示，不混入兼容接口可用列表。</li>
+</ul>
+<p>Responses 入口需覆盖目标客户端实际使用的 input/instructions、文本输出、function/custom 工具载荷及结果回填、流式事件顺序、结束/失败状态和 usage 映射；不支持的工具类型必须明确拒绝，不能静默当成已执行。模型/Key/预算校验与 Chat Completions 共用，不新建一套权限账本。</p>
+<p>DeepSeek 当前 Responses 文档说明该接口为无状态：不支持 previous_response_id/conversation 等状态延续能力。首期网关建议跟随无状态约束，由客户端提交必要上下文，不伪造可回取的历史 response ID；目标 Codex 版本若依赖网关未覆盖的状态或压缩能力，需标记兼容缺口并完成适配后才发布支持。Responses 的流以语义事件和 response.completed/incomplete/failed 结束，不套用 Chat Completions 的 <code class="inline-code">[DONE]</code>。<a href="https://api-docs.deepseek.com/guides/responses_api/">DeepSeek 协议边界</a></p>
+<p>输入示例：</p>
+<pre><code class="language-json">{
+  &quot;model&quot;: &quot;general-chat&quot;,
+  &quot;messages&quot;: [{&quot;role&quot;: &quot;user&quot;, &quot;content&quot;: &quot;请帮我整理今天的工作计划&quot;}],
+  &quot;stream&quot;: true,
+  &quot;max_completion_tokens&quot;: 1024
+}
+</code></pre>
+<p>员工只配置公司网关地址与个人虚拟 Key。模型供应商参数映射由适配器负责，不支持的模型参数在发出请求前拒绝。</p>
+</div></section><section class="card"><div class="card-head"><h3 id="section-30">7.3 网关请求链</h3></div><div class="card-body">
+<p>认证 → 主体状态 → 协议/大小校验 → 当前授权 → 资源与数据策略 → 速率/并发 → 预算预占 → 解析已批准路由 → 模型调用 → 实际用量与结算 → 响应与审计。</p>
+<p>每次模型调用都经过 platform-gateway 内同一执行链，包括 Chat、Skills 工具循环、重试和降级。Chat 与 gateway 模块同属平台服务，直接通过 Python 接口调用；访问 auth-service 和 mcp-gateway 使用内部 HTTP。Chat Completions 与 Responses 路由只负责协议适配，共享授权、预算、路由、降级和审计。auth-service、mcp-gateway 和 Worker 不持有厂商模型凭据，不自行直连模型。</p>
+</div></section><section class="card"><div class="card-head"><h3 id="section-31">7.4 请求身份与归因</h3></div><div class="card-body">
+<p>网关生成 request_id、run_id、attempt_id、trace_id。user_id/company_id 由认证结果产生；dept_id 由当前组织归属产生；调用渠道记录 web/api/mcp。客户端提供的 user 字段只能作为非权威标签，不能用于转嫁账单。</p>
+<p>兼容 API 是无状态推理入口，客户端提交完整 messages；默认只保留必要用量元数据，不把它自动创建为可回看的平台 Chat。平台 Chat 才持久化产品会话与消息。</p>
+</div></section><section class="card"><div class="card-head"><h3 id="section-32">7.5 客户端与平台工具执行边界</h3></div><div class="card-body">
+<p>兼容 API 收到客户端定义的 tools 时，模型返回 tool_calls，交给客户端执行；网关不因为工具名字与平台 MCP 一致就代为执行。</p>
+<p>平台 Chat 的工具执行使用经过授权的工具版本 ID，由平台调度 MCP。两条路径分开，防止普通模型 API Key 绕过工具授权。</p>
+</div></section><h2 id="section-33">8. 模型降级与可靠性</h2>
+<section class="card"><div class="card-head"><h3 id="section-34">8.1 降级的范围</h3></div><div class="card-body">
+<p>首期实现明确的主部署 → 最多一个备用部署，最多 2 次上游尝试；SDK 默认重试关闭，避免客户端、SDK、路由三层重试相乘。总调用预算建议 60 秒、首响应预算建议 20 秒，实施前根据真实模型基线调整。</p>
+<p>首期仅确认 DeepSeek API，尚未确认第二个真实部署或备用模型。降级配置和执行能力纳入第一版，但未配置有效兼容备用时明确返回暂不可用，不能把同一单点换一个别名当高可用，也不未经批准引入其他厂商。Chat Completions 与 Responses 候选分别校验协议能力，不能跨不兼容协议盲切。</p>
+<p>备用部署必须同时满足：在批准路由内、当前员工可用、数据发送策略允许、支持当前工具/结构化能力、上下文能容纳请求、价格在批准上限内且剩余额度足够。</p>
+<p>“模型降级”在本方案主要指可用性故障后的切换，不默认代表降低质量或自动换便宜模型。成本路由属于另一个经审批的策略。</p>
+</div></section><section class="card"><div class="card-head"><h3 id="section-35">8.2 触发矩阵</h3></div><div class="card-body">
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>情况</th>
+<th>首期动作</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>明确连接失败、上游可重试 5xx、上游 429</td>
+<td>在预算内尝试批准的备用部署</td>
+</tr>
+<tr>
+<td>首响应前超时</td>
+<td>若允许备用则先完成新预占；原调用用量可能未知，不能假定未计费</td>
+</tr>
+<tr>
+<td>无模型使用权、Key 无效、员工停用</td>
+<td>直接拒绝，不降级</td>
+</tr>
+<tr>
+<td>个人/部门/公司额度不足</td>
+<td>直接拒绝，不切备用绕过</td>
+</tr>
+<tr>
+<td>输入格式错误、上下文超限、不支持参数</td>
+<td>明确错误，不静默删参数或截历史</td>
+</tr>
+<tr>
+<td>内容策略拒绝</td>
+<td>返回拒绝，不为绕过策略切厂商</td>
+</tr>
+<tr>
+<td>厂商凭据无效或配置错误</td>
+<td>标记部署故障并告警；首期不对同凭据无限重试</td>
+</tr>
+<tr>
+<td>已向客户端输出内容、发出工具调用</td>
+<td>不在同一响应中自动切模型拼接输出</td>
+</tr>
+</tbody></table></div>
+</div></section><section class="card"><div class="card-head"><h3 id="section-36">8.3 流式响应</h3></div><div class="card-body">
+<p>以“首个对外可见的内容或工具调用 delta”为切换分界。仅收到空 keepalive 尚未产生可见内容时，可在预算内切换；一旦输出就停止透明降级。</p>
+<p>中途断流标记 partial/interrupted，保留已收到文本和实际可取得用量，提示用户重新发起。用户重新生成是新的运行和消耗，不能宣称免费恢复同一回答。</p>
+<p>可用的流式 usage 经适配器读取；断流未收到最终用量时记 usage_unknown，而不是零。官方兼容协议也提醒中断时可能拿不到最终 usage。<a href="https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events">流式事件说明</a></p>
+</div></section><section class="card"><div class="card-head"><h3 id="section-37">8.4 工具场景</h3></div><div class="card-body">
+<p>tool_calls 未完整接收及 Schema 校验前不执行。工具已执行后不通过重放整个 Chat 运行触发重复工具调用；在下一次模型调用前可重新选合规部署，但仍携带明确的既有工具结果并执行新预算校验。</p>
+<p>记录 requested_model、route_version、actual_deployment、provider_request_id、fallback_reason 和每次 attempt 用量；Chat 显示实际使用模型及是否切换，兼容 API 用诊断响应头和运行记录表达。</p>
+</div></section><h2 id="section-38">9. 额度、用量与成本账本</h2>
+<section class="card"><div class="card-head"><h3 id="section-39">9.1 建议额度口径</h3></div><div class="card-body">
+<p>已确定按月管理，实际 Token 做统计，金额预算约束跨模型消耗。具体实现为：</p>
+<ol>
+<li>实际输入/输出 Token 统计，按真实模型保留。</li>
+<li>首期不启用员工月度 Token 硬额度，避免把统计口径误当预算余额；TPM 等速率限制属于调用保护。</li>
+<li>公司、部门、员工的统一币种成本预算，作为跨模型主要资源约束。</li>
+<li>RPM、TPM、并发、单次输入和最大输出上限。</li>
+</ol>
+<p>币种及公司/部门/每人具体金额待用户确认。所有价格保存版本和计费单位，平台费用为估算成本，不当作供应商财务账单或给员工的付费钱包。DeepSeek 缓存命中、非命中、输出等实际计价项按上线时选定型号的官方价格版本配置，不在方案中硬编码尚未选定的费率。</p>
+</div></section><section class="card"><div class="card-head"><h3 id="section-40">9.2 共享预算</h3></div><div class="card-body">
+<p>有效额度同时受公司、部门、员工、模型使用授权四层约束。每人一个 Key 不能独立重置额度；浏览器、API、Skills、多轮工具与降级均按员工归集。</p>
+<p>示例：员工月额度 100，部门总额度 500；部门用完时，即使员工个人剩余仍拒绝调用。每人的批准上限不等于公司为其预留了独占额度。</p>
+</div></section><section class="card"><div class="card-head"><h3 id="section-41">9.3 预占和结算</h3></div><div class="card-body">
+<figure class="diagram"><svg aria-roledescription="flowchart-v2" role="graphics-document document" viewBox="-8 -8 1545 231" style="max-width: 1545px;" xmlns="http://www.w3.org/2000/svg" width="100%" id="v01multi4-multiservice-diagram-2"><style>#v01multi4-multiservice-diagram-2{font-family:Microsoft YaHei,Arial,sans-serif;font-size:17px;fill:#1f2733;}#v01multi4-multiservice-diagram-2 .error-icon{fill:hsl(40, 100%, 100%);}#v01multi4-multiservice-diagram-2 .error-text{fill:#000000;stroke:#000000;}#v01multi4-multiservice-diagram-2 .edge-thickness-normal{stroke-width:2px;}#v01multi4-multiservice-diagram-2 .edge-thickness-thick{stroke-width:3.5px;}#v01multi4-multiservice-diagram-2 .edge-pattern-solid{stroke-dasharray:0;}#v01multi4-multiservice-diagram-2 .edge-pattern-dashed{stroke-dasharray:3;}#v01multi4-multiservice-diagram-2 .edge-pattern-dotted{stroke-dasharray:2;}#v01multi4-multiservice-diagram-2 .marker{fill:#779aaf;stroke:#779aaf;}#v01multi4-multiservice-diagram-2 .marker.cross{stroke:#779aaf;}#v01multi4-multiservice-diagram-2 svg{font-family:Microsoft YaHei,Arial,sans-serif;font-size:17px;}#v01multi4-multiservice-diagram-2 .label{font-family:Microsoft YaHei,Arial,sans-serif;color:#1f2733;}#v01multi4-multiservice-diagram-2 .cluster-label text{fill:#000000;}#v01multi4-multiservice-diagram-2 .cluster-label span,#v01multi4-multiservice-diagram-2 p{color:#000000;}#v01multi4-multiservice-diagram-2 .label text,#v01multi4-multiservice-diagram-2 span,#v01multi4-multiservice-diagram-2 p{fill:#1f2733;color:#1f2733;}#v01multi4-multiservice-diagram-2 .node rect,#v01multi4-multiservice-diagram-2 .node circle,#v01multi4-multiservice-diagram-2 .node ellipse,#v01multi4-multiservice-diagram-2 .node polygon,#v01multi4-multiservice-diagram-2 .node path{fill:#eaf1ff;stroke:#93b4ef;stroke-width:1px;}#v01multi4-multiservice-diagram-2 .flowchart-label text{text-anchor:middle;}#v01multi4-multiservice-diagram-2 .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#v01multi4-multiservice-diagram-2 .node .label{text-align:center;}#v01multi4-multiservice-diagram-2 .node.clickable{cursor:pointer;}#v01multi4-multiservice-diagram-2 .arrowheadPath{fill:#0b0b0b;}#v01multi4-multiservice-diagram-2 .edgePath .path{stroke:#779aaf;stroke-width:2.0px;}#v01multi4-multiservice-diagram-2 .flowchart-link{stroke:#779aaf;fill:none;}#v01multi4-multiservice-diagram-2 .edgeLabel{background-color:hsl(100, 100%, 95.8823529412%);text-align:center;}#v01multi4-multiservice-diagram-2 .edgeLabel rect{opacity:0.5;background-color:hsl(100, 100%, 95.8823529412%);fill:hsl(100, 100%, 95.8823529412%);}#v01multi4-multiservice-diagram-2 .labelBkg{background-color:rgba(241.0000000001, 255, 234.0000000001, 0.5);}#v01multi4-multiservice-diagram-2 .cluster rect{fill:#f7f9fc;stroke:#cfe0ff;stroke-width:1px;}#v01multi4-multiservice-diagram-2 .cluster text{fill:#000000;}#v01multi4-multiservice-diagram-2 .cluster span,#v01multi4-multiservice-diagram-2 p{color:#000000;}#v01multi4-multiservice-diagram-2 div.mermaidTooltip{position:absolute;text-align:center;max-width:200px;padding:2px;font-family:Microsoft YaHei,Arial,sans-serif;font-size:12px;background:hsl(40, 100%, 100%);border:1px solid hsl(40, 60%, 90%);border-radius:2px;pointer-events:none;z-index:100;}#v01multi4-multiservice-diagram-2 .flowchartTitleText{text-anchor:middle;font-size:18px;fill:#1f2733;}#v01multi4-multiservice-diagram-2 :root{--mermaid-font-family:Microsoft YaHei,Arial,sans-serif;}</style><g><marker orient="auto" markerHeight="12" markerWidth="12" markerUnits="userSpaceOnUse" refY="5" refX="6" viewBox="0 0 10 10" class="marker flowchart" id="v01multi4-multiservice-diagram-2_flowchart-pointEnd"><path style="stroke-width: 1; stroke-dasharray: 1, 0;" class="arrowMarkerPath" d="M 0 0 L 10 5 L 0 10 z"></path></marker><marker orient="auto" markerHeight="12" markerWidth="12" markerUnits="userSpaceOnUse" refY="5" refX="4.5" viewBox="0 0 10 10" class="marker flowchart" id="v01multi4-multiservice-diagram-2_flowchart-pointStart"><path style="stroke-width: 1; stroke-dasharray: 1, 0;" class="arrowMarkerPath" d="M 0 5 L 10 10 L 10 0 z"></path></marker><marker orient="auto" markerHeight="11" markerWidth="11" markerUnits="userSpaceOnUse" refY="5" refX="11" viewBox="0 0 10 10" class="marker flowchart" id="v01multi4-multiservice-diagram-2_flowchart-circleEnd"><circle style="stroke-width: 1; stroke-dasharray: 1, 0;" class="arrowMarkerPath" r="5" cy="5" cx="5"></circle></marker><marker orient="auto" markerHeight="11" markerWidth="11" markerUnits="userSpaceOnUse" refY="5" refX="-1" viewBox="0 0 10 10" class="marker flowchart" id="v01multi4-multiservice-diagram-2_flowchart-circleStart"><circle style="stroke-width: 1; stroke-dasharray: 1, 0;" class="arrowMarkerPath" r="5" cy="5" cx="5"></circle></marker><marker orient="auto" markerHeight="11" markerWidth="11" markerUnits="userSpaceOnUse" refY="5.2" refX="12" viewBox="0 0 11 11" class="marker cross flowchart" id="v01multi4-multiservice-diagram-2_flowchart-crossEnd"><path style="stroke-width: 2; stroke-dasharray: 1, 0;" class="arrowMarkerPath" d="M 1,1 l 9,9 M 10,1 l -9,9"></path></marker><marker orient="auto" markerHeight="11" markerWidth="11" markerUnits="userSpaceOnUse" refY="5.2" refX="-1" viewBox="0 0 11 11" class="marker cross flowchart" id="v01multi4-multiservice-diagram-2_flowchart-crossStart"><path style="stroke-width: 2; stroke-dasharray: 1, 0;" class="arrowMarkerPath" d="M 1,1 l 9,9 M 10,1 l -9,9"></path></marker><g class="root"><g class="clusters"></g><g class="edgePaths"><path marker-end="url(#v01multi4-multiservice-diagram-2_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-A LE-B" id="v01multi4-L-A-B-0" d="M170,94.5L174.167,94.5C178.333,94.5,186.667,94.5,194.117,94.5C201.567,94.5,208.133,94.5,211.417,94.5L214.7,94.5"></path><path marker-end="url(#v01multi4-multiservice-diagram-2_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-B LE-C" id="v01multi4-L-B-C-0" d="M424,94.5L428.167,94.5C432.333,94.5,440.667,94.5,448.2,94.566C455.734,94.632,462.467,94.764,465.834,94.83L469.201,94.896"></path><path marker-end="url(#v01multi4-multiservice-diagram-2_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-C LE-D" id="v01multi4-L-C-D-0" d="M640.789,72.289L651.657,68.741C662.526,65.192,684.263,58.096,704.331,54.548C724.4,51,742.8,51,752,51L761.2,51"></path><path marker-end="url(#v01multi4-multiservice-diagram-2_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-C LE-E" id="v01multi4-L-C-E-0" d="M640.789,117.711L651.657,121.093C662.526,124.474,684.263,131.237,701.415,134.619C718.567,138,731.133,138,737.417,138L743.7,138"></path><path marker-end="url(#v01multi4-multiservice-diagram-2_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-E LE-F" id="v01multi4-L-E-F-0" d="M868,138L872.167,138C876.333,138,884.667,138,892.2,138.066C899.734,138.132,906.467,138.264,909.834,138.33L913.201,138.396"></path><path marker-end="url(#v01multi4-multiservice-diagram-2_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-F LE-G" id="v01multi4-L-F-G-0" d="M1051.951,117.951L1062.376,114.042C1072.801,110.134,1093.65,102.317,1110.275,98.408C1126.9,94.5,1139.3,94.5,1145.5,94.5L1151.7,94.5"></path><path marker-end="url(#v01multi4-multiservice-diagram-2_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-F LE-H" id="v01multi4-L-F-H-0" d="M1051.951,159.049L1062.376,162.791C1072.801,166.533,1093.65,174.016,1111.775,177.758C1129.9,181.5,1145.3,181.5,1153,181.5L1160.7,181.5"></path><path marker-end="url(#v01multi4-multiservice-diagram-2_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-G LE-I" id="v01multi4-L-G-I-0" d="M1344,94.5L1348.167,94.5C1352.333,94.5,1360.667,94.5,1372.894,98.291C1385.122,102.082,1401.243,109.663,1409.304,113.454L1417.365,117.245"></path><path marker-end="url(#v01multi4-multiservice-diagram-2_flowchart-pointEnd)" style="fill:none;" class="edge-thickness-normal edge-pattern-solid flowchart-link LS-H LE-I" id="v01multi4-L-H-I-0" d="M1335,181.5L1340.667,181.5C1346.333,181.5,1357.667,181.5,1371.394,177.709C1385.122,173.918,1401.243,166.337,1409.304,162.546L1417.365,158.755"></path></g><g class="edgeLabels"><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><rect height="0" width="0" ry="0" rx="0"></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve"></tspan></text></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><rect height="0" width="0" ry="0" rx="0"></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve"></tspan></text></g></g><g transform="translate(706, 51)" class="edgeLabel"><g transform="translate(-18, -11)" class="label"><rect height="22" width="36" ry="0" rx="0"></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">不足</tspan></text></g></g><g transform="translate(706, 138)" class="edgeLabel"><g transform="translate(-17.5, -11)" class="label"><rect height="22" width="35" ry="0" rx="0"></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">足够</tspan></text></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><rect height="0" width="0" ry="0" rx="0"></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve"></tspan></text></g></g><g transform="translate(1114.5, 94.5)" class="edgeLabel"><g transform="translate(-17, -11)" class="label"><rect height="22" width="34" ry="0" rx="0"></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">明确</tspan></text></g></g><g transform="translate(1114.5, 181.5)" class="edgeLabel"><g transform="translate(-17.5, -11)" class="label"><rect height="22" width="35" ry="0" rx="0"></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">未知</tspan></text></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><rect height="0" width="0" ry="0" rx="0"></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve"></tspan></text></g></g><g class="edgeLabel"><g transform="translate(0, 0)" class="label"><rect height="0" width="0" ry="0" rx="0"></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve"></tspan></text></g></g></g><g class="nodes"><g transform="translate(85, 94.5)" data-id="v01multi4-A" data-node="true" id="v01multi4-flowchart-A-31" class="node default default flowchart-label"><rect height="37" width="170" y="-18.5" x="-85" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(0, -11)" style="" class="label"><rect></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">通过身份和模型授权</tspan></text></g></g><g transform="translate(322, 94.5)" data-id="v01multi4-B" data-node="true" id="v01multi4-flowchart-B-32" class="node default default flowchart-label"><rect height="37" width="204" y="-18.5" x="-102" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(0, -11)" style="" class="label"><rect></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">估算本次尝试的资源上界</tspan></text></g></g><g transform="translate(568.5, 94.5)" data-id="v01multi4-C" data-node="true" id="v01multi4-flowchart-C-34" class="node default default flowchart-label"><polygon style="" transform="translate(-94.5,94.5)" class="label-container" points="94.5,0 189,-94.5 94.5,-189 0,-94.5"></polygon><g transform="translate(0, -11)" style="" class="label"><rect></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">原子预占四层额度</tspan></text></g></g><g transform="translate(808.5, 51)" data-id="v01multi4-D" data-node="true" id="v01multi4-flowchart-D-36" class="node default default flowchart-label"><rect height="37" width="84" y="-18.5" x="-42" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(0, -11)" style="" class="label"><rect></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">拒绝调用</tspan></text></g></g><g transform="translate(808.5, 138)" data-id="v01multi4-E" data-node="true" id="v01multi4-flowchart-E-38" class="node default default flowchart-label"><rect height="37" width="119" y="-18.5" x="-59.5" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(0, -11)" style="" class="label"><rect></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">发往批准部署</tspan></text></g></g><g transform="translate(995, 138)" data-id="v01multi4-F" data-node="true" id="v01multi4-flowchart-F-40" class="node default default flowchart-label"><polygon style="" transform="translate(-77,77)" class="label-container" points="77,0 154,-77 77,-154 0,-77"></polygon><g transform="translate(0, -11)" style="" class="label"><rect></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">用量是否明确</tspan></text></g></g><g transform="translate(1250.5, 94.5)" data-id="v01multi4-G" data-node="true" id="v01multi4-flowchart-G-42" class="node default default flowchart-label"><rect height="37" width="187" y="-18.5" x="-93.5" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(0, -11)" style="" class="label"><rect></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">记实际用量并释放差额</tspan></text></g></g><g transform="translate(1250.5, 181.5)" data-id="v01multi4-H" data-node="true" id="v01multi4-flowchart-H-44" class="node default default flowchart-label"><rect height="37" width="169" y="-18.5" x="-84.5" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(0, -11)" style="" class="label"><rect></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">保留未决预占并核对</tspan></text></g></g><g transform="translate(1461.5, 138)" data-id="v01multi4-I" data-node="true" id="v01multi4-flowchart-I-46" class="node default default flowchart-label"><rect height="37" width="135" y="-18.5" x="-67.5" ry="0" rx="0" style="" class="basic label-container"></rect><g transform="translate(0, -11)" style="" class="label"><rect></rect><text style=""><tspan class="row" x="0" dy="1em" xml:space="preserve">完成账本与审计</tspan></text></g></g></g></g></g></svg><figcaption>金额预算预占与结算</figcaption></figure>
+
+<p>MySQL 为账本权威。锁定受影响的 quota_bucket，按 company → department → user → grant 的固定顺序检查 used+reserved+本次预占不超过上限，一个事务写 reservation 和账本意图。Redis 只做速率/并发控制，不产生第二套财务余额。</p>
+<p>每次 attempt 独立预占和结算；一次 run 多次调用，实际消耗等于所有可计费 attempt 之和。账本只记一次消耗，四层额度是同一消耗的不同约束视图，不把四个视图相加当总成本。</p>
+</div></section><section class="card"><div class="card-head"><h3 id="section-42">9.4 不确定用量与严格上限</h3></div><div class="card-body">
+<ul>
+<li>已有可信 tokenizer 和厂商计费边界时，按输入上界+最大计费输出+已知附加项预占。</li>
+<li>无法证明 Token/费用上界的模型，不宣称提供严格硬限额；可按发布的保守计价上限预占，或禁止加入要求严格预算的资源池。</li>
+<li>推理、缓存、图像等特殊计费先核实；首期不支持的计费能力不发布。</li>
+<li>首响应超时或断流可能已经收费，原预占进入 pending_reconciliation，不因租约到期自动全部退回。</li>
+<li>供应商返回实际用量后幂等结算；最终无法取得时按公司确认的估算核对策略处理，保留差异，不伪装成精确账单。</li>
+<li>主尝试用量未知时，再次发起备用尝试必须另有预算，不复用同一笔已占用余额。</li>
+<li>每次结算唯一键为 attempt_id；重复 usage 回调/核对不重复扣减。</li>
+</ul>
+</div></section><section class="card"><div class="card-head"><h3 id="section-43">9.5 周期与冻结</h3></div><div class="card-body">
+<p>账期建议以 Asia/Shanghai 自然月划分，数据库保存 UTC 边界。每次尝试绑定发起时账期和部门；跨月重试/备用是新 attempt，按各自发起时账期记账。不得通过切 Key、调部门、重启服务重置个人月额度。</p>
+<p>个人预算桶按稳定 user_id 建立；模型使用预算桶按稳定 user_id+model_product_id 建立，不以会轮换的 Key ID 或会续期的 grant 版本 ID 重新起桶。授权更新只调整该账期上限与有效边界，不清空已用和预占。</p>
+<p>额度调低到已用+预占以下时保留历史，阻止新增消耗；撤销授权或冻结用户不删除未决账本。月度额度增加必须记录审批或预算管理操作。</p>
+</div></section><h2 id="section-44">10. MCP 中心</h2>
+<section class="card"><div class="card-head"><h3 id="section-45">10.1 首期交付</h3></div><div class="card-body">
+<ul>
+<li>登记远程 MCP Server：名称、负责人、固定地址、环境、传输、认证方式、允许数据等级。</li>
+<li>工具发现：initialize 与 tools/list，保存工具名称、描述、输入输出 Schema 和版本快照。</li>
+<li>工具审核发布：只向指定用户/角色/部门可见，未知副作用工具不发布。</li>
+<li>执行：tools/call 前再鉴权、校验 Schema、限制参数/结果大小、超时和并发。</li>
+<li>调用记录：工具版本、身份、脱敏摘要、状态、耗时和证据引用。</li>
+<li>支持远程工具 Schema 变更差异，变更不自动扩大已批准范围。</li>
+</ul>
+<p>首期独立部署 mcp-gateway FastAPI 服务；远程优先 Streamable HTTP，旧传输如必须兼容则另登记并验证，不把 SSE 当作全部 MCP 实现。标准工具发现和调用语义按官方规范实现。<a href="https://modelcontextprotocol.io/specification/2025-11-25/server/tools">MCP Tools 规范</a></p>
+</div></section><section class="card"><div class="card-head"><h3 id="section-46">10.2 双向角色</h3></div><div class="card-body">
+<p>平台 Chat（platform-gateway）→ 内部 HTTP → mcp-gateway → 中台 MCP Client → 已登记 MCP Server，是首期内部工具链。</p>
+<p>外部获准客户端 → platform-gateway 的 <code class="inline-code">/mcp</code> → 内部转发至 mcp-gateway → 已授权工具，是受限统一门面。首期可将其限定企业内部客户端，使用本平台虚拟 Key + mcp scope；这属于受控内部认证方案，不宣称完整支持标准 OAuth MCP 生态发现。要求 OAuth 的客户端在完成授权服务器接入前不列为已兼容。</p>
+</div></section><section class="card"><div class="card-head"><h3 id="section-47">10.3 权限和数据范围</h3></div><div class="card-body">
+<p><code class="inline-code">tools/list</code> 只返回当前可用工具；<code class="inline-code">tools/call</code> 在 mcp-gateway 再检查工具版本、当前主体、数据范围、Key scope 和工具 ACL。平台先解析员工会话或虚拟 Key，再以受认证的内部调用传递可信主体；MCP 执行前通过平台主体复核接口确认当前状态，该接口再向 auth-service 校验员工及角色，形成可追踪的校验链。模型和外部客户端不能用 user_id/dept_id 请求头伪造身份。</p>
+<p>对于公司级公共工具，可用只读服务凭据访问明确公共资源；对于用户级资源，必须有下游有效用户委托和数据权限。下游无法验证员工身份时不开放个人/业务私有数据查询。</p>
+<p>首期提供受控只读示例工具验证工具发现与调用，如当前时间和当前员工模型授权摘要；可以接入已经批准的企业工具。WMS/OMS 专业工具作为后续接入，首期不假设已完成。</p>
+</div></section><section class="card"><div class="card-head"><h3 id="section-48">10.4 安全与故障边界</h3></div><div class="card-body">
+<ul>
+<li>不提供通用 fetch_url、SQL、shell 或任意文件读取工具。</li>
+<li>工具 endpoint 由管理员固定，限制出站地址、跳转和认证域；工具调用参数不覆盖地址。</li>
+<li>只读注解不是权限保证；上游具体副作用需要核查。</li>
+<li>工具输入、输出都视为不可信数据，不能修改系统权限或触发新工具授权。</li>
+<li>结果允许 success/empty/partial/denied/timeout/upstream_error/contract_error，失败不返回伪造成功正文。</li>
+<li>默认每轮最多 3 轮工具交互、单轮最多 3 个工具，总调用数建议不超过 6；超限明确停止。</li>
+<li>默认不对工具自动重试，即使只读也要核实重试语义；首期优先明确失败。</li>
+</ul>
+</div></section><h2 id="section-49">11. Skills 中心</h2>
+<section class="card"><div class="card-head"><h3 id="section-50">11.1 定义</h3></div><div class="card-body">
+<p>平台 Skill 是一个可发布、可授权、可复用的任务包：名称、描述、提示词模板、变量 Schema、建议模型、允许工具版本、参考资料及输出约束。它不等于当前 Codex 的本地 Skill，也不自动获得宿主机执行权限。</p>
+<p>首期使用模式：员工从目录选择 Skill → 填参数或带入 Chat → 服务端加载已发布版本 → 求模型/工具权限交集 → 执行 → 记录 Skill 版本及消耗。</p>
+</div></section><section class="card"><div class="card-head"><h3 id="section-51">11.2 建议首批 Skills</h3></div><div class="card-body">
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>Skill</th>
+<th>输入</th>
+<th>输出</th>
+<th>是否需要 MCP</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>会议纪要整理</td>
+<td>员工提供的文本</td>
+<td>结论、待办、负责人待确认项</td>
+<td>否</td>
+</tr>
+<tr>
+<td>接口报错说明</td>
+<td>已脱敏报错及上下文</td>
+<td>已知原因、假设、处理建议</td>
+<td>否</td>
+</tr>
+<tr>
+<td>公司 AI 使用助手</td>
+<td>员工问题</td>
+<td>可用模型和使用说明</td>
+<td>可调用授权摘要工具</td>
+</tr>
+</tbody></table></div>
+<p>不假设这些 Skill 已存在，也不让用户把未脱敏凭据作为示例上传。</p>
+</div></section><section class="card"><div class="card-head"><h3 id="section-52">11.3 契约示意</h3></div><div class="card-body">
+<pre><code class="language-json">{
+  &quot;code&quot;: &quot;meeting-summary&quot;,
+  &quot;version&quot;: &quot;1.0.0&quot;,
+  &quot;name&quot;: &quot;会议纪要整理&quot;,
+  &quot;input_schema&quot;: {
+    &quot;type&quot;: &quot;object&quot;,
+    &quot;required&quot;: [&quot;meeting_text&quot;],
+    &quot;additionalProperties&quot;: false,
+    &quot;properties&quot;: {&quot;meeting_text&quot;: {&quot;type&quot;: &quot;string&quot;, &quot;minLength&quot;: 1, &quot;maxLength&quot;: 20000}}
+  },
+  &quot;prompt_template&quot;: &quot;请依据给定会议文本整理结论和待办，缺少负责人时标记待确认。&quot;,
+  &quot;model_product&quot;: &quot;general-chat&quot;,
+  &quot;tool_versions&quot;: [],
+  &quot;output_format&quot;: &quot;markdown&quot;,
+  &quot;visibility&quot;: {&quot;type&quot;: &quot;company&quot;}
+}
+</code></pre>
+<p>模型建议不等于模型授权；Skill 可见也不代表其中工具可用。缺少必要模型/工具时提示申请或选择其他 Skill，不自动扩大权限。</p>
+</div></section><section class="card"><div class="card-head"><h3 id="section-53">11.4 生命周期与导入</h3></div><div class="card-body">
+<p>draft → published → disabled；每次修改生成新版本，执行绑定不可变版本。回滚产生新发布记录，保留历史。</p>
+<p>首期支持表单编辑和管理员导入受限 Markdown + 元数据。SKILL.md 中的代码、shell、安装命令作为内容，不执行；不加载 Python/JS 动态代码，不装依赖，不提供用户脚本沙箱。参考文件固定在该版本包内，经授权读取，禁止路径穿越和任意远程地址。</p>
+</div></section><h2 id="section-54">12. Chat 会话与执行</h2>
+<section class="card"><div class="card-head"><h3 id="section-55">12.1 功能</h3></div><div class="card-body">
+<p>新建/重命名/删除会话、历史列表、模型选择、Skill 选择、可用 MCP 工具选择、多轮对话、流式输出、停止生成、重新生成、用量和实际模型展示。</p>
+<p>首期文本为主，不包含大附件解析、长期记忆、会话共享与团队协作。兼容 API 的外部 messages 不自动写成内部会话。</p>
+</div></section><section class="card"><div class="card-head"><h3 id="section-56">12.2 运行链</h3></div><div class="card-body">
+<p>会话归属验证 → 载入最近消息与已发布 Skill → 计算模型和工具权限 → 检查上下文长度 → 网关预算预占 → 模型调用 → 如有完整 tool_calls，工具鉴权执行 → 下一轮模型调用再次授权/预算检查 → 完成回答。</p>
+<p>每次模型调用都是新 attempt，有实际用量；工具循环和自动生成会话标题不能绕过预算。首期不自动用模型生成标题，以用户输入摘要代替，减少隐藏消耗。</p>
+</div></section><section class="card"><div class="card-head"><h3 id="section-57">12.3 状态与流式事件</h3></div><div class="card-body">
+<p>运行状态：created、authorizing、reserving、running、waiting_tool、succeeded、partial、failed、cancelled、interrupted。</p>
+<p>平台 SSE 事件：run.started、model.selected、message.delta、tool.started、tool.completed、usage.updated、run.completed、run.failed。浏览器重连只订阅已有运行，不自动重新调用模型；兼容 API 的流式协议独立映射，不能把产品 SSE 直接当兼容 chunk。</p>
+<p>停止生成尽力取消上游，但不承诺厂商未计费；已接收文本和未决用量保留。会话同一时刻最多一个活动运行，避免多个生成互相覆盖消息。</p>
+</div></section><section class="card"><div class="card-head"><h3 id="section-58">12.4 历史与隔离</h3></div><div class="card-body">
+<p>会话绑定 company_id+owner_user_id。模型提示、历史、工具结果、Skills 引用均按当前权限组装；旧工具结果在权限撤销后不能继续送给模型。</p>
+<p>对实时或带权限资源的工具结果，新一轮需要重新授权及按需刷新，不把旧事实当实时结果。审计员访问正文需单独权限与理由。普通部门主管仅看用量聚合，不默认看员工聊天。</p>
+<p>删除会话采用逻辑删除并启动正文清理策略；法定/公司审计保留与用户界面删除分开，具体保留期限待确认。首期建议消息 30 天、用量和审批审计 180 天作为资源估算值，不作为合规承诺。</p>
+</div></section><h2 id="section-59">13. 核心数据模型</h2>
+<h3 id="section-60">13.1 ER 图</h3>
+<figure class="diagram"><svg aria-roledescription="er" role="graphics-document document" viewBox="0 0 1042.5205078125 990" style="max-width: 1042.5205078125px;" xmlns="http://www.w3.org/2000/svg" width="100%" id="v01multi5-multiservice-diagram-3"><style>#v01multi5-multiservice-diagram-3{font-family:Microsoft YaHei,Arial,sans-serif;font-size:17px;fill:#1f2733;}#v01multi5-multiservice-diagram-3 .error-icon{fill:hsl(40, 100%, 100%);}#v01multi5-multiservice-diagram-3 .error-text{fill:#000000;stroke:#000000;}#v01multi5-multiservice-diagram-3 .edge-thickness-normal{stroke-width:2px;}#v01multi5-multiservice-diagram-3 .edge-thickness-thick{stroke-width:3.5px;}#v01multi5-multiservice-diagram-3 .edge-pattern-solid{stroke-dasharray:0;}#v01multi5-multiservice-diagram-3 .edge-pattern-dashed{stroke-dasharray:3;}#v01multi5-multiservice-diagram-3 .edge-pattern-dotted{stroke-dasharray:2;}#v01multi5-multiservice-diagram-3 .marker{fill:#779aaf;stroke:#779aaf;}#v01multi5-multiservice-diagram-3 .marker.cross{stroke:#779aaf;}#v01multi5-multiservice-diagram-3 svg{font-family:Microsoft YaHei,Arial,sans-serif;font-size:17px;}#v01multi5-multiservice-diagram-3 .entityBox{fill:#eaf1ff;stroke:#93b4ef;}#v01multi5-multiservice-diagram-3 .attributeBoxOdd{fill:#ffffff;stroke:#93b4ef;}#v01multi5-multiservice-diagram-3 .attributeBoxEven{fill:#f2f2f2;stroke:#93b4ef;}#v01multi5-multiservice-diagram-3 .relationshipLabelBox{fill:hsl(40, 100%, 100%);opacity:0.7;background-color:hsl(40, 100%, 100%);}#v01multi5-multiservice-diagram-3 .relationshipLabelBox rect{opacity:0.5;}#v01multi5-multiservice-diagram-3 .relationshipLine{stroke:#779aaf;}#v01multi5-multiservice-diagram-3 .entityTitleText{text-anchor:middle;font-size:18px;fill:#1f2733;}#v01multi5-multiservice-diagram-3 #v01multi5-MD_PARENT_START{fill:#f5f5f5!important;stroke:#779aaf!important;stroke-width:1;}#v01multi5-multiservice-diagram-3 #v01multi5-MD_PARENT_END{fill:#f5f5f5!important;stroke:#779aaf!important;stroke-width:1;}#v01multi5-multiservice-diagram-3 :root{--mermaid-font-family:Microsoft YaHei,Arial,sans-serif;}</style><g></g><defs><marker orient="auto" markerHeight="240" markerWidth="190" refY="7" refX="0" id="v01multi5-MD_PARENT_START"><path d="M 18,7 L9,13 L1,7 L9,1 Z"></path></marker></defs><defs><marker orient="auto" markerHeight="28" markerWidth="20" refY="7" refX="19" id="v01multi5-MD_PARENT_END"><path d="M 18,7 L9,13 L1,7 L9,1 Z"></path></marker></defs><defs><marker orient="auto" markerHeight="18" markerWidth="18" refY="9" refX="0" id="v01multi5-ONLY_ONE_START"><path d="M9,0 L9,18 M15,0 L15,18" fill="none" stroke="gray"></path></marker></defs><defs><marker orient="auto" markerHeight="18" markerWidth="18" refY="9" refX="18" id="v01multi5-ONLY_ONE_END"><path d="M3,0 L3,18 M9,0 L9,18" fill="none" stroke="gray"></path></marker></defs><defs><marker orient="auto" markerHeight="18" markerWidth="30" refY="9" refX="0" id="v01multi5-ZERO_OR_ONE_START"><circle r="6" cy="9" cx="21" fill="white" stroke="gray"></circle><path d="M9,0 L9,18" fill="none" stroke="gray"></path></marker></defs><defs><marker orient="auto" markerHeight="18" markerWidth="30" refY="9" refX="30" id="v01multi5-ZERO_OR_ONE_END"><circle r="6" cy="9" cx="9" fill="white" stroke="gray"></circle><path d="M21,0 L21,18" fill="none" stroke="gray"></path></marker></defs><defs><marker orient="auto" markerHeight="36" markerWidth="45" refY="18" refX="18" id="v01multi5-ONE_OR_MORE_START"><path d="M0,18 Q 18,0 36,18 Q 18,36 0,18 M42,9 L42,27" fill="none" stroke="gray"></path></marker></defs><defs><marker orient="auto" markerHeight="36" markerWidth="45" refY="18" refX="27" id="v01multi5-ONE_OR_MORE_END"><path d="M3,9 L3,27 M9,18 Q27,0 45,18 Q27,36 9,18" fill="none" stroke="gray"></path></marker></defs><defs><marker orient="auto" markerHeight="36" markerWidth="57" refY="18" refX="18" id="v01multi5-ZERO_OR_MORE_START"><circle r="6" cy="18" cx="48" fill="white" stroke="gray"></circle><path d="M0,18 Q18,0 36,18 Q18,36 0,18" fill="none" stroke="gray"></path></marker></defs><defs><marker orient="auto" markerHeight="36" markerWidth="57" refY="18" refX="39" id="v01multi5-ZERO_OR_MORE_END"><circle r="6" cy="18" cx="9" fill="white" stroke="gray"></circle><path d="M21,18 Q39,0 57,18 Q39,36 21,18" fill="none" stroke="gray"></path></marker></defs><path style="stroke: gray; fill: none;" marker-start="url(#v01multi5-ONLY_ONE_START)" marker-end="url(#v01multi5-ZERO_OR_MORE_END)" d="M306.457,95L306.457,103.333C306.457,111.667,306.457,128.333,306.457,145C306.457,161.667,306.457,178.333,306.457,186.667L306.457,195" class="er relationshipLine"></path><path style="stroke: gray; fill: none;" marker-start="url(#v01multi5-ONLY_ONE_START)" marker-end="url(#v01multi5-ZERO_OR_MORE_END)" d="M256.457,251.317L226.041,262.764C195.624,274.212,134.792,297.106,104.375,316.886C73.959,336.667,73.959,353.333,73.959,361.667L73.959,370" class="er relationshipLine"></path><path style="stroke: gray; fill: none;" marker-start="url(#v01multi5-ONLY_ONE_START)" marker-end="url(#v01multi5-ZERO_OR_MORE_END)" d="M306.457,270L306.457,278.333C306.457,286.667,306.457,303.333,306.457,320C306.457,336.667,306.457,353.333,306.457,361.667L306.457,370" class="er relationshipLine"></path><path style="stroke: gray; fill: none;" marker-start="url(#v01multi5-ONLY_ONE_START)" marker-end="url(#v01multi5-ZERO_OR_ONE_END)" d="M306.457,445L306.457,453.333C306.457,461.667,306.457,478.333,311.219,495C315.981,511.667,325.505,528.333,330.267,536.667L335.028,545" class="er relationshipLine"></path><path style="stroke: gray; fill: none;" marker-start="url(#v01multi5-ONLY_ONE_START)" marker-end="url(#v01multi5-ZERO_OR_MORE_END)" d="M543.993,445L533.312,453.333C522.632,461.667,501.271,478.333,478.833,495C456.395,511.667,432.88,528.333,421.123,536.667L409.365,545" class="er relationshipLine"></path><path style="stroke: gray; fill: none;" marker-start="url(#v01multi5-ONLY_ONE_START)" marker-end="url(#v01multi5-ZERO_OR_MORE_END)" d="M613.483,445L618.245,453.333C623.007,461.667,632.531,478.333,637.293,495C642.055,511.667,642.055,528.333,642.055,536.667L642.055,545" class="er relationshipLine"></path><path style="stroke: gray; fill: none;" marker-start="url(#v01multi5-ONLY_ONE_START)" marker-end="url(#v01multi5-ZERO_OR_MORE_END)" d="M356.457,240.343L441.094,253.619C525.732,266.895,695.006,293.448,779.643,315.057C864.281,336.667,864.281,353.333,864.281,361.667L864.281,370" class="er relationshipLine"></path><path style="stroke: gray; fill: none;" marker-start="url(#v01multi5-ONLY_ONE_START)" marker-end="url(#v01multi5-ZERO_OR_MORE_END)" d="M864.281,445L864.281,453.333C864.281,461.667,864.281,478.333,864.281,495C864.281,511.667,864.281,528.333,864.281,536.667L864.281,545" class="er relationshipLine"></path><path style="stroke: gray; fill: none;" marker-start="url(#v01multi5-ONLY_ONE_START)" marker-end="url(#v01multi5-ZERO_OR_MORE_END)" d="M817.892,620L807.584,628.333C797.275,636.667,776.658,653.333,766.35,670C756.041,686.667,756.041,703.333,756.041,711.667L756.041,720" class="er relationshipLine"></path><path style="stroke: gray; fill: none;" marker-start="url(#v01multi5-ONLY_ONE_START)" marker-end="url(#v01multi5-ZERO_OR_MORE_END)" d="M704.744,795L693.344,803.333C681.945,811.667,659.146,828.333,647.747,845C636.348,861.667,636.348,878.333,636.348,886.667L636.348,895" class="er relationshipLine"></path><path style="stroke: gray; fill: none;" marker-start="url(#v01multi5-ONLY_ONE_START)" marker-end="url(#v01multi5-ZERO_OR_MORE_END)" d="M807.338,795L818.738,803.333C830.137,811.667,852.936,828.333,864.335,845C875.734,861.667,875.734,878.333,875.734,886.667L875.734,895" class="er relationshipLine"></path><path style="stroke: gray; fill: none;" marker-start="url(#v01multi5-ONLY_ONE_START)" marker-end="url(#v01multi5-ZERO_OR_MORE_END)" d="M910.669,620L920.978,628.333C931.286,636.667,951.903,653.333,962.212,670C972.521,686.667,972.521,703.333,972.521,711.667L972.521,720" class="er relationshipLine"></path><g transform="translate(251.4677734375,20 )" id="v01multi5-entity-DEPARTMENT-c8b8b6c6-7645-582a-93ce-ec93aca41f07"><rect height="75" width="109.978515625" y="0" x="0" class="er entityBox"></rect><text style="dominant-baseline: middle; text-anchor: middle; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 12px;" transform="translate(54.9892578125,37.5)" y="0" x="0" id="v01multi5-text-entity-DEPARTMENT-c8b8b6c6-7645-582a-93ce-ec93aca41f07" class="er entityLabel">DEPARTMENT</text></g><g transform="translate(256.45703125,195 )" id="v01multi5-entity-USER-6e7e2962-0c6f-577d-a7fd-2ce3a0cfd2c8"><rect height="75" width="100" y="0" x="0" class="er entityBox"></rect><text style="dominant-baseline: middle; text-anchor: middle; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 12px;" transform="translate(50,37.5)" y="0" x="0" id="v01multi5-text-entity-USER-6e7e2962-0c6f-577d-a7fd-2ce3a0cfd2c8" class="er entityLabel">USER</text></g><g transform="translate(20,370 )" id="v01multi5-entity-VIRTUALKEY-fde39237-ced1-5e87-b6e1-2e21dd55bfdd"><rect height="75" width="107.91796875" y="0" x="0" class="er entityBox"></rect><text style="dominant-baseline: middle; text-anchor: middle; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 12px;" transform="translate(53.958984375,37.5)" y="0" x="0" id="v01multi5-text-entity-VIRTUALKEY-fde39237-ced1-5e87-b6e1-2e21dd55bfdd" class="er entityLabel">VIRTUAL_KEY</text></g><g transform="translate(227.91796875,370 )" id="v01multi5-entity-MODELAPPLICATION-b8c345ab-dc5c-5ebc-91e5-59aa1740b2ac"><rect height="75" width="157.078125" y="0" x="0" class="er entityBox"></rect><text style="dominant-baseline: middle; text-anchor: middle; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 12px;" transform="translate(78.5390625,37.5)" y="0" x="0" id="v01multi5-text-entity-MODELAPPLICATION-b8c345ab-dc5c-5ebc-91e5-59aa1740b2ac" class="er entityLabel">MODEL_APPLICATION</text></g><g transform="translate(296.0888671875,545 )" id="v01multi5-entity-MODELGRANT-66f2ba42-09d0-5108-977e-72972720131f"><rect height="75" width="120.736328125" y="0" x="0" class="er entityBox"></rect><text style="dominant-baseline: middle; text-anchor: middle; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 12px;" transform="translate(60.3681640625,37.5)" y="0" x="0" id="v01multi5-text-entity-MODELGRANT-66f2ba42-09d0-5108-977e-72972720131f" class="er entityLabel">MODEL_GRANT</text></g><g transform="translate(523.6884765625,370 )" id="v01multi5-entity-MODELPRODUCT-488db020-6902-5978-b668-9c34a0e214ce"><rect height="75" width="136.732421875" y="0" x="0" class="er entityBox"></rect><text style="dominant-baseline: middle; text-anchor: middle; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 12px;" transform="translate(68.3662109375,37.5)" y="0" x="0" id="v01multi5-text-entity-MODELPRODUCT-488db020-6902-5978-b668-9c34a0e214ce" class="er entityLabel">MODEL_PRODUCT</text></g><g transform="translate(578.1328125,545 )" id="v01multi5-entity-ROUTEVERSION-2601e475-d812-5073-a5ca-29f3c96d0d70"><rect height="75" width="127.84375" y="0" x="0" class="er entityBox"></rect><text style="dominant-baseline: middle; text-anchor: middle; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 12px;" transform="translate(63.921875,37.5)" y="0" x="0" id="v01multi5-text-entity-ROUTEVERSION-2601e475-d812-5073-a5ca-29f3c96d0d70" class="er entityLabel">ROUTE_VERSION</text></g><g transform="translate(802.11669921875,370 )" id="v01multi5-entity-CONVERSATION-961de262-a479-50da-b71f-b82c9dd2df3b"><rect height="75" width="124.328125" y="0" x="0" class="er entityBox"></rect><text style="dominant-baseline: middle; text-anchor: middle; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 12px;" transform="translate(62.1640625,37.5)" y="0" x="0" id="v01multi5-text-entity-CONVERSATION-961de262-a479-50da-b71f-b82c9dd2df3b" class="er entityLabel">CONVERSATION</text></g><g transform="translate(814.28076171875,545 )" id="v01multi5-entity-RUN-91600dd8-2d40-5f1c-89b3-f815c7574c07"><rect height="75" width="100" y="0" x="0" class="er entityBox"></rect><text style="dominant-baseline: middle; text-anchor: middle; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 12px;" transform="translate(50,37.5)" y="0" x="0" id="v01multi5-text-entity-RUN-91600dd8-2d40-5f1c-89b3-f815c7574c07" class="er entityLabel">RUN</text></g><g transform="translate(689.5615234375,720 )" id="v01multi5-entity-MODELATTEMPT-379dae9e-b7eb-53b8-bbaf-203b70aebaa3"><rect height="75" width="132.958984375" y="0" x="0" class="er entityBox"></rect><text style="dominant-baseline: middle; text-anchor: middle; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 12px;" transform="translate(66.4794921875,37.5)" y="0" x="0" id="v01multi5-text-entity-MODELATTEMPT-379dae9e-b7eb-53b8-bbaf-203b70aebaa3" class="er entityLabel">MODEL_ATTEMPT</text></g><g transform="translate(557.19921875,895 )" id="v01multi5-entity-QUOTARESERVATION-be52bb78-2851-5f2c-b142-d0db6c39cfc9"><rect height="75" width="158.296875" y="0" x="0" class="er entityBox"></rect><text style="dominant-baseline: middle; text-anchor: middle; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 12px;" transform="translate(79.1484375,37.5)" y="0" x="0" id="v01multi5-text-entity-QUOTARESERVATION-be52bb78-2851-5f2c-b142-d0db6c39cfc9" class="er entityLabel">QUOTA_RESERVATION</text></g><g transform="translate(815.49609375,895 )" id="v01multi5-entity-USAGELEDGER-a0f26efe-6f8a-5f73-b658-3416109b9ba7"><rect height="75" width="120.4765625" y="0" x="0" class="er entityBox"></rect><text style="dominant-baseline: middle; text-anchor: middle; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 12px;" transform="translate(60.23828125,37.5)" y="0" x="0" id="v01multi5-text-entity-USAGELEDGER-a0f26efe-6f8a-5f73-b658-3416109b9ba7" class="er entityLabel">USAGE_LEDGER</text></g><g transform="translate(922.5205078125,720 )" id="v01multi5-entity-TOOLCALL-8913de9d-f2f0-5a09-8628-c4bf0f27789b"><rect height="75" width="100" y="0" x="0" class="er entityBox"></rect><text style="dominant-baseline: middle; text-anchor: middle; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 12px;" transform="translate(50,37.5)" y="0" x="0" id="v01multi5-text-entity-TOOLCALL-8913de9d-f2f0-5a09-8628-c4bf0f27789b" class="er entityLabel">TOOL_CALL</text></g><rect height="16" width="48.732421875" y="137" x="282.0907897949219" class="er relationshipLabelBox"></rect><text style="text-anchor: middle; dominant-baseline: middle; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 12px;" y="145" x="306.4570007324219" id="v01multi5-rel1" class="er relationshipLabel">contains</text><rect height="16" width="30.498046875" y="285.7190856933594" x="133.79067993164062" class="er relationshipLabelBox"></rect><text style="text-anchor: middle; dominant-baseline: middle; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 12px;" y="293.7190856933594" x="149.03970336914062" id="v01multi5-rel2" class="er relationshipLabel">owns</text><rect height="16" width="41.15625" y="312" x="285.8788757324219" class="er relationshipLabelBox"></rect><text style="text-anchor: middle; dominant-baseline: middle; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 12px;" y="320" x="306.4570007324219" id="v01multi5-rel3" class="er relationshipLabel">applies</text><rect height="16" width="41.05078125" y="489.4471130371094" x="291.42633056640625" class="er relationshipLabelBox"></rect><text style="text-anchor: middle; dominant-baseline: middle; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 12px;" y="497.4471130371094" x="311.95172119140625" id="v01multi5-rel4" class="er relationshipLabel">creates</text><rect height="16" width="60" y="488.02899169921875" x="447.4436950683594" class="er relationshipLabelBox"></rect><text style="text-anchor: middle; dominant-baseline: middle; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 12px;" y="496.02899169921875" x="477.4436950683594" id="v01multi5-rel5" class="er relationshipLabel">authorizes</text><rect height="16" width="48.47265625" y="484.5527038574219" x="612.3236694335938" class="er relationshipLabelBox"></rect><text style="text-anchor: middle; dominant-baseline: middle; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 12px;" y="492.5527038574219" x="636.5599975585938" id="v01multi5-rel6" class="er relationshipLabel">versions</text><rect height="16" width="30.498046875" y="275.4147033691406" x="607.7420654296875" class="er relationshipLabelBox"></rect><text style="text-anchor: middle; dominant-baseline: middle; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 12px;" y="283.4147033691406" x="622.9910888671875" id="v01multi5-rel7" class="er relationshipLabel">owns</text><rect height="16" width="48.732421875" y="487" x="839.914794921875" class="er relationshipLabelBox"></rect><text style="text-anchor: middle; dominant-baseline: middle; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 12px;" y="495" x="864.281005859375" id="v01multi5-rel8" class="er relationshipLabel">contains</text><rect height="16" width="58.04296875" y="653.7550659179688" x="743.2064208984375" class="er relationshipLabelBox"></rect><text style="text-anchor: middle; dominant-baseline: middle; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 12px;" y="661.7550659179688" x="772.2279052734375" id="v01multi5-rel9" class="er relationshipLabel">consumes</text><rect height="16" width="47.71875" y="827.6814575195312" x="631.3502197265625" class="er relationshipLabelBox"></rect><text style="text-anchor: middle; dominant-baseline: middle; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 12px;" y="835.6814575195312" x="655.2095947265625" id="v01multi5-rel10" class="er relationshipLabel">reserves</text><rect height="16" width="37.306640625" y="827.6814575195312" x="838.2191162109375" class="er relationshipLabelBox"></rect><text style="text-anchor: middle; dominant-baseline: middle; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 12px;" y="835.6814575195312" x="856.8724365234375" id="v01multi5-rel11" class="er relationshipLabel">settles</text><rect height="16" width="50.19140625" y="653.7550048828125" x="931.2379150390625" class="er relationshipLabelBox"></rect><text style="text-anchor: middle; dominant-baseline: middle; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 12px;" y="661.7550048828125" x="956.3336181640625" id="v01multi5-rel12" class="er relationshipLabel">executes</text></svg><figcaption>核心实体关系</figcaption></figure>
+
+<h3 id="section-61">13.2 用户和权限</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>表</th>
+<th>关键字段</th>
+<th>约束/索引</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>company</td>
+<td>code、name、status、timezone</td>
+<td>UQ code；首期单公司，不开放公司自助入驻</td>
+</tr>
+<tr>
+<td>department</td>
+<td>company_id、parent_id、code、name、status</td>
+<td>UQ company+code；树关系与管理范围分开</td>
+</tr>
+<tr>
+<td>platform_user</td>
+<td>company_id、department_id、username、status、primary_key_id、permission_version</td>
+<td>UQ company+username；稳定员工主账号，不按登录来源重复建人</td>
+</tr>
+<tr>
+<td>local_credential</td>
+<td>user_id、password_hash、status、password_changed_at、login_failure_state</td>
+<td>UQ user_id；密码单向保存，和飞书/钉钉身份绑定分开</td>
+</tr>
+<tr>
+<td>identity_binding</td>
+<td>company_id、user_id、provider、provider_realm、external_subject、status、bound_at</td>
+<td>UQ company+provider+realm+subject；provider 为 feishu/dingtalk，一人可绑定两种外部身份</td>
+</tr>
+<tr>
+<td>platform_role</td>
+<td>company_id、code、name、permission_codes、scope_type</td>
+<td>UQ company+code；空 scope 不表示全部</td>
+</tr>
+<tr>
+<td>user_role</td>
+<td>company_id、user_id、role_id、scope_json</td>
+<td>UQ user+role+scope_hash</td>
+</tr>
+<tr>
+<td>virtual_key</td>
+<td>company_id、user_id、public_id、secret_hash、scope_json、status、expires_at、last_used_at</td>
+<td>UQ public_id；IX user+status；不能存员工明文 Key</td>
+</tr>
+<tr>
+<td>key_operation</td>
+<td>user_id、request_key、operation_type、old_key_id、new_key_id、status</td>
+<td>UQ user+request_key；不保存可恢复明文，和 Key 轮换同事务</td>
+</tr>
+</tbody></table></div>
+<h3 id="section-62">13.3 模型、审批和路由</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>表</th>
+<th>关键字段</th>
+<th>约束/索引</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>model_vendor</td>
+<td>company_id、code、endpoint_ref、secret_ref、data_policy、status</td>
+<td>UQ company+code；凭据只引用/密文</td>
+</tr>
+<tr>
+<td>model_deployment</td>
+<td>vendor_id、code、provider_model_id、capabilities_json、context_limit、pricing_version_id、status</td>
+<td>UQ vendor+code</td>
+</tr>
+<tr>
+<td>model_product</td>
+<td>company_id、code、name、visibility_acl、published_route_id、status</td>
+<td>UQ company+code；员工使用的稳定标识</td>
+</tr>
+<tr>
+<td>model_route_version</td>
+<td>product_id、version、primary_deployment_id、fallback_ids、policy_json、content_hash、status</td>
+<td>UQ product+version；发布快照不可变</td>
+</tr>
+<tr>
+<td>model_application</td>
+<td>company_id、applicant_id、department_snapshot、product_id、route_version_id、requested_limit、requested_period、reason、status</td>
+<td>IX applicant+time / company+status；待审重复申请受约束</td>
+</tr>
+<tr>
+<td>model_approval_decision</td>
+<td>application_id、decider_id、decision、approved_limit、valid_from/to、reason、request_key</td>
+<td>UQ application（首期仅一次终态决定）；UQ request_key</td>
+</tr>
+<tr>
+<td>model_grant</td>
+<td>company_id、user_id、product_id、application_id、route_version_id、valid_from/to、status、permission_version</td>
+<td>UQ application_id；IX user+product+status；授权续期不覆盖历史</td>
+</tr>
+</tbody></table></div>
+<p>申请期间不覆盖已有 active grant；续期/提额批准时原子生效新授权版本并结束旧版本，避免同一用户模型多份授权叠加额度。</p>
+<h3 id="section-63">13.4 预算、调用与审计</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>表</th>
+<th>关键字段</th>
+<th>约束/索引</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>quota_bucket</td>
+<td>company_id、scope_type、scope_id、metric_type、period_start/end、limit_value、used_value、reserved_value、currency、lock_version</td>
+<td>UQ company+scope+metric+period；首期预算指标为金额，事务行锁固定顺序</td>
+</tr>
+<tr>
+<td>quota_reservation</td>
+<td>attempt_id、bucket_id、reserved_value、settled_value、status、expires_at</td>
+<td>UQ attempt+bucket；过期未知用量不直接清零</td>
+</tr>
+<tr>
+<td>model_pricing_version</td>
+<td>deployment_id、version、currency、billing_unit、rates_json、effective_from</td>
+<td>UQ deployment+version；原始费率可用十进制文本保存精度</td>
+</tr>
+<tr>
+<td>ai_run</td>
+<td>company_id、user_id、department_snapshot、channel、conversation_id、request_key、status、requested_model、route_version、skill_version_id、trace_id</td>
+<td>UQ user+channel+request_key；IX company+user+time</td>
+</tr>
+<tr>
+<td>model_attempt</td>
+<td>run_id、sequence_no、deployment_id、provider_request_id、status、fallback_reason、usage_status、started_at、ended_at</td>
+<td>UQ run+sequence；IX provider_request_id</td>
+</tr>
+<tr>
+<td>usage_ledger</td>
+<td>attempt_id、input_tokens、output_tokens、usage_detail_json、estimated_cost、currency、pricing_version、reconciliation_status</td>
+<td>UQ attempt；修正记录追加调整事件，不静默改历史</td>
+</tr>
+<tr>
+<td>audit_event</td>
+<td>company_id、actor_id、action、resource_ref、decision、reason_code、trace_id、occurred_at</td>
+<td>IX company+actor+time；正文访问和导出同样审计</td>
+</tr>
+</tbody></table></div>
+<p><code class="inline-code">metric_type</code> 保留扩展边界，首期只创建金额预算桶，实际 Token 在 usage_ledger 中统计，不能把不同单位放同一余额。Token 大计数使用 BIGINT；费用用 DECIMAL，计算使用 Python Decimal。used/reserved 是持久投影视图，和账本事件在同一事务更新，可核对重建。</p>
+<h3 id="section-64">13.5 MCP、Skills、Chat</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>表</th>
+<th>关键字段</th>
+<th>约束/索引</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>mcp_server</td>
+<td>company_id、code、endpoint_ref、transport、auth_ref、owner_id、status</td>
+<td>UQ company+code</td>
+</tr>
+<tr>
+<td>mcp_tool_version</td>
+<td>server_id、tool_name、version、input_schema、output_schema、risk_type、acl_json、status</td>
+<td>UQ server+tool+version</td>
+</tr>
+<tr>
+<td>skill</td>
+<td>company_id、code、name、category、owner_id、active_version_id、status</td>
+<td>UQ company+code</td>
+</tr>
+<tr>
+<td>skill_version</td>
+<td>skill_id、version、prompt_template、input_schema、tool_versions、model_product_id、file_manifest、acl_json、content_hash、status</td>
+<td>UQ skill+version</td>
+</tr>
+<tr>
+<td>chat_conversation</td>
+<td>company_id、user_id、title、status、created_at、updated_at</td>
+<td>IX company+user+updated_at</td>
+</tr>
+<tr>
+<td>chat_message</td>
+<td>conversation_id、run_id、sequence_no、role、content_ref、status、model_deployment_id、tool_call_id</td>
+<td>UQ conversation+sequence；正文受控存储</td>
+</tr>
+<tr>
+<td>tool_call</td>
+<td>run_id、sequence_no、tool_version_id、status、argument_summary、result_ref、permission_version、duration_ms</td>
+<td>UQ run+sequence；完整敏感正文不进普通日志</td>
+</tr>
+</tbody></table></div>
+<h3 id="section-65">13.6 公共字段与物理设计规则</h3>
+<p>以上为拟议表结构清单和关键字段，不是已建表，也不是完整可直接执行 DDL。实施时用 Alembic 生成迁移并核对目标数据库配置。</p>
+<ul>
+<li>公共字段建议 id、company_id、created_by/at、updated_by/at、lock_version；id 放首位。</li>
+<li>非 TEXT/JSON 字段 NOT NULL 且有明确默认值和中文备注；默认 0/空串不代表有效授权，入口校验不可省。</li>
+<li>业务 VARCHAR 长度至少 300；唯一键核对完整字节长度与排序规则，不用前缀唯一代替真实身份唯一性。</li>
+<li>状态/类型用 INT 编码，API 映射语义字符串；平台字典由本项目维护，不依赖 AMS。</li>
+<li>日期使用 UTC DATETIME(6)，界面按 Asia/Shanghai 显示，账期边界明确存储。</li>
+<li>金额使用 DECIMAL(24,6) 并含币种；小额费率保留原始精确值和计价单位，聚合到结算精度前不先舍为零。</li>
+<li>公司资源表不添加 WMS warehouse_id/owner_id 等无关字段。</li>
+<li>员工 Key 摘要与厂商可解密凭据分开：前者不可恢复，后者服务端加密托管。</li>
+</ul>
+<h3 id="multi-13-1">13.7 表归属与跨服务引用</h3>
+<p>第 13 节的表按服务划分业务写入权威，首期共享逻辑库；不因同仓共库就允许跨服务写表。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>表类别</th>
+<th>唯一业务写入服务</th>
+<th>跨服务使用方式</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>company、department、platform_user、local_credential、identity_binding、platform_role、user_role，以及登录会话</td>
+<td>auth-service</td>
+<td>平台和 MCP 通过身份/权限内部 API 查询；用户 ID 作为业务引用，历史部门保留消耗时快照</td>
+</tr>
+<tr>
+<td>virtual_key、key_operation、模型/路由/申请/决定/授权、quota_*、usage_ledger、model_attempt、ai_run、chat_conversation、chat_message、skill / skill_version</td>
+<td>platform-gateway</td>
+<td>MCP 经主体复核 API 获取 Key 范围；不直接修改模型额度或用量</td>
+</tr>
+<tr>
+<td>mcp_server、mcp_tool_version、工具 ACL、tool_call</td>
+<td>mcp-gateway</td>
+<td>平台通过工具目录、调用和查询接口获取版本、状态和结果；不写执行表</td>
+</tr>
+<tr>
+<td>审计事件、维护任务状态与租约</td>
+<td>事件或任务所属服务</td>
+<td>表按服务命名或独立分表；平台审计聚合走接口；Worker 领取和提交结果，不持数据库写账号</td>
+</tr>
+</tbody></table></div>
+<p>tool_call 和 ai_run 之间通过稳定 run_id / tool_call_id 关联，不设置跨服务级联删除；引用完整性在服务接口处校验。工程迁移阶段再细化每个服务实际数据库账号授权清单，不在本轮执行建表或变更账号。</p>
+<h2 id="section-66">14. API 清单与关键契约</h2>
+<h3 id="section-67">14.1 员工与认证</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>方法与路径</th>
+<th>输入/输出</th>
+<th>权限</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code class="inline-code">GET /api/v1/me</code></td>
+<td>当前用户、部门、角色、授权摘要</td>
+<td>有效登录态</td>
+</tr>
+<tr>
+<td><code class="inline-code">POST /api/v1/auth/local/login</code></td>
+<td>本地账号及密码 → 同一平台登录会话</td>
+<td>账号与公司状态校验，不进入模型日志</td>
+</tr>
+<tr>
+<td><code class="inline-code">GET /api/v1/auth/{provider}/authorize</code></td>
+<td>provider=feishu/dingtalk → 受控授权入口</td>
+<td>服务端生成并绑定 state；目标和回调固定配置</td>
+</tr>
+<tr>
+<td><code class="inline-code">GET /api/v1/auth/{provider}/callback</code></td>
+<td>授权回调 → 绑定或准入后的平台会话</td>
+<td>服务端验证授权结果、组织与账号绑定，不采信前端声明身份</td>
+</tr>
+<tr>
+<td><code class="inline-code">POST /api/v1/me/identity-bindings/{provider}</code></td>
+<td>本人已认证会话及第三方授权结果 → 绑定状态</td>
+<td>二次身份验证；冲突拒绝，不自动合并账号</td>
+</tr>
+<tr>
+<td><code class="inline-code">GET /api/v1/me/usage</code></td>
+<td>账期 → 本人用量、预占、剩余</td>
+<td>本人</td>
+</tr>
+<tr>
+<td><code class="inline-code">POST /api/v1/me/virtual-key/claim</code></td>
+<td>request_key → 明文一次、public_id、状态</td>
+<td>本人领取；已领取不重复显示</td>
+</tr>
+<tr>
+<td><code class="inline-code">POST /api/v1/me/virtual-key/rotate</code></td>
+<td>request_key、确认 → 新 Key 明文一次</td>
+<td>本人，旧 Key 原子失效</td>
+</tr>
+<tr>
+<td><code class="inline-code">POST /api/v1/me/virtual-key/revoke</code></td>
+<td>原因 → 撤销结果</td>
+<td>本人或独立管理权限</td>
+</tr>
+<tr>
+<td><code class="inline-code">GET /api/v1/model-catalog</code></td>
+<td>可申请模型与本人审批状态</td>
+<td>登录员工</td>
+</tr>
+<tr>
+<td><code class="inline-code">POST /api/v1/model-applications</code></td>
+<td>模型、理由、额度、期限 → application_id</td>
+<td>本人申请</td>
+</tr>
+<tr>
+<td><code class="inline-code">GET /api/v1/model-applications</code></td>
+<td>本人申请列表</td>
+<td>服务端绑定本人</td>
+</tr>
+</tbody></table></div>
+<p>领取响应只出现一次明文。网络失败导致明文未收到时，不能再次返回旧明文；用户使用显式轮换恢复，并提示这会替换旧 Key。</p>
+<h3 id="section-68">14.2 模型申请与审批示例</h3>
+<p>申请载荷：</p>
+<pre><code class="language-json">{
+  &quot;model_product&quot;: &quot;general-chat&quot;,
+  &quot;reason&quot;: &quot;日常文档和代码辅助&quot;,
+  &quot;requested_monthly_budget&quot;: &quot;100.000000&quot;,
+  &quot;currency&quot;: &quot;CNY&quot;,
+  &quot;valid_until&quot;: &quot;2027-03-31T23:59:59+08:00&quot;
+}
+</code></pre>
+<p>数值和示例币种仅说明格式，不是已确认员工额度或公司结算币种。实际 Token 统计不作为该申请的首期硬额度。父级金额预算需要另配置。</p>
+<p>审批载荷：</p>
+<pre><code class="language-json">{
+  &quot;decision&quot;: &quot;approve&quot;,
+  &quot;approved_monthly_budget&quot;: &quot;80.000000&quot;,
+  &quot;approved_route_version&quot;: &quot;general-chat@1&quot;,
+  &quot;valid_until&quot;: &quot;2027-03-31T23:59:59+08:00&quot;,
+  &quot;reason&quot;: &quot;批准试用额度&quot;,
+  &quot;request_key&quot;: &quot;approval-demo-once&quot;
+}
+</code></pre>
+<p>通过事务提交后返回 application_status=approved、grant_status=active 和授权 ID；不能只更新审批状态而网关不检查授权。</p>
+<h3 id="section-69">14.3 管理接口</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>模块</th>
+<th>关键接口</th>
+<th>核心处理</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>用户组织</td>
+<td><code class="inline-code">/api/v1/admin/users</code>、<code class="inline-code">/departments</code>、<code class="inline-code">/roles</code></td>
+<td>动作权限与对象范围同时校验</td>
+</tr>
+<tr>
+<td>模型配置</td>
+<td><code class="inline-code">/api/v1/admin/vendors</code>、<code class="inline-code">/deployments</code>、<code class="inline-code">/model-products</code></td>
+<td>平台管理员角色才可新增/修改；首期 DeepSeek，密钥不回显</td>
+</tr>
+<tr>
+<td>路由</td>
+<td><code class="inline-code">/api/v1/admin/model-products/{id}/routes</code>、<code class="inline-code">/routes/{id}/publish</code></td>
+<td>仅平台管理员发布，无审批工单；不可变版本及兼容性校验</td>
+</tr>
+<tr>
+<td>审批</td>
+<td><code class="inline-code">/api/v1/admin/model-applications</code>、<code class="inline-code">/{id}/decisions</code></td>
+<td>管理员单级处理员工使用申请；范围、禁止自批、并发终态保护</td>
+</tr>
+<tr>
+<td>授权</td>
+<td><code class="inline-code">/api/v1/admin/model-grants/{id}/revoke</code></td>
+<td>Key/Chat 后续调用共同失效</td>
+</tr>
+<tr>
+<td>预算</td>
+<td><code class="inline-code">/api/v1/admin/quotas</code>、<code class="inline-code">/quota-adjustments</code></td>
+<td>版本、账期、操作理由和变更记录</td>
+</tr>
+<tr>
+<td>MCP</td>
+<td><code class="inline-code">/api/v1/admin/mcp/servers</code>、<code class="inline-code">/{id}/discover</code>、<code class="inline-code">/tools/{id}/publish</code></td>
+<td>受控端点、发现差异、发布权限</td>
+</tr>
+<tr>
+<td>Skills</td>
+<td><code class="inline-code">/api/v1/admin/skills</code>、<code class="inline-code">/{id}/versions</code>、<code class="inline-code">/versions/{id}/publish</code></td>
+<td>变量校验、版本、模型和工具约束</td>
+</tr>
+<tr>
+<td>用量审计</td>
+<td><code class="inline-code">/api/v1/admin/usage</code>、<code class="inline-code">/runs</code>、<code class="inline-code">/audits</code></td>
+<td>聚合/详情/正文权限分别校验</td>
+</tr>
+</tbody></table></div>
+<p>表中省略的共同前缀由对应首路径继承；正式实现时 OpenAPI 中逐项展开，不让前端猜路由。</p>
+<h3 id="section-70">14.4 Chat 和资源使用</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>方法与路径</th>
+<th>输入</th>
+<th>输出</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code class="inline-code">GET /api/v1/skills</code></td>
+<td>分类</td>
+<td>当前可见已发布版本</td>
+</tr>
+<tr>
+<td><code class="inline-code">GET /api/v1/mcp/tools</code></td>
+<td>可选 server</td>
+<td>当前可用工具</td>
+</tr>
+<tr>
+<td><code class="inline-code">POST /api/v1/chat/conversations</code></td>
+<td>title、model_product</td>
+<td>conversation_id</td>
+</tr>
+<tr>
+<td><code class="inline-code">POST /api/v1/chat/conversations/{id}/runs</code></td>
+<td>message、skill_version_id、tool_version_ids、request_key</td>
+<td>run_id、状态、事件地址</td>
+</tr>
+<tr>
+<td><code class="inline-code">GET /api/v1/chat/runs/{id}/events</code></td>
+<td>Last-Event-ID</td>
+<td>产品 SSE 事件</td>
+</tr>
+<tr>
+<td><code class="inline-code">POST /api/v1/chat/runs/{id}/cancel</code></td>
+<td>—</td>
+<td>尽力取消状态</td>
+</tr>
+<tr>
+<td><code class="inline-code">GET /api/v1/chat/conversations/{id}/messages</code></td>
+<td>分页</td>
+<td>本人可读消息</td>
+</tr>
+<tr>
+<td><code class="inline-code">DELETE /api/v1/chat/conversations/{id}</code></td>
+<td>—</td>
+<td>逻辑删除及清理状态</td>
+</tr>
+<tr>
+<td><code class="inline-code">GET /v1/models</code></td>
+<td>个人 Key</td>
+<td>当前可调用模型</td>
+</tr>
+<tr>
+<td><code class="inline-code">POST /v1/chat/completions</code></td>
+<td>兼容协议</td>
+<td>兼容 JSON 或 SSE</td>
+</tr>
+<tr>
+<td><code class="inline-code">POST /v1/responses</code></td>
+<td>已支持的 Responses 子集</td>
+<td>原生路由 DeepSeek，语义 SSE / usage 共用网关治理</td>
+</tr>
+</tbody></table></div>
+<h3 id="section-71">14.5 错误约定</h3>
+<p>401 凭据无效/过期；403 模型/工具未授权；404 不可访问资源（可隐藏存在性）；409 审批已处理、会话并发或版本冲突；422 参数/能力不兼容；429 速率、并发或预算不足（code 细分）；502 上游故障；504 时间预算耗尽。</p>
+<p>错误含 request_id/trace_id 和安全 reason_code。未知上游异常不透传厂商 Key、完整连接信息、其他用户资源或内部堆栈。</p>
+<h3 id="multi-14-1">14.6 服务路由与内部契约</h3>
+<p>员工侧仍只配置一个平台域名。下表为路由归属约定，现有第 14 节外部接口无需员工分别填写三个地址；/internal/v1 不经公共代理开放。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>契约</th>
+<th>所属服务 / 处理</th>
+<th>关键要求</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>/api/v1/auth/<em>、/api/v1/me/identity-bindings/</em>、/api/v1/admin/users / departments / roles</td>
+<td>平台按完整路径白名单转发 auth-service；/api/v1/me 由平台聚合身份及授权摘要</td>
+<td>Set-Cookie、回调 Location 和防缓存语义保留；第三方 code、state 与密码不写访问日志</td>
+</tr>
+<tr>
+<td>/api/v1/admin/mcp/<em>、/api/v1/mcp/</em>、/mcp</td>
+<td>平台白名单转发 mcp-gateway</td>
+<td>校验主体和管理动作；MCP 流式响应不缓冲，断开和超时向下游传播</td>
+</tr>
+<tr>
+<td>/v1/chat/completions、/v1/responses、模型/Key/审批/预算/Chat/Skills</td>
+<td>platform-gateway 本地处理</td>
+<td>共用唯一模型执行链和模型用量账本</td>
+</tr>
+<tr>
+<td>POST /internal/v1/auth/introspect</td>
+<td>auth-service</td>
+<td>受认证平台请求，校验登录态或指定员工当前状态；返回 user_id、company_id、部门、角色、数据范围及 permission_version；拒绝不存在/停用主体</td>
+</tr>
+<tr>
+<td>POST /internal/v1/principals/check</td>
+<td>platform-gateway</td>
+<td>仅授权 MCP 服务调用；校验 key_id 或登录会话引用、当前 Key scope，并调用 auth 复核；返回当前受限主体，不签发新员工授权</td>
+</tr>
+<tr>
+<td>POST /internal/v1/tools/{version_id}/invoke</td>
+<td>mcp-gateway</td>
+<td>请求含 tool_call_id、run_id、受委托主体引用、arguments 和剩余时限；验证服务身份、复核主体、工具 ACL 与 Schema；相同 ID 不再次执行</td>
+</tr>
+<tr>
+<td>GET /internal/v1/tool-calls/{tool_call_id}</td>
+<td>mcp-gateway</td>
+<td>按调用方及员工范围查询 running/success/failed/unknown 与脱敏结果引用；不能通过重试查询触发执行</td>
+</tr>
+<tr>
+<td>POST /internal/v1/maintenance/claim、/{job_id}/execute、/{job_id}/complete</td>
+<td>各所属服务</td>
+<td>仅维护 Worker 可调用；job_id、lease_token、结果状态；execute 由所属服务处理实际业务，过期持有者不能推进任务，重试幂等</td>
+</tr>
+<tr>
+<td>GET /internal/v1/audit-events</td>
+<td>auth-service / mcp-gateway</td>
+<td>平台按审计员当前数据范围汇总；默认仅元数据，不自动授予聊天或工具结果正文权限</td>
+</tr>
+</tbody></table></div>
+<p>工具同一 tool_call_id 先记录受理，再执行并保存状态；重复请求返回已有状态，不自动重新发往下游。服务崩溃导致的 unknown 只能核对或显式重新发起新业务操作，不宣称达到跨系统 exactly-once。三服务日志统一关联 trace_id，内部服务凭据不进入正文、日志或业务响应。</p>
+<h2 id="section-72">15. 页面与交互</h2>
+<h3 id="section-73">15.1 员工工作台</h3>
+<ul>
+<li>首页：可用模型、个人余额/预占、当月消耗、快速进入 Chat。</li>
+<li>登录页：本地账号、飞书登录、钉钉登录同时可用；个人设置展示已绑定身份及冲突处理提示。</li>
+<li>Chat：左侧会话，中央对话，顶部模型和 Skill，右侧可折叠工具/用量详情。</li>
+<li>模型广场：可申请、待审批、已开通、已到期状态；直接进入申请。</li>
+<li>我的 Key：掩码、领取/轮换/吊销、有效期、Base URL 和支持范围；不持续显示明文。</li>
+<li>我的用量：模型、渠道、日期、实际 Token、估算费用、待核对用量。</li>
+<li>Skills：分类、版本、所需模型/工具和使用按钮；无权时说明需要申请。</li>
+</ul>
+<h3 id="section-74">15.2 管理端</h3>
+<p>组织与用户、模型与路由、审批中心、额度管理、MCP 中心、Skills 管理、用量与审计。首期采用清晰表单与表格，不建设任意流程画布。</p>
+<p>审批页面同时显示申请人、部门、用途、申请/批准额度、现有用量、有效期和路由数据发送范围。通过/驳回后展示生效授权；重复点击返回同一决定或已处理状态。</p>
+<h3 id="section-75">15.3 UI 风格建议</h3>
+<p>深蓝导航与浅色内容区，青绿色表示已开通，橙色表示待审批/未决用量，红色表示停用/拒绝。金额、Token、剩余额度分开显示，不能让用户把 Token 数当费用。架构图采用同一配色、分层卡片与独立治理栏。</p>
+<h2 id="section-76">16. 工程组织、发布与后台维护</h2>
+<h3 id="multi-16-1">16.1 同仓多服务工程结构</h3>
+<pre><code class="language-text">blm-ai-platform/
+  backend/
+    pyproject.toml
+    uv.lock
+    src/blm_ai_platform/
+      shared/
+        app_factory.py      # 三个服务统一装配入口
+        settings.py         # 按服务读取配置和秘密引用
+        contracts/          # 主体、上下文、内部请求及响应契约
+        db/                 # 连接池、会话、迁移版本检查
+        errors.py
+        observability/      # 日志、指标、trace 与审计公共能力
+        clients/            # 受认证内部 HTTP Client
+      platform_gateway/
+        app.py              # FastAPI :9000
+        keys/
+        models/
+        approvals/
+        quotas/
+        gateway/            # 双协议与统一模型执行、降级
+        chat/
+        skills/
+        audit/
+        maintenance/        # 平台维护任务 API 与状态处理
+      auth_service/
+        app.py              # FastAPI :9001
+        identity/
+        organization/
+        rbac/
+        sessions/
+        maintenance/
+      mcp_gateway/
+        app.py              # FastAPI :9002
+        registry/
+        tool_versions/
+        permissions/
+        executor/
+        maintenance/
+      workers/
+        maintenance.py      # 普通 Python 入口，仅调用维护接口
+    alembic/                # 同仓统一迁移链，标明表所属服务
+  web/
+  deploy/                   # Compose、反向代理、服务配置模板
+  docs/
+</code></pre>
+<p>这是拟建设结构，不代表已经创建应用。三个服务共用依赖锁与基础库，同一镜像通过不同启动命令运行；每个服务只注册自己的业务路由，只挂载所需秘密。共享库不包含跨服务业务写入封装。独立版本发布需要契约兼容，同仓不代表必须同时重启全部服务。</p>
+<h3 id="multi-16-2">16.2 统一工程底座与配置</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>能力</th>
+<th>首期设计</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>应用工厂</td>
+<td>create_service_app(service_name, settings, routers, lifespan) 为三个入口统一装配日志、错误、上下文、数据库、Redis、HTTP Client 与健康检查；按服务开启依赖</td>
+</tr>
+<tr>
+<td>配置分层</td>
+<td>环境变量保存地址、秘密引用、连接池与超时；模型/路由/预算、身份/组织、MCP 配置分别由所属服务管理</td>
+</tr>
+<tr>
+<td>内部地址</td>
+<td>Compose 服务名与固定端口配置，如 auth-service:9001、mcp-gateway:9002；首期不引入服务发现组件</td>
+</tr>
+<tr>
+<td>服务间调用</td>
+<td>共享 HTTP Client 封装版本化契约、服务认证、关联 ID、超时、取消与错误映射；禁止任意 URL 透传</td>
+</tr>
+<tr>
+<td>请求上下文</td>
+<td>request_id / trace_id 贯穿三服务；平台生成 run_id / attempt_id，工具调用有 tool_call_id；身份字段来自认证结果</td>
+</tr>
+<tr>
+<td>数据库</td>
+<td>MySQL 实例和逻辑库共享，按表归属控制写权限；数据库连接池按三服务及 Worker 总量核算；Worker 不持业务库写账号</td>
+</tr>
+<tr>
+<td>Redis</td>
+<td>区分 auth/platform/mcp 键空间，限流和并发使用分布式计数；进程内锁不能代替全局预算约束</td>
+</tr>
+<tr>
+<td>依赖版本</td>
+<td>SQLAlchemy、Alembic、Pydantic、HTTPX、官方 MCP SDK、Redis Client 作为候选；实施时锁定兼容版本，不默认安装最新版本</td>
+</tr>
+<tr>
+<td>健康检查</td>
+<td>每个服务独立 /healthz、/readyz；就绪检查本服务必需存储及 schema，不因可选 MCP 或厂商暂时故障把平台全部摘流</td>
+</tr>
+</tbody></table></div>
+<h3 id="multi-16-3">16.3 服务间身份、协议与故障边界</h3>
+<p>平台到 auth、平台到 MCP、MCP 到平台以及 Worker 到各服务均需服务认证。内部 HTTP 首期限定在隔离部署网络；若跨主机或不可信网络，应启用 TLS。服务身份使用短期签名服务凭证，区分 issuer、audience、到期时间与允许调用范围，签名凭据由成熟库处理并通过秘密引用托管；员工 Cookie、虚拟 Key 与服务凭据用途分开。</p>
+<p>platform-gateway 删除客户端提交的内部身份/权限头，完成认证后重新生成可信上下文；接收服务只接受验证通过的服务身份，并校验被委托员工与具体操作。不能仅凭请求来自内网或携带 user_id/dept_id 就信任。服务认证不代表自动拥有员工模型或工具权限。</p>
+<p>auth-service 提供登录态 introspect 与员工权限快照；platform-gateway 负责 Key 解析和模型授权。MCP 在真正执行工具前通过平台主体复核接口确认凭据/主体当前有效；平台再校验 auth 当前状态，MCP 按返回范围和本地工具 ACL 决定是否执行。主体复核接口只做只读校验，不触发模型或 MCP 调用，避免递归调用。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>调用或故障</th>
+<th>明确行为</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>auth 不可用</td>
+<td>不能确认当前身份或权限的受限请求返回依赖不可用，不沿用过期快照放行；登录及身份管理受影响</td>
+</tr>
+<tr>
+<td>MCP 不可用</td>
+<td>返回工具调用失败；纯模型 API 和不依赖工具的 Chat 仍可工作；不编造工具已执行结果</td>
+</tr>
+<tr>
+<td>平台 / MySQL 不可用</td>
+<td>无法授权、预占或结算时拒绝新模型请求；MCP 主体复核失败也不执行新工具</td>
+</tr>
+<tr>
+<td>内部控制接口</td>
+<td>短超时、有限连接池；只读查询按策略有限重试，写命令必须有稳定幂等键和查询入口</td>
+</tr>
+<tr>
+<td>MCP 工具调用超时</td>
+<td>状态标为 timeout 或 unknown，通过 tool_call_id 查询；不自动重试工具，不重放整轮 Chat</td>
+</tr>
+<tr>
+<td>模型调用 / SSE</td>
+<td>上游调用和客户端输出共用总时限；首个可见输出后不透明重试；客户端断开触发取消与用量核对</td>
+</tr>
+</tbody></table></div>
+<p>普通内部身份查询建议总超时 3 秒，MCP 调用建议 15 秒且不超过外层剩余时间；均为初始配置建议，按实际环境联调调整。超时不等于对方没有提交或工具没有执行，后续通过请求 ID 核对；网络等待不持有预算数据库行锁。</p>
+<h3 id="multi-16-4">16.4 数据归属与事务一致性</h3>
+<p>auth-service 唯一写身份、组织与角色表；platform-gateway 唯一写 Key、审批、模型授权、路由、预算、用量、Skills 和 Chat 表；mcp-gateway 唯一写 MCP Server、工具版本、工具 ACL 和工具执行表。审计按事件所属服务记录；平台聚合查询时按同一身份范围调用服务查询接口，不为报表增加跨服务写权限。</p>
+<p>员工模型申请审批由平台先向 auth 核实审批人当前角色与数据范围，再在平台本地事务内写审批决定、模型授权、金额预算规则与本服务审计。审批不会跨服务自动创建用户或修改组织；员工随后停用时，下一次实际调用仍会拒绝。</p>
+<p>模型调用的 attempt、预占、用量和结算都归平台，同一 MySQL 事务更新账本和余额投影。工具调用记录归 MCP，平台仅记录其 tool_call_id、状态摘要及结果引用；两个服务不使用共享 ORM 事务。跨服务失败以状态和幂等键核对，不承诺网络调用 exactly-once，不通过分布式事务串联模型和工具请求。</p>
+<p>跨服务引用用稳定 ID 和历史快照，首期不建立要求其他服务连带写入的跨边界级联删除。员工、模型和工具的停用保留历史；数据清理由所属服务执行。共享数据库只是部署选择，不改变唯一写入权威。</p>
+<h3 id="multi-16-5">16.5 发布、维护与独立扩容</h3>
+<p>首期三个 FastAPI 服务各一个实例，维护 Worker 一个实例。部署流程为：备份与配置检查 → 一次性迁移任务 → 各服务 schema 检查和就绪 → 开放平台入口。迁移不附带生产演示账号；初始管理员由显式引导流程建立。服务内部接口按 v1 兼容发布，表结构优先增加后迁移；回滚应用前检查 schema 兼容，不默认执行破坏性数据库降级。</p>
+<p>Chat 任务在平台服务有界任务组执行，先持久化运行归属与心跳。发布时先停止新请求，给在途请求有界退出时间；超时运行标 interrupted，已发出的模型请求不自动重放，未知用量转核对。MCP 执行同样记录归属与结果状态，失败不重放工具。</p>
+<p>独立维护 Worker 通过受限内部 API 领取任务、触发执行并确认结果，只承担调度。各服务持久化任务状态、持有者、租约和下次执行时间，负责原子抢占与幂等推进，并在本服务执行实际维护：平台核对预占及账本，auth 清理过期登录态，MCP 清理执行租约和审计。Worker 不直接更新这些表，也不需要读取厂商秘密。授权有效期在每次调用时校验，不依赖定时任务及时运行。预占过期不能直接当作厂商未计费。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>扩容对象</th>
+<th>增加副本前的条件</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>platform-gateway</td>
+<td>登录态共享；Key/授权检查权威化；预算与结算幂等；模型配置版本传播；Chat 执行归属、停止通知和失联核对</td>
+</tr>
+<tr>
+<td>auth-service</td>
+<td>登录会话与第三方回调挑战共享存储；账号绑定唯一约束；停用和权限版本读取一致；服务凭证验证策略一致</td>
+</tr>
+<tr>
+<td>mcp-gateway</td>
+<td>工具目录缓存按发布版本更新；全局并发控制；tool_call_id 查询、运行归属及参数/结果记录一致；受限凭据共享托管</td>
+</tr>
+<tr>
+<td>维护 Worker</td>
+<td>所属服务按租约抢占任务；重试只能推进同一任务，不能重复结算或重放请求</td>
+</tr>
+</tbody></table></div>
+<p>同一服务的多进程和多实例都遵守上述共享状态要求。每个服务分别限制数据库连接池和内部 HTTP 并发，避免一个服务积压拖垮全部基础设施；模型熔断、MCP 超时和身份故障指标分别统计。</p>
+<h3 id="multi-16-6">16.6 一次 Chat 工具调用的服务交互</h3>
+<figure class="diagram"><svg aria-roledescription="sequence" role="graphics-document document" viewBox="-50 -10 1178 1123" style="max-width: 1178px;" xmlns="http://www.w3.org/2000/svg" width="100%" id="v01multi6-multiservice-diagram-4"><g><rect class="actor actor-bottom" ry="3" rx="3" name="V" height="65" width="150" stroke="#666" fill="#eaeaea" y="1037" x="928"></rect><text style="text-anchor: middle; font-size: 16px; font-weight: 400; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif;" class="actor" alignment-baseline="central" dominant-baseline="central" y="1069.5" x="1003"><tspan dy="0" x="1003">DeepSeek</tspan></text></g><g><rect class="actor actor-bottom" ry="3" rx="3" name="M" height="65" width="150" stroke="#666" fill="#eaeaea" y="1037" x="728"></rect><text style="text-anchor: middle; font-size: 16px; font-weight: 400; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif;" class="actor" alignment-baseline="central" dominant-baseline="central" y="1069.5" x="803"><tspan dy="0" x="803">mcp-gateway</tspan></text></g><g><rect class="actor actor-bottom" ry="3" rx="3" name="A" height="65" width="150" stroke="#666" fill="#eaeaea" y="1037" x="528"></rect><text style="text-anchor: middle; font-size: 16px; font-weight: 400; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif;" class="actor" alignment-baseline="central" dominant-baseline="central" y="1069.5" x="603"><tspan dy="0" x="603">auth-service</tspan></text></g><g><rect class="actor actor-bottom" ry="3" rx="3" name="P" height="65" width="157" stroke="#666" fill="#eaeaea" y="1037" x="260.5"></rect><text style="text-anchor: middle; font-size: 16px; font-weight: 400; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif;" class="actor" alignment-baseline="central" dominant-baseline="central" y="1069.5" x="339"><tspan dy="0" x="339">platform-gateway</tspan></text></g><g><rect class="actor actor-bottom" ry="3" rx="3" name="U" height="65" width="150" stroke="#666" fill="#eaeaea" y="1037" x="0"></rect><text style="text-anchor: middle; font-size: 16px; font-weight: 400; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif;" class="actor" alignment-baseline="central" dominant-baseline="central" y="1069.5" x="75"><tspan dy="0" x="75">员工</tspan></text></g><g><line stroke="#999" stroke-width="0.5px" class="200" y2="1037" x2="1003" y1="5" x1="1003" id="v01multi6-actor4"></line><g id="v01multi6-root-4"><rect class="actor actor-top" ry="3" rx="3" name="V" height="65" width="150" stroke="#666" fill="#eaeaea" y="0" x="928"></rect><text style="text-anchor: middle; font-size: 16px; font-weight: 400; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif;" class="actor" alignment-baseline="central" dominant-baseline="central" y="32.5" x="1003"><tspan dy="0" x="1003">DeepSeek</tspan></text></g></g><g><line stroke="#999" stroke-width="0.5px" class="200" y2="1037" x2="803" y1="5" x1="803" id="v01multi6-actor3"></line><g id="v01multi6-root-3"><rect class="actor actor-top" ry="3" rx="3" name="M" height="65" width="150" stroke="#666" fill="#eaeaea" y="0" x="728"></rect><text style="text-anchor: middle; font-size: 16px; font-weight: 400; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif;" class="actor" alignment-baseline="central" dominant-baseline="central" y="32.5" x="803"><tspan dy="0" x="803">mcp-gateway</tspan></text></g></g><g><line stroke="#999" stroke-width="0.5px" class="200" y2="1037" x2="603" y1="5" x1="603" id="v01multi6-actor2"></line><g id="v01multi6-root-2"><rect class="actor actor-top" ry="3" rx="3" name="A" height="65" width="150" stroke="#666" fill="#eaeaea" y="0" x="528"></rect><text style="text-anchor: middle; font-size: 16px; font-weight: 400; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif;" class="actor" alignment-baseline="central" dominant-baseline="central" y="32.5" x="603"><tspan dy="0" x="603">auth-service</tspan></text></g></g><g><line stroke="#999" stroke-width="0.5px" class="200" y2="1037" x2="339" y1="5" x1="339" id="v01multi6-actor1"></line><g id="v01multi6-root-1"><rect class="actor actor-top" ry="3" rx="3" name="P" height="65" width="157" stroke="#666" fill="#eaeaea" y="0" x="260.5"></rect><text style="text-anchor: middle; font-size: 16px; font-weight: 400; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif;" class="actor" alignment-baseline="central" dominant-baseline="central" y="32.5" x="339"><tspan dy="0" x="339">platform-gateway</tspan></text></g></g><g><line stroke="#999" stroke-width="0.5px" class="200" y2="1037" x2="75" y1="5" x1="75" id="v01multi6-actor0"></line><g id="v01multi6-root-0"><rect class="actor actor-top" ry="3" rx="3" name="U" height="65" width="150" stroke="#666" fill="#eaeaea" y="0" x="0"></rect><text style="text-anchor: middle; font-size: 16px; font-weight: 400; font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif;" class="actor" alignment-baseline="central" dominant-baseline="central" y="32.5" x="75"><tspan dy="0" x="75">员工</tspan></text></g></g><style>#v01multi6-multiservice-diagram-4{font-family:Microsoft YaHei,Arial,sans-serif;font-size:17px;fill:#1f2733;}#v01multi6-multiservice-diagram-4 .error-icon{fill:hsl(40, 100%, 100%);}#v01multi6-multiservice-diagram-4 .error-text{fill:#000000;stroke:#000000;}#v01multi6-multiservice-diagram-4 .edge-thickness-normal{stroke-width:2px;}#v01multi6-multiservice-diagram-4 .edge-thickness-thick{stroke-width:3.5px;}#v01multi6-multiservice-diagram-4 .edge-pattern-solid{stroke-dasharray:0;}#v01multi6-multiservice-diagram-4 .edge-pattern-dashed{stroke-dasharray:3;}#v01multi6-multiservice-diagram-4 .edge-pattern-dotted{stroke-dasharray:2;}#v01multi6-multiservice-diagram-4 .marker{fill:#779aaf;stroke:#779aaf;}#v01multi6-multiservice-diagram-4 .marker.cross{stroke:#779aaf;}#v01multi6-multiservice-diagram-4 svg{font-family:Microsoft YaHei,Arial,sans-serif;font-size:17px;}#v01multi6-multiservice-diagram-4 .actor{stroke:#93b4ef;fill:#eaf1ff;}#v01multi6-multiservice-diagram-4 text.actor&gt;tspan{fill:#1f2733;stroke:none;}#v01multi6-multiservice-diagram-4 .actor-line{stroke:grey;}#v01multi6-multiservice-diagram-4 .messageLine0{stroke-width:1.5;stroke-dasharray:none;stroke:#1f2733;}#v01multi6-multiservice-diagram-4 .messageLine1{stroke-width:1.5;stroke-dasharray:2,2;stroke:#1f2733;}#v01multi6-multiservice-diagram-4 #v01multi6-arrowhead path{fill:#1f2733;stroke:#1f2733;}#v01multi6-multiservice-diagram-4 .sequenceNumber{fill:#886550;}#v01multi6-multiservice-diagram-4 #v01multi6-sequencenumber{fill:#1f2733;}#v01multi6-multiservice-diagram-4 #v01multi6-crosshead path{fill:#1f2733;stroke:#1f2733;}#v01multi6-multiservice-diagram-4 .messageText{fill:#1f2733;stroke:none;}#v01multi6-multiservice-diagram-4 .labelBox{stroke:#93b4ef;fill:#eaf1ff;}#v01multi6-multiservice-diagram-4 .labelText,#v01multi6-multiservice-diagram-4 .labelText&gt;tspan{fill:#1f2733;stroke:none;}#v01multi6-multiservice-diagram-4 .loopText,#v01multi6-multiservice-diagram-4 .loopText&gt;tspan{fill:#1f2733;stroke:none;}#v01multi6-multiservice-diagram-4 .loopLine{stroke-width:2px;stroke-dasharray:2,2;stroke:#93b4ef;fill:#93b4ef;}#v01multi6-multiservice-diagram-4 .note{stroke:hsl(52.6829268293, 60%, 73.9215686275%);fill:#fff5ad;}#v01multi6-multiservice-diagram-4 .noteText,#v01multi6-multiservice-diagram-4 .noteText&gt;tspan{fill:#333;stroke:none;}#v01multi6-multiservice-diagram-4 .activation0{fill:hsl(100, 100%, 95.8823529412%);stroke:hsl(100, 100%, 85.8823529412%);}#v01multi6-multiservice-diagram-4 .activation1{fill:hsl(100, 100%, 95.8823529412%);stroke:hsl(100, 100%, 85.8823529412%);}#v01multi6-multiservice-diagram-4 .activation2{fill:hsl(100, 100%, 95.8823529412%);stroke:hsl(100, 100%, 85.8823529412%);}#v01multi6-multiservice-diagram-4 .actorPopupMenu{position:absolute;}#v01multi6-multiservice-diagram-4 .actorPopupMenuPanel{position:absolute;fill:#eaf1ff;box-shadow:0px 8px 16px 0px rgba(0,0,0,0.2);filter:drop-shadow(3px 5px 2px rgb(0 0 0 / 0.4));}#v01multi6-multiservice-diagram-4 .actor-man line{stroke:#93b4ef;fill:#eaf1ff;}#v01multi6-multiservice-diagram-4 .actor-man circle,#v01multi6-multiservice-diagram-4 line{stroke:#93b4ef;fill:#eaf1ff;stroke-width:2px;}#v01multi6-multiservice-diagram-4 :root{--mermaid-font-family:Microsoft YaHei,Arial,sans-serif;}</style><g></g><defs><symbol height="24" width="24" id="v01multi6-computer"><path d="M2 2v13h20v-13h-20zm18 11h-16v-9h16v9zm-10.228 6l.466-1h3.524l.467 1h-4.457zm14.228 3h-24l2-6h2.104l-1.33 4h18.45l-1.297-4h2.073l2 6zm-5-10h-14v-7h14v7z" transform="scale(.5)"></path></symbol></defs><defs><symbol clip-rule="evenodd" fill-rule="evenodd" id="v01multi6-database"><path d="M12.258.001l.256.004.255.005.253.008.251.01.249.012.247.015.246.016.242.019.241.02.239.023.236.024.233.027.231.028.229.031.225.032.223.034.22.036.217.038.214.04.211.041.208.043.205.045.201.046.198.048.194.05.191.051.187.053.183.054.18.056.175.057.172.059.168.06.163.061.16.063.155.064.15.066.074.033.073.033.071.034.07.034.069.035.068.035.067.035.066.035.064.036.064.036.062.036.06.036.06.037.058.037.058.037.055.038.055.038.053.038.052.038.051.039.05.039.048.039.047.039.045.04.044.04.043.04.041.04.04.041.039.041.037.041.036.041.034.041.033.042.032.042.03.042.029.042.027.042.026.043.024.043.023.043.021.043.02.043.018.044.017.043.015.044.013.044.012.044.011.045.009.044.007.045.006.045.004.045.002.045.001.045v17l-.001.045-.002.045-.004.045-.006.045-.007.045-.009.044-.011.045-.012.044-.013.044-.015.044-.017.043-.018.044-.02.043-.021.043-.023.043-.024.043-.026.043-.027.042-.029.042-.03.042-.032.042-.033.042-.034.041-.036.041-.037.041-.039.041-.04.041-.041.04-.043.04-.044.04-.045.04-.047.039-.048.039-.05.039-.051.039-.052.038-.053.038-.055.038-.055.038-.058.037-.058.037-.06.037-.06.036-.062.036-.064.036-.064.036-.066.035-.067.035-.068.035-.069.035-.07.034-.071.034-.073.033-.074.033-.15.066-.155.064-.16.063-.163.061-.168.06-.172.059-.175.057-.18.056-.183.054-.187.053-.191.051-.194.05-.198.048-.201.046-.205.045-.208.043-.211.041-.214.04-.217.038-.22.036-.223.034-.225.032-.229.031-.231.028-.233.027-.236.024-.239.023-.241.02-.242.019-.246.016-.247.015-.249.012-.251.01-.253.008-.255.005-.256.004-.258.001-.258-.001-.256-.004-.255-.005-.253-.008-.251-.01-.249-.012-.247-.015-.245-.016-.243-.019-.241-.02-.238-.023-.236-.024-.234-.027-.231-.028-.228-.031-.226-.032-.223-.034-.22-.036-.217-.038-.214-.04-.211-.041-.208-.043-.204-.045-.201-.046-.198-.048-.195-.05-.19-.051-.187-.053-.184-.054-.179-.056-.176-.057-.172-.059-.167-.06-.164-.061-.159-.063-.155-.064-.151-.066-.074-.033-.072-.033-.072-.034-.07-.034-.069-.035-.068-.035-.067-.035-.066-.035-.064-.036-.063-.036-.062-.036-.061-.036-.06-.037-.058-.037-.057-.037-.056-.038-.055-.038-.053-.038-.052-.038-.051-.039-.049-.039-.049-.039-.046-.039-.046-.04-.044-.04-.043-.04-.041-.04-.04-.041-.039-.041-.037-.041-.036-.041-.034-.041-.033-.042-.032-.042-.03-.042-.029-.042-.027-.042-.026-.043-.024-.043-.023-.043-.021-.043-.02-.043-.018-.044-.017-.043-.015-.044-.013-.044-.012-.044-.011-.045-.009-.044-.007-.045-.006-.045-.004-.045-.002-.045-.001-.045v-17l.001-.045.002-.045.004-.045.006-.045.007-.045.009-.044.011-.045.012-.044.013-.044.015-.044.017-.043.018-.044.02-.043.021-.043.023-.043.024-.043.026-.043.027-.042.029-.042.03-.042.032-.042.033-.042.034-.041.036-.041.037-.041.039-.041.04-.041.041-.04.043-.04.044-.04.046-.04.046-.039.049-.039.049-.039.051-.039.052-.038.053-.038.055-.038.056-.038.057-.037.058-.037.06-.037.061-.036.062-.036.063-.036.064-.036.066-.035.067-.035.068-.035.069-.035.07-.034.072-.034.072-.033.074-.033.151-.066.155-.064.159-.063.164-.061.167-.06.172-.059.176-.057.179-.056.184-.054.187-.053.19-.051.195-.05.198-.048.201-.046.204-.045.208-.043.211-.041.214-.04.217-.038.22-.036.223-.034.226-.032.228-.031.231-.028.234-.027.236-.024.238-.023.241-.02.243-.019.245-.016.247-.015.249-.012.251-.01.253-.008.255-.005.256-.004.258-.001.258.001zm-9.258 20.499v.01l.001.021.003.021.004.022.005.021.006.022.007.022.009.023.01.022.011.023.012.023.013.023.015.023.016.024.017.023.018.024.019.024.021.024.022.025.023.024.024.025.052.049.056.05.061.051.066.051.07.051.075.051.079.052.084.052.088.052.092.052.097.052.102.051.105.052.11.052.114.051.119.051.123.051.127.05.131.05.135.05.139.048.144.049.147.047.152.047.155.047.16.045.163.045.167.043.171.043.176.041.178.041.183.039.187.039.19.037.194.035.197.035.202.033.204.031.209.03.212.029.216.027.219.025.222.024.226.021.23.02.233.018.236.016.24.015.243.012.246.01.249.008.253.005.256.004.259.001.26-.001.257-.004.254-.005.25-.008.247-.011.244-.012.241-.014.237-.016.233-.018.231-.021.226-.021.224-.024.22-.026.216-.027.212-.028.21-.031.205-.031.202-.034.198-.034.194-.036.191-.037.187-.039.183-.04.179-.04.175-.042.172-.043.168-.044.163-.045.16-.046.155-.046.152-.047.148-.048.143-.049.139-.049.136-.05.131-.05.126-.05.123-.051.118-.052.114-.051.11-.052.106-.052.101-.052.096-.052.092-.052.088-.053.083-.051.079-.052.074-.052.07-.051.065-.051.06-.051.056-.05.051-.05.023-.024.023-.025.021-.024.02-.024.019-.024.018-.024.017-.024.015-.023.014-.024.013-.023.012-.023.01-.023.01-.022.008-.022.006-.022.006-.022.004-.022.004-.021.001-.021.001-.021v-4.127l-.077.055-.08.053-.083.054-.085.053-.087.052-.09.052-.093.051-.095.05-.097.05-.1.049-.102.049-.105.048-.106.047-.109.047-.111.046-.114.045-.115.045-.118.044-.12.043-.122.042-.124.042-.126.041-.128.04-.13.04-.132.038-.134.038-.135.037-.138.037-.139.035-.142.035-.143.034-.144.033-.147.032-.148.031-.15.03-.151.03-.153.029-.154.027-.156.027-.158.026-.159.025-.161.024-.162.023-.163.022-.165.021-.166.02-.167.019-.169.018-.169.017-.171.016-.173.015-.173.014-.175.013-.175.012-.177.011-.178.01-.179.008-.179.008-.181.006-.182.005-.182.004-.184.003-.184.002h-.37l-.184-.002-.184-.003-.182-.004-.182-.005-.181-.006-.179-.008-.179-.008-.178-.01-.176-.011-.176-.012-.175-.013-.173-.014-.172-.015-.171-.016-.17-.017-.169-.018-.167-.019-.166-.02-.165-.021-.163-.022-.162-.023-.161-.024-.159-.025-.157-.026-.156-.027-.155-.027-.153-.029-.151-.03-.15-.03-.148-.031-.146-.032-.145-.033-.143-.034-.141-.035-.14-.035-.137-.037-.136-.037-.134-.038-.132-.038-.13-.04-.128-.04-.126-.041-.124-.042-.122-.042-.12-.044-.117-.043-.116-.045-.113-.045-.112-.046-.109-.047-.106-.047-.105-.048-.102-.049-.1-.049-.097-.05-.095-.05-.093-.052-.09-.051-.087-.052-.085-.053-.083-.054-.08-.054-.077-.054v4.127zm0-5.654v.011l.001.021.003.021.004.021.005.022.006.022.007.022.009.022.01.022.011.023.012.023.013.023.015.024.016.023.017.024.018.024.019.024.021.024.022.024.023.025.024.024.052.05.056.05.061.05.066.051.07.051.075.052.079.051.084.052.088.052.092.052.097.052.102.052.105.052.11.051.114.051.119.052.123.05.127.051.131.05.135.049.139.049.144.048.147.048.152.047.155.046.16.045.163.045.167.044.171.042.176.042.178.04.183.04.187.038.19.037.194.036.197.034.202.033.204.032.209.03.212.028.216.027.219.025.222.024.226.022.23.02.233.018.236.016.24.014.243.012.246.01.249.008.253.006.256.003.259.001.26-.001.257-.003.254-.006.25-.008.247-.01.244-.012.241-.015.237-.016.233-.018.231-.02.226-.022.224-.024.22-.025.216-.027.212-.029.21-.03.205-.032.202-.033.198-.035.194-.036.191-.037.187-.039.183-.039.179-.041.175-.042.172-.043.168-.044.163-.045.16-.045.155-.047.152-.047.148-.048.143-.048.139-.05.136-.049.131-.05.126-.051.123-.051.118-.051.114-.052.11-.052.106-.052.101-.052.096-.052.092-.052.088-.052.083-.052.079-.052.074-.051.07-.052.065-.051.06-.05.056-.051.051-.049.023-.025.023-.024.021-.025.02-.024.019-.024.018-.024.017-.024.015-.023.014-.023.013-.024.012-.022.01-.023.01-.023.008-.022.006-.022.006-.022.004-.021.004-.022.001-.021.001-.021v-4.139l-.077.054-.08.054-.083.054-.085.052-.087.053-.09.051-.093.051-.095.051-.097.05-.1.049-.102.049-.105.048-.106.047-.109.047-.111.046-.114.045-.115.044-.118.044-.12.044-.122.042-.124.042-.126.041-.128.04-.13.039-.132.039-.134.038-.135.037-.138.036-.139.036-.142.035-.143.033-.144.033-.147.033-.148.031-.15.03-.151.03-.153.028-.154.028-.156.027-.158.026-.159.025-.161.024-.162.023-.163.022-.165.021-.166.02-.167.019-.169.018-.169.017-.171.016-.173.015-.173.014-.175.013-.175.012-.177.011-.178.009-.179.009-.179.007-.181.007-.182.005-.182.004-.184.003-.184.002h-.37l-.184-.002-.184-.003-.182-.004-.182-.005-.181-.007-.179-.007-.179-.009-.178-.009-.176-.011-.176-.012-.175-.013-.173-.014-.172-.015-.171-.016-.17-.017-.169-.018-.167-.019-.166-.02-.165-.021-.163-.022-.162-.023-.161-.024-.159-.025-.157-.026-.156-.027-.155-.028-.153-.028-.151-.03-.15-.03-.148-.031-.146-.033-.145-.033-.143-.033-.141-.035-.14-.036-.137-.036-.136-.037-.134-.038-.132-.039-.13-.039-.128-.04-.126-.041-.124-.042-.122-.043-.12-.043-.117-.044-.116-.044-.113-.046-.112-.046-.109-.046-.106-.047-.105-.048-.102-.049-.1-.049-.097-.05-.095-.051-.093-.051-.09-.051-.087-.053-.085-.052-.083-.054-.08-.054-.077-.054v4.139zm0-5.666v.011l.001.02.003.022.004.021.005.022.006.021.007.022.009.023.01.022.011.023.012.023.013.023.015.023.016.024.017.024.018.023.019.024.021.025.022.024.023.024.024.025.052.05.056.05.061.05.066.051.07.051.075.052.079.051.084.052.088.052.092.052.097.052.102.052.105.051.11.052.114.051.119.051.123.051.127.05.131.05.135.05.139.049.144.048.147.048.152.047.155.046.16.045.163.045.167.043.171.043.176.042.178.04.183.04.187.038.19.037.194.036.197.034.202.033.204.032.209.03.212.028.216.027.219.025.222.024.226.021.23.02.233.018.236.017.24.014.243.012.246.01.249.008.253.006.256.003.259.001.26-.001.257-.003.254-.006.25-.008.247-.01.244-.013.241-.014.237-.016.233-.018.231-.02.226-.022.224-.024.22-.025.216-.027.212-.029.21-.03.205-.032.202-.033.198-.035.194-.036.191-.037.187-.039.183-.039.179-.041.175-.042.172-.043.168-.044.163-.045.16-.045.155-.047.152-.047.148-.048.143-.049.139-.049.136-.049.131-.051.126-.05.123-.051.118-.052.114-.051.11-.052.106-.052.101-.052.096-.052.092-.052.088-.052.083-.052.079-.052.074-.052.07-.051.065-.051.06-.051.056-.05.051-.049.023-.025.023-.025.021-.024.02-.024.019-.024.018-.024.017-.024.015-.023.014-.024.013-.023.012-.023.01-.022.01-.023.008-.022.006-.022.006-.022.004-.022.004-.021.001-.021.001-.021v-4.153l-.077.054-.08.054-.083.053-.085.053-.087.053-.09.051-.093.051-.095.051-.097.05-.1.049-.102.048-.105.048-.106.048-.109.046-.111.046-.114.046-.115.044-.118.044-.12.043-.122.043-.124.042-.126.041-.128.04-.13.039-.132.039-.134.038-.135.037-.138.036-.139.036-.142.034-.143.034-.144.033-.147.032-.148.032-.15.03-.151.03-.153.028-.154.028-.156.027-.158.026-.159.024-.161.024-.162.023-.163.023-.165.021-.166.02-.167.019-.169.018-.169.017-.171.016-.173.015-.173.014-.175.013-.175.012-.177.01-.178.01-.179.009-.179.007-.181.006-.182.006-.182.004-.184.003-.184.001-.185.001-.185-.001-.184-.001-.184-.003-.182-.004-.182-.006-.181-.006-.179-.007-.179-.009-.178-.01-.176-.01-.176-.012-.175-.013-.173-.014-.172-.015-.171-.016-.17-.017-.169-.018-.167-.019-.166-.02-.165-.021-.163-.023-.162-.023-.161-.024-.159-.024-.157-.026-.156-.027-.155-.028-.153-.028-.151-.03-.15-.03-.148-.032-.146-.032-.145-.033-.143-.034-.141-.034-.14-.036-.137-.036-.136-.037-.134-.038-.132-.039-.13-.039-.128-.041-.126-.041-.124-.041-.122-.043-.12-.043-.117-.044-.116-.044-.113-.046-.112-.046-.109-.046-.106-.048-.105-.048-.102-.048-.1-.05-.097-.049-.095-.051-.093-.051-.09-.052-.087-.052-.085-.053-.083-.053-.08-.054-.077-.054v4.153zm8.74-8.179l-.257.004-.254.005-.25.008-.247.011-.244.012-.241.014-.237.016-.233.018-.231.021-.226.022-.224.023-.22.026-.216.027-.212.028-.21.031-.205.032-.202.033-.198.034-.194.036-.191.038-.187.038-.183.04-.179.041-.175.042-.172.043-.168.043-.163.045-.16.046-.155.046-.152.048-.148.048-.143.048-.139.049-.136.05-.131.05-.126.051-.123.051-.118.051-.114.052-.11.052-.106.052-.101.052-.096.052-.092.052-.088.052-.083.052-.079.052-.074.051-.07.052-.065.051-.06.05-.056.05-.051.05-.023.025-.023.024-.021.024-.02.025-.019.024-.018.024-.017.023-.015.024-.014.023-.013.023-.012.023-.01.023-.01.022-.008.022-.006.023-.006.021-.004.022-.004.021-.001.021-.001.021.001.021.001.021.004.021.004.022.006.021.006.023.008.022.01.022.01.023.012.023.013.023.014.023.015.024.017.023.018.024.019.024.02.025.021.024.023.024.023.025.051.05.056.05.06.05.065.051.07.052.074.051.079.052.083.052.088.052.092.052.096.052.101.052.106.052.11.052.114.052.118.051.123.051.126.051.131.05.136.05.139.049.143.048.148.048.152.048.155.046.16.046.163.045.168.043.172.043.175.042.179.041.183.04.187.038.191.038.194.036.198.034.202.033.205.032.21.031.212.028.216.027.22.026.224.023.226.022.231.021.233.018.237.016.241.014.244.012.247.011.25.008.254.005.257.004.26.001.26-.001.257-.004.254-.005.25-.008.247-.011.244-.012.241-.014.237-.016.233-.018.231-.021.226-.022.224-.023.22-.026.216-.027.212-.028.21-.031.205-.032.202-.033.198-.034.194-.036.191-.038.187-.038.183-.04.179-.041.175-.042.172-.043.168-.043.163-.045.16-.046.155-.046.152-.048.148-.048.143-.048.139-.049.136-.05.131-.05.126-.051.123-.051.118-.051.114-.052.11-.052.106-.052.101-.052.096-.052.092-.052.088-.052.083-.052.079-.052.074-.051.07-.052.065-.051.06-.05.056-.05.051-.05.023-.025.023-.024.021-.024.02-.025.019-.024.018-.024.017-.023.015-.024.014-.023.013-.023.012-.023.01-.023.01-.022.008-.022.006-.023.006-.021.004-.022.004-.021.001-.021.001-.021-.001-.021-.001-.021-.004-.021-.004-.022-.006-.021-.006-.023-.008-.022-.01-.022-.01-.023-.012-.023-.013-.023-.014-.023-.015-.024-.017-.023-.018-.024-.019-.024-.02-.025-.021-.024-.023-.024-.023-.025-.051-.05-.056-.05-.06-.05-.065-.051-.07-.052-.074-.051-.079-.052-.083-.052-.088-.052-.092-.052-.096-.052-.101-.052-.106-.052-.11-.052-.114-.052-.118-.051-.123-.051-.126-.051-.131-.05-.136-.05-.139-.049-.143-.048-.148-.048-.152-.048-.155-.046-.16-.046-.163-.045-.168-.043-.172-.043-.175-.042-.179-.041-.183-.04-.187-.038-.191-.038-.194-.036-.198-.034-.202-.033-.205-.032-.21-.031-.212-.028-.216-.027-.22-.026-.224-.023-.226-.022-.231-.021-.233-.018-.237-.016-.241-.014-.244-.012-.247-.011-.25-.008-.254-.005-.257-.004-.26-.001-.26.001z" transform="scale(.5)"></path></symbol></defs><defs><symbol height="24" width="24" id="v01multi6-clock"><path d="M12 2c5.514 0 10 4.486 10 10s-4.486 10-10 10-10-4.486-10-10 4.486-10 10-10zm0-2c-6.627 0-12 5.373-12 12s5.373 12 12 12 12-5.373 12-12-5.373-12-12-12zm5.848 12.459c.202.038.202.333.001.372-1.907.361-6.045 1.111-6.547 1.111-.719 0-1.301-.582-1.301-1.301 0-.512.77-5.447 1.125-7.445.034-.192.312-.181.343.014l.985 6.238 5.394 1.011z" transform="scale(.5)"></path></symbol></defs><defs><marker orient="auto" markerHeight="12" markerWidth="12" markerUnits="userSpaceOnUse" refY="5" refX="7.9" id="v01multi6-arrowhead"><path d="M 0 0 L 10 5 L 0 10 z"></path></marker></defs><defs><marker refY="4.5" refX="4" orient="auto" markerHeight="8" markerWidth="15" id="v01multi6-crosshead"><path style="stroke-dasharray: 0, 0;" d="M 1,2 L 6,7 M 6,2 L 1,7" stroke-width="1pt" stroke="#000000" fill="none"></path></marker></defs><defs><marker orient="auto" markerHeight="28" markerWidth="20" refY="7" refX="15.5" id="v01multi6-filled-head"><path d="M 18,7 L9,13 L14,7 L9,1 Z"></path></marker></defs><defs><marker orient="auto" markerHeight="40" markerWidth="60" refY="15" refX="15" id="v01multi6-sequencenumber"><circle r="6" cy="15" cx="15"></circle></marker></defs><text style="font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 16px; font-weight: 400;" dy="1em" class="messageText" alignment-baseline="middle" dominant-baseline="middle" text-anchor="middle" y="80" x="206">发送消息</text><line style="fill: none;" marker-end="url(#v01multi6-arrowhead)" stroke="none" stroke-width="2" class="messageLine0" y2="117" x2="335" y1="117" x1="76"></line><text style="font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 16px; font-weight: 400;" dy="1em" class="messageText" alignment-baseline="middle" dominant-baseline="middle" text-anchor="middle" y="132" x="470">校验会话 / 当前员工与权限</text><line style="fill: none;" marker-end="url(#v01multi6-arrowhead)" stroke="none" stroke-width="2" class="messageLine0" y2="169" x2="599" y1="169" x1="340"></line><text style="font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 16px; font-weight: 400;" dy="1em" class="messageText" alignment-baseline="middle" dominant-baseline="middle" text-anchor="middle" y="184" x="473">可信主体与数据范围</text><line style="stroke-dasharray: 3, 3; fill: none;" marker-end="url(#v01multi6-arrowhead)" stroke="none" stroke-width="2" class="messageLine1" y2="221" x2="343" y1="221" x1="602"></line><text style="font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 16px; font-weight: 400;" dy="1em" class="messageText" alignment-baseline="middle" dominant-baseline="middle" text-anchor="middle" y="236" x="340">模型授权 / 预算预占 / attempt</text><path style="fill: none;" marker-end="url(#v01multi6-arrowhead)" stroke="none" stroke-width="2" class="messageLine0" d="M 340,273 C 400,263 400,303 340,293"></path><text style="font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 16px; font-weight: 400;" dy="1em" class="messageText" alignment-baseline="middle" dominant-baseline="middle" text-anchor="middle" y="318" x="670">模型请求</text><line style="fill: none;" marker-end="url(#v01multi6-arrowhead)" stroke="none" stroke-width="2" class="messageLine0" y2="355" x2="999" y1="355" x1="340"></line><text style="font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 16px; font-weight: 400;" dy="1em" class="messageText" alignment-baseline="middle" dominant-baseline="middle" text-anchor="middle" y="370" x="673">usage / 完整 tool_calls</text><line style="stroke-dasharray: 3, 3; fill: none;" marker-end="url(#v01multi6-arrowhead)" stroke="none" stroke-width="2" class="messageLine1" y2="407" x2="343" y1="407" x1="1002"></line><text style="font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 16px; font-weight: 400;" dy="1em" class="messageText" alignment-baseline="middle" dominant-baseline="middle" text-anchor="middle" y="422" x="340">结算本次模型尝试</text><path style="fill: none;" marker-end="url(#v01multi6-arrowhead)" stroke="none" stroke-width="2" class="messageLine0" d="M 340,459 C 400,449 400,489 340,479"></path><text style="font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 16px; font-weight: 400;" dy="1em" class="messageText" alignment-baseline="middle" dominant-baseline="middle" text-anchor="middle" y="504" x="570">受认证内部调用 / tool_call_id</text><line style="fill: none;" marker-end="url(#v01multi6-arrowhead)" stroke="none" stroke-width="2" class="messageLine0" y2="541" x2="799" y1="541" x1="340"></line><text style="font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 16px; font-weight: 400;" dy="1em" class="messageText" alignment-baseline="middle" dominant-baseline="middle" text-anchor="middle" y="556" x="573">执行前复核当前主体及凭据范围</text><line style="fill: none;" marker-end="url(#v01multi6-arrowhead)" stroke="none" stroke-width="2" class="messageLine0" y2="593" x2="343" y1="593" x1="802"></line><text style="font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 16px; font-weight: 400;" dy="1em" class="messageText" alignment-baseline="middle" dominant-baseline="middle" text-anchor="middle" y="608" x="470">复核员工及权限状态</text><line style="fill: none;" marker-end="url(#v01multi6-arrowhead)" stroke="none" stroke-width="2" class="messageLine0" y2="645" x2="599" y1="645" x1="340"></line><text style="font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 16px; font-weight: 400;" dy="1em" class="messageText" alignment-baseline="middle" dominant-baseline="middle" text-anchor="middle" y="660" x="473">当前有效状态</text><line style="stroke-dasharray: 3, 3; fill: none;" marker-end="url(#v01multi6-arrowhead)" stroke="none" stroke-width="2" class="messageLine1" y2="697" x2="343" y1="697" x1="602"></line><text style="font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 16px; font-weight: 400;" dy="1em" class="messageText" alignment-baseline="middle" dominant-baseline="middle" text-anchor="middle" y="712" x="570">受限主体上下文</text><line style="stroke-dasharray: 3, 3; fill: none;" marker-end="url(#v01multi6-arrowhead)" stroke="none" stroke-width="2" class="messageLine1" y2="749" x2="799" y1="749" x1="340"></line><text style="font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 16px; font-weight: 400;" dy="1em" class="messageText" alignment-baseline="middle" dominant-baseline="middle" text-anchor="middle" y="764" x="804">工具 ACL / Schema / 下游调用 / 审计</text><path style="fill: none;" marker-end="url(#v01multi6-arrowhead)" stroke="none" stroke-width="2" class="messageLine0" d="M 804,801 C 864,791 864,831 804,821"></path><text style="font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 16px; font-weight: 400;" dy="1em" class="messageText" alignment-baseline="middle" dominant-baseline="middle" text-anchor="middle" y="846" x="573">工具结果或明确失败</text><line style="stroke-dasharray: 3, 3; fill: none;" marker-end="url(#v01multi6-arrowhead)" stroke="none" stroke-width="2" class="messageLine1" y2="883" x2="343" y1="883" x1="802"></line><text style="font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 16px; font-weight: 400;" dy="1em" class="messageText" alignment-baseline="middle" dominant-baseline="middle" text-anchor="middle" y="898" x="340">下一轮模型调用重新授权及预占</text><path style="fill: none;" marker-end="url(#v01multi6-arrowhead)" stroke="none" stroke-width="2" class="messageLine0" d="M 340,935 C 400,925 400,965 340,955"></path><text style="font-family: &quot;Microsoft YaHei&quot;, Arial, sans-serif; font-size: 16px; font-weight: 400;" dy="1em" class="messageText" alignment-baseline="middle" dominant-baseline="middle" text-anchor="middle" y="980" x="209">SSE 回答 / 工具状态 / 用量</text><line style="stroke-dasharray: 3, 3; fill: none;" marker-end="url(#v01multi6-arrowhead)" stroke="none" stroke-width="2" class="messageLine1" y2="1017" x2="79" y1="1017" x1="338"></line></svg><figcaption>Chat 工具调用 · 身份复核、平台预算与 MCP 执行边界</figcaption></figure>
+
+<p>图中的第二轮身份复核发生在工具执行边界；状态不明或权限撤销时停止。后续模型总结仍经平台统一执行链，不能因已调过工具而跳过新一轮模型预算。</p>
+<h2 id="section-77">17. 审计、监控与验收设计</h2>
+<h3 id="section-78">17.1 必须记录</h3>
+<p>用户与消耗时部门、认证渠道与 Key ID、逻辑模型及批准路由、实际部署、Skill 版本、工具版本、每次模型尝试、Token 及估算成本、预占/结算状态、错误、权限拒绝与配置变更。</p>
+<p>普通日志不记录完整 Key、厂商凭据、明文密码、未脱敏提示词和工具结果。会话正文受访问控制，不能自动随错误堆栈进入共享监控平台。不保存模型隐式思维过程。</p>
+<h3 id="section-79">17.2 监控</h3>
+<p>模型成功率/首响应/总耗时、降级触发与成功率、上游错误、真实/未知用量、公司部门员工预算、并发/限流拒绝、MCP 工具失败、Skills 使用率、审批等待时间。配额告警与配额硬拦截是不同能力，UI 要明确标识。</p>
+<h3 id="section-80">17.3 首期验收门禁</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>场景</th>
+<th>预期</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>三个 FastAPI 独立部署</td>
+<td>平台为唯一业务入口，auth/MCP 内网运行，独立健康检查；无空业务适配服务</td>
+</tr>
+<tr>
+<td>伪造内部身份或绕过平台访问工具</td>
+<td>服务认证和委托主体检查拒绝，不能靠 user_id 请求头越权</td>
+</tr>
+<tr>
+<td>auth / MCP 依赖故障</td>
+<td>身份不明拒绝新受限请求；MCP 故障不阻断纯模型请求；失败有统一 trace_id</td>
+</tr>
+<tr>
+<td>跨服务超时与重复 tool_call_id</td>
+<td>查询原状态，不重复执行工具、不重复模型结算</td>
+</tr>
+<tr>
+<td>员工只有 Key，没有模型授权</td>
+<td>Key 有效但调用 403，不消费模型资源</td>
+</tr>
+<tr>
+<td>本地、飞书、钉钉登录同一员工</td>
+<td>绑定同一 user_id，共享 Key、授权和预算；不重复创建额度身份</td>
+</tr>
+<tr>
+<td>第三方身份冲突或不属于允许公司组织</td>
+<td>拒绝自动绑定，不凭相同姓名/邮箱合并账号</td>
+</tr>
+<tr>
+<td>非平台管理员新增/发布模型</td>
+<td>后端拒绝；平台管理员直接发布，不生成审批工单</td>
+</tr>
+<tr>
+<td>WorkBuddy / Codex 经网关调用</td>
+<td>分别验证 Chat Completions / Responses，真实用量归到同一员工；未验证功能不得标为兼容</td>
+</tr>
+<tr>
+<td>审批通过</td>
+<td>同 Key 和 Chat 均可使用批准模型</td>
+</tr>
+<tr>
+<td>审批驳回/取消/授权过期</td>
+<td>不产生有效调用权限</td>
+</tr>
+<tr>
+<td>并发审批</td>
+<td>只有一份终态决定及一份当前有效授权</td>
+</tr>
+<tr>
+<td>轮换或吊销 Key</td>
+<td>旧 Key 后续请求拒绝，员工明文不能找回</td>
+</tr>
+<tr>
+<td>停用员工</td>
+<td>Web/Key/MCP 全部停止新调用</td>
+</tr>
+<tr>
+<td>多入口并发消费</td>
+<td>同一员工额度不因多个入口被重复放大</td>
+</tr>
+<tr>
+<td>公司/部门额度先耗尽</td>
+<td>个人有剩余也拒绝，不降级绕过</td>
+</tr>
+<tr>
+<td>主模型故障</td>
+<td>仅切换已批准且兼容的备用，所有尝试归账</td>
+</tr>
+<tr>
+<td>流式中途失败</td>
+<td>不拼接另一模型输出，不把未知用量记零</td>
+</tr>
+<tr>
+<td>MCP 越权调用或远程 Schema 变更</td>
+<td>拒绝调用或暂停新版本，不能仅隐藏目录</td>
+</tr>
+<tr>
+<td>Skill 包中有脚本或越权提示</td>
+<td>不执行脚本、不提升工具或模型权限</td>
+</tr>
+<tr>
+<td>跨用户读会话/Key/明细</td>
+<td>后端拒绝，统计和 SSE 也隔离</td>
+</tr>
+<tr>
+<td>负责人查看下属 Chat</td>
+<td>默认拒绝正文，只显示获准用量信息</td>
+</tr>
+</tbody></table></div>
+<p>这些是未来验收设计，不是已经执行的测试结果。本轮不新增测试代码、临时测试脚本或独立测试文档，也不运行单测、集成或环境测试。</p>
+<h2 id="section-81">18. 实施顺序与估时</h2>
+<h3 id="section-82">18.1 同一第一版内的实施检查点</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>检查点</th>
+<th>内容</th>
+<th>可评审结果</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>A：资源可分配</td>
+<td>用户部门权限、模型目录、审批、Key、基本网关</td>
+<td>一个员工获批后用 Key 完成受限调用</td>
+</tr>
+<tr>
+<td>B：使用可控</td>
+<td>预算预占、实际结算、模型主备、停用与审计</td>
+<td>故障和并发情况下仍可追踪和限制消耗</td>
+</tr>
+<tr>
+<td>C：工作台可用</td>
+<td>Chat、MCP、Skills、管理页面</td>
+<td>员工能够在统一入口完成聊天和技能使用</td>
+</tr>
+<tr>
+<td>D：内部试点</td>
+<td>经授权的验证、资源核对、备份发布准备</td>
+<td>有真实验收记录后开放指定员工</td>
+</tr>
+</tbody></table></div>
+<p>四个检查点都属于第一版，没有把用户要求的 MCP、Skills、Chat 移到第二版。它们用于控制实现顺序，避免一开始所有模块同时开工。</p>
+<p>A 检查点先交付三服务启动骨架、公共应用工厂、内部认证、统一错误/上下文、迁移与健康检查，再打通员工获批使用模型。B 检查点验证平台双协议和 Chat 共用模型执行链；C 检查点打通平台到独立 MCP 服务与 Skills 的闭环，不能只展示工具目录。</p>
+<h3 id="section-83">18.2 工作量估算</h3>
+<p>估算按 AI 辅助实现 + 用户复核/业务主导，一个有效工作日按 8 小时。接口对接、身份源、厂商差异和人员等待未确定，因此仅给范围，不承诺日历交付时间。</p>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>后端任务</th>
+<th>生产方式</th>
+<th>小时</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>三服务工程、配置、数据库迁移</td>
+<td>AI 生成+人工复核</td>
+<td>20～32</td>
+</tr>
+<tr>
+<td>用户、部门、角色、三种登录及账号绑定</td>
+<td>AI 辅助+人工主导</td>
+<td>48～76</td>
+</tr>
+<tr>
+<td>模型目录、路由和审批授权</td>
+<td>AI 辅助+人工主导</td>
+<td>24～40</td>
+</tr>
+<tr>
+<td>虚拟 Key 与 Chat Completions / Responses 网关</td>
+<td>AI 辅助+人工主导</td>
+<td>40～64</td>
+</tr>
+<tr>
+<td>额度、账本、实际用量和核对</td>
+<td>AI 辅助+人工主导</td>
+<td>32～48</td>
+</tr>
+<tr>
+<td>主备降级与流式边界</td>
+<td>AI 辅助+人工主导</td>
+<td>16～24</td>
+</tr>
+<tr>
+<td>MCP 登记、发布与调用</td>
+<td>AI 辅助+人工主导</td>
+<td>24～40</td>
+</tr>
+<tr>
+<td>Skills 版本与执行组装</td>
+<td>AI 生成+人工复核</td>
+<td>12～20</td>
+</tr>
+<tr>
+<td>Chat 会话与消息执行</td>
+<td>AI 辅助+人工主导</td>
+<td>24～40</td>
+</tr>
+<tr>
+<td>审计、监控、后台维护和多服务部署准备</td>
+<td>AI 生成+人工复核</td>
+<td>24～36</td>
+</tr>
+<tr>
+<td>内部认证、契约、超时与跨服务幂等联调准备</td>
+<td>AI 辅助+人工主导</td>
+<td>16～24</td>
+</tr>
+<tr>
+<td>后端合计</td>
+<td>—</td>
+<td>280～444</td>
+</tr>
+</tbody></table></div>
+<p>前端员工工作台及三种登录/绑定界面 32～44 小时、管理端 32～48 小时，合计 64～92 小时。经授权的验证、联调、试点准备另预留 40～64 小时。合计 384～600 小时，约 48～75 个有效工作日。此估算纳入三种登录、Responses、三个 FastAPI 服务和内部调用治理；相对前次单应用估算增加 40～64 小时，仍需按真实客户端、身份应用和部署条件复估。</p>
+<p>生产方式均以 AI 辅助、人工复核为口径；身份接入和业务决策由你主导，部署上线由人决定。上述估时不构成安装依赖、测试、修改生产资源或发布授权。</p>
+<h3 id="multi-18-1">18.3 多服务首期与后续演进规划</h3>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>阶段</th>
+<th>部署形态</th>
+<th>交付与边界</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>首期 V0.1</td>
+<td>platform-gateway + auth-service + mcp-gateway，三个 FastAPI 服务；一个维护 Worker</td>
+<td>三服务认证、内部契约、唯一数据归属、统一模型链和业务闭环一起交付</td>
+</tr>
+<tr>
+<td>服务独立扩容</td>
+<td>对实际瓶颈服务增加副本</td>
+<td>按第 16.5 节落实共享状态，不要求所有服务同步扩容</td>
+</tr>
+<tr>
+<td>业务工具接入</td>
+<td>增加 WMS/OMS 等业务适配服务</td>
+<td>经 MCP 网关治理；业务规则和最终写入归原业务系统，首期不启动空适配器</td>
+</tr>
+<tr>
+<td>模型执行进一步独立</td>
+<td>评估从平台拆出专用模型网关 FastAPI</td>
+<td>只有流量或发布隔离需要时再做；先明确授权、预占、结算的单一权威与调用契约</td>
+</tr>
+<tr>
+<td>Chat / Agent / RAG 扩展</td>
+<td>按真实场景增加运行或检索服务</td>
+<td>保留稳定 user_id、trace_id、版本、数据权限和统一模型计量；另行立项</td>
+</tr>
+</tbody></table></div>
+<p>首期三个 FastAPI 服务是当前设计基线，不再把认证或 MCP 独立部署推迟到后续版本。新增服务、分库和任务队列不是本版默认范围；域名、机器规格、试点人数与容量目标仍待补充。</p>
+<h2 id="section-84">19. 关键决策与风险</h2>
+<div class="table-wrap"><table>
+<thead>
+<tr>
+<th>项目</th>
+<th>已确认的方向/当前建议</th>
+<th>仍需补充的配置或决定</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>员工登录</td>
+<td>本地、飞书、钉钉同时支持；绑定同一员工</td>
+<td>飞书/钉钉公司应用、回调域名、准入组织、账号绑定及部门维护来源</td>
+</tr>
+<tr>
+<td>模型资源</td>
+<td>DeepSeek API；公司凭据服务端托管</td>
+<td>具体型号、价格配置及是否有有效备用资源</td>
+</tr>
+<tr>
+<td>模型使用申请</td>
+<td>管理员单级审批</td>
+<td>管理员账号名单、是否默认开通基础模型、初始授权期限</td>
+</tr>
+<tr>
+<td>模型新增发布</td>
+<td>仅平台管理员角色可新增/发布；无审批</td>
+<td>初始平台管理员账号；其他角色不得经通用权限绕过</td>
+</tr>
+<tr>
+<td>每人虚拟 Key</td>
+<td>一人一个有效 Key；目标 WorkBuddy/Codex</td>
+<td>Key 有效期及员工实际使用的客户端版本/运行模式</td>
+</tr>
+<tr>
+<td>月度预算</td>
+<td>实际 Token 统计；金额预算约束跨模型消耗</td>
+<td>每人、部门、公司具体金额及币种；额度追加规则</td>
+</tr>
+<tr>
+<td>模型降级</td>
+<td>能力纳入首期，限定批准兼容主备</td>
+<td>DeepSeek 备用型号/部署及协议能力；没有备用不承诺高可用</td>
+</tr>
+<tr>
+<td>MCP</td>
+<td>管理能力先行，加少量受控只读示例</td>
+<td>示例工具最终清单、目标客户端是否要求 OAuth</td>
+</tr>
+<tr>
+<td>Skills</td>
+<td>管理能力先行，加少量示例；不执行任意脚本</td>
+<td>会议纪要/报错说明等示例最终清单及发布负责人</td>
+</tr>
+<tr>
+<td>数据权限</td>
+<td>本人/指定部门/公司配置，正文单独授权</td>
+<td>管理角色与保留周期</td>
+</tr>
+<tr>
+<td>单人维护与部署</td>
+<td>同仓三个 FastAPI 服务 + 一个普通维护 Worker，参考 GitHub 边界</td>
+<td>生产资源、域名、试点规模和容量目标；首期每服务单实例，不承诺高可用</td>
+</tr>
+</tbody></table></div>
+<p>最容易低估的工作不是页面，而是审批真正控制调用、Key 真正绑定员工、所有入口共享额度、降级不扩大权限、断流仍能核对用量。这些能力按首期必需实现，不作为后续补丁。</p>
+<h2 id="section-85">20. 参考依据与验证边界</h2>
+<h3 id="section-86">20.1 参考项目</h3>
+<p>固定参考提交 <code class="inline-code">747672cca9fbf54450341041eec3966d56ac46ee</code>。借鉴职责与契约，不复制源码；源码采用非商业许可，若未来直接使用实现需解决许可问题。</p>
+<ul>
+<li><a href="https://github.com/chenxiky-hub/enterprise-ai-platform/tree/747672cca9fbf54450341041eec3966d56ac46ee">参考项目</a></li>
+<li><a href="https://github.com/chenxiky-hub/enterprise-ai-platform/blob/747672cca9fbf54450341041eec3966d56ac46ee/src/eap/app_factory.py">统一应用工厂</a>：参考统一装配、生命周期、schema 与健康检查；本平台三个应用复用同一工程工厂。</li>
+<li><a href="https://github.com/chenxiky-hub/enterprise-ai-platform/blob/747672cca9fbf54450341041eec3966d56ac46ee/docker-compose.yml">参考项目部署</a>：参考平台网关、认证与 MCP 多 FastAPI 服务及单对外入口；未使用的业务适配器不随首期部署。</li>
+<li><a href="https://github.com/chenxiky-hub/enterprise-ai-platform/blob/747672cca9fbf54450341041eec3966d56ac46ee/src/eap/platform_gateway/openai_compat.py">外部兼容入口</a>：已检查路径直接调用 Provider；本平台改为和 Chat 共用执行链。</li>
+<li><a href="https://github.com/chenxiky-hub/enterprise-ai-platform/blob/747672cca9fbf54450341041eec3966d56ac46ee/src/eap/quotas/service.py">参考项目额度服务</a>：其 Token 拦截与金额告警口径不同于本平台月度金额预算设计。</li>
+<li><a href="https://github.com/chenxiky-hub/enterprise-ai-platform/blob/747672cca9fbf54450341041eec3966d56ac46ee/src/eap/security/api_keys.py">虚拟 Key</a>：参考个人凭据、摘要保存及撤销校验。</li>
+<li><a href="https://github.com/chenxiky-hub/enterprise-ai-platform/blob/747672cca9fbf54450341041eec3966d56ac46ee/src/eap/platform_gateway/subscriptions.py">模型订阅审批</a>：参考使用权审批；本设计加入额度、路由快照及事务闭环。</li>
+<li><a href="https://github.com/chenxiky-hub/enterprise-ai-platform/blob/747672cca9fbf54450341041eec3966d56ac46ee/src/eap/chat/fallback.py">模型降级</a>：参考能力过滤；本设计补充员工授权、费用和流式约束。</li>
+<li><a href="https://github.com/chenxiky-hub/enterprise-ai-platform/blob/747672cca9fbf54450341041eec3966d56ac46ee/src/eap/platform_gateway/skills.py">Skills</a>：参考任务模板；本设计增加版本和资源 ACL。</li>
+</ul>
+<h3 id="section-87">20.2 官方资料及候选组件</h3>
+<ul>
+<li><a href="https://modelcontextprotocol.io/specification/2025-11-25/server/tools">MCP Tools</a></li>
+<li><a href="https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization">MCP HTTP 授权</a></li>
+<li><a href="https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create">OpenAI Chat Completions 参考</a></li>
+<li><a href="https://developers.openai.com/api/reference/resources/chat/subresources/completions/streaming-events">OpenAI 流式事件与用量</a></li>
+<li><a href="https://developers.openai.com/codex/config-reference/">Codex 配置参考</a>：当前自定义 Provider 的 wire_api 为 responses；具体客户端模式和版本需验证。</li>
+<li><a href="https://developers.openai.com/codex/config-advanced/">Codex 高级配置</a>：自定义 Provider 与云端协调模式的适用范围不同，不能直接泛化。</li>
+<li><a href="https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Model">WorkBuddy 模型配置</a>：自定义 URL、Key、模型及 Chat Completions 路径。</li>
+<li><a href="https://api-docs.deepseek.com/guides/responses_api/">DeepSeek Responses API</a>：原生协议、语义流、usage 及无状态边界。</li>
+<li><a href="https://api-docs.deepseek.com/quick_start/agent_integrations/codex/">DeepSeek Codex 接入说明</a>：接入线索；本平台需把直连厂商的凭据和地址替换为公司网关配置，不能把教程视为已验证本中台。</li>
+<li><a href="https://docs.litellm.ai/docs/proxy/virtual_keys">LiteLLM 虚拟 Key</a>：候选实现能力参考，不是已选择依赖。</li>
+<li><a href="https://docs.litellm.ai/docs/proxy/reliability">LiteLLM 降级</a>：候选实现能力参考，不能代替本平台审批和授权。</li>
+</ul>
+<h3 id="section-88">20.3 交付形式与实施状态</h3>
+<p>项目正式命名为 blm-ai-platform，Python 包名建议使用 blm_ai_platform。项目根目录仅保留本 HTML 技术方案，架构与流程图全部内嵌，不依赖独立 Markdown、PNG 或 SVG 文件。旧版方案及原始图件已归档到项目目录之外。当前电脑的 MySQL 与 Memurai 开发服务已完成基础安装验证；Memurai 仅用于本地开发，连续运行 10 天后需要重启，生产 Redis 方案另行配置。平台应用、接口、数据表及指标仍为拟建设设计，尚未创建三服务运行工程或完成真实模型、客户端和业务联调。文档排版与基础设施安装验证不等于平台业务行为已验证。</p>
+<footer>blm-ai-platform · 企业 AI 中台技术方案 · V0.1 多服务版 · 更新于 2026-12-19。参考文档仅用于样式；正文为本中台方案。未进行业务实现或真实客户端联调。</footer></main></div></body></html>
