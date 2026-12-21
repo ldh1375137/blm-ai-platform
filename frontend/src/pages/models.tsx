@@ -1,7 +1,7 @@
-import { ArrowUpRight, Boxes, CircleCheck, MessageSquare, RefreshCw, Send, ShieldCheck } from 'lucide-react';
+import { ArrowUpRight, Boxes, CircleCheck, MessageSquare, RefreshCw, Send } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Navigate } from 'react-router-dom';
 
 import { useAuth } from '../auth';
 import { Badge, Button, ErrorNotice, Field, PageHeader, Panel, PasswordField } from '../components/ui';
@@ -12,6 +12,7 @@ export function ModelsPage() {
     const { user } = useAuth();
     const [provider, setProvider] = useState<'deepseek' | 'qwen'>('deepseek');
     const [busy, setBusy] = useState(false);
+    if (!user?.admin) return <Navigate to="/model-catalog" replace />;
     return <>
         {user?.admin && <fieldset disabled={busy} className="mb-4 flex gap-2"><legend className="sr-only">选择模型厂商</legend>
             {(['deepseek', 'qwen'] as const).map(value => <Button key={value} variant={provider === value ? 'primary' : 'secondary'} aria-pressed={provider === value} onClick={() => setProvider(value)}>{value === 'qwen' ? '千问 · Qwen' : 'DeepSeek'}</Button>)}
@@ -121,11 +122,6 @@ function ProviderPanel({ provider, onBusy }: { provider: 'deepseek' | 'qwen'; on
         } catch (failure) { setConnectionError(failure); }
         finally { setPending(false); onBusy(false); }
     }
-
-    if (!user?.admin) return <>
-        <PageHeader eyebrow="MODEL RESOURCES" title="模型资源" description="为不同工作，发现合适的模型能力。" action={<Badge>员工使用待开放</Badge>} />
-        <Panel className="px-4 py-16 text-center"><ShieldCheck size={32} className="mx-auto mb-5 text-brand" aria-hidden="true" /><h2 className="text-xl font-semibold">模型接入管理仅向管理员开放</h2><p className="mx-auto mt-4 max-w-md text-sm leading-7 text-muted">当前正在接入模型资源。员工使用申请与授权将后续开放，创建账号不会自动获得模型调用权限。</p><Link to="/" className="mt-4 inline-block text-sm text-brand">返回工作台 →</Link></Panel>
-    </>;
 
     const currentModel = overview?.models.find(model => model.id === selectedModel);
     const available = overview?.configured && overview.enabled && currentModel?.status === 1 && !loading;

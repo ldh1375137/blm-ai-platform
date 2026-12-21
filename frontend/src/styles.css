@@ -93,6 +93,7 @@
 .ui-password-toggle { position: absolute; inset: 0 0 0 auto; display: flex; align-items: center; justify-content: center; width: 32px; border: 0; border-radius: 2px; background: transparent; color: #86909c; }
 .ui-textarea { min-height: 112px; resize: vertical; padding: 8px 12px; }
 .ui-input--compact { width: 128px; }
+.ui-select--compact { width: 160px; }
 .ui-panel { border: 1px solid #e5e6eb; border-radius: 4px; background: white; }
 .ui-tag { display: inline-flex; align-items: center; gap: 4px; min-height: 22px; border-radius: 2px; padding: 0 6px; font-size: 12px; line-height: 22px; white-space: nowrap; }
 .ui-tag--neutral { background: #f2f3f5; color: #4e5969; }

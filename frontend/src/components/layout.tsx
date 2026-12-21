@@ -8,12 +8,16 @@ import { Button, ErrorNotice } from './ui';
 
 const navigation = [
     { path: '/', title: '工作台', icon: LayoutDashboard, group: '工作空间' },
+    { path: '/model-catalog', title: '模型目录', icon: Boxes, group: '工作空间' },
+    { path: '/applications', title: '我的申请与授权', icon: ClipboardList, group: '工作空间' },
     { path: '/models', title: '模型资源', icon: Boxes, group: '工作空间' },
     { path: '/tools', title: '工具与技能', icon: Settings2, group: '工作空间' },
     { path: '/accounts', title: '员工账号', icon: Users, group: '平台管理' },
     { path: '/organization', title: '部门与角色', icon: Building2, group: '平台管理' },
     { path: '/identity-audits', title: '身份管理审计', icon: ClipboardList, group: '平台管理', permission: 'audit:read' },
     { path: '/services', title: '服务状态', icon: Activity, group: '平台管理' },
+    { path: '/approvals', title: '使用审批', icon: ClipboardList, group: '平台管理', permission: 'model:manage' },
+    { path: '/model-publishing', title: '模型发布与预算', icon: Boxes, group: '平台管理', permission: 'model:manage' },
     { path: '/security', title: '账号与安全', icon: Settings2, group: '个人设置' },
 ];
 

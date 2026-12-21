@@ -49,7 +49,7 @@ class InternalServiceClient:
             raise AppError(502, "invalid_internal_response", "内部服务返回标识不一致")
         return result
 
-    async def get_browser_principal(self, session_cookie: SecretStr) -> BrowserPrincipal:
+    async def get_browser_principal(self, session_cookie: SecretStr, user_id: int | None = None) -> BrowserPrincipal:
         """只向认证服务转交会话引用，复核账号状态；不转交客户端身份头"""
         target = "auth-service"
         token = issue_service_token(self.settings, target, frozenset({"auth:session:inspect"}))
@@ -61,6 +61,8 @@ class InternalServiceClient:
         if context:
             headers.update({"X-Request-ID": context.request_id, "X-Trace-ID": context.trace_id})
         url = str(self.settings.internal_targets[target].url).rstrip("/") + "/internal/v1/auth/session"
+        if user_id is not None:
+            url += f"/users/{user_id}"
         try:
             async with asyncio.timeout(self.settings.internal_timeout_seconds):
                 response = await self.client.get(url, headers=headers, follow_redirects=False)
@@ -75,6 +77,8 @@ class InternalServiceClient:
                 raise AppError(401, "login_required", "请先登录或重新登录")
         if response.status_code == 503:
             raise AppError(503, "identity_service_unavailable", "身份服务暂时不可用")
+        if response.status_code == 409 and user_id is not None:
+            raise AppError(409, "applicant_unavailable", "申请人已停用或不存在，不能批准")
         if response.status_code != 200:
             raise AppError(502, "identity_service_rejected", "身份服务未成功处理请求")
         try:

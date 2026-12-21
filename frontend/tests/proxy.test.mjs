@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import { createServer as createHttpServer } from 'node:http';
+import { after, before, test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { createServer } from 'vite';
+
+const upstreams = [];
+const previousEnvironment = {};
+let vite;
+let origin;
+
+before(async () => {
+    for (const name of ['auth', 'platform', 'mcp']) {
+        const server = createHttpServer(async (request, response) => {
+            const chunks = [];
+            for await (const chunk of request) chunks.push(chunk);
+            response.setHeader('Content-Type', 'application/json');
+            response.end(JSON.stringify({
+                service: name, url: request.url, method: request.method,
+                host: request.headers.host, origin: request.headers.origin,
+                requestedWith: request.headers['x-requested-with'],
+                body: Buffer.concat(chunks).toString(),
+            }));
+        });
+        await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+        upstreams.push(server);
+        const key = `BLM_${name.toUpperCase()}_TARGET`;
+        previousEnvironment[key] = process.env[key];
+        process.env[key] = `http://127.0.0.1:${server.address().port}`;
+    }
+    vite = await createServer({
+        configFile: fileURLToPath(new URL('../vite.config.ts', import.meta.url)),
+        logLevel: 'silent',
+        server: { host: '127.0.0.1', port: 0, strictPort: false, watch: null },
+    });
+    await vite.listen();
+    origin = `http://127.0.0.1:${vite.httpServer.address().port}`;
+});
+
+after(async () => {
+    await vite?.close();
+    await Promise.all(upstreams.map((server) => new Promise((resolve) => server.close(resolve))));
+    for (const [key, value] of Object.entries(previousEnvironment)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+    }
+});
+
+for (const path of [
+    '/api/v1/model-catalog?page=1&page_size=20',
+    '/api/v1/model-applications?page=1',
+    '/api/v1/model-grants?status=active',
+    '/api/v1/admin/model-products?page=1',
+    '/api/v1/admin/model-deployments?page=1',
+    '/api/v1/admin/company-model-budgets?page=1',
+    '/api/v1/admin/model-applications?page=1',
+    '/api/v1/admin/model-grants?page=1',
+    '/api/v1/model-applications/123',
+    '/api/v1/admin/model-applications/123',
+]) {
+    test(`platform proxy preserves ${path}`, async () => {
+        const response = await fetch(origin + path);
+        assert.equal(response.status, 200);
+        const data = await response.json();
+        assert.equal(data.service, 'platform');
+        assert.equal(data.url, path);
+    });
+}
+
+test('identity APIs still use auth service', async () => {
+    const data = await (await fetch(`${origin}/api/v1/me`)).json();
+    assert.equal(data.service, 'auth');
+});
+
+for (const service of ['auth', 'platform', 'mcp']) {
+    test(`${service} readiness proxy rewrites path`, async () => {
+        const data = await (await fetch(`${origin}/services/${service}/readyz`)).json();
+        assert.equal(data.service, service);
+        assert.equal(data.url, '/readyz');
+    });
+}
+
+test('application POST preserves same-origin headers and JSON payload', async () => {
+    const body = JSON.stringify({ reason: 'proxy regression fixture' });
+    const response = await fetch(`${origin}/api/v1/model-applications`, {
+        method: 'POST', body,
+        headers: { Origin: origin, 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+    });
+    const data = await response.json();
+    assert.equal(data.service, 'platform');
+    assert.equal(data.method, 'POST');
+    assert.equal(data.host, new URL(origin).host);
+    assert.equal(data.origin, origin);
+    assert.equal(data.requestedWith, 'XMLHttpRequest');
+    assert.equal(data.body, body);
+});

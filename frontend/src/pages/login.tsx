@@ -14,7 +14,8 @@ export function LoginPage() {
     const [error, setError] = useState<unknown>(null);
     const [username, setUsername] = useState('');
     const [password, setPassword] = useState('');
-    const destinations = ['/', '/accounts', '/security', '/services', '/models', '/tools'];
+    const destinations = ['/', '/accounts', '/security', '/services', '/models', '/tools', '/organization', '/identity-audits',
+        '/model-catalog', '/applications', '/approvals', '/model-publishing'];
     const from = location.state?.from;
     const destination = destinations.includes(from) ? from : '/';
 

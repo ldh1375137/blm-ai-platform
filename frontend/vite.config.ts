@@ -17,6 +17,8 @@ export default defineConfig(({ mode }) => {
             port: 5137,
             strictPort: true,
             proxy: {
+                '^/api/v1/(?:model-catalog|model-applications|model-grants)(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
+                '^/api/v1/admin/(?:model-products|model-deployments|company-model-budgets|model-applications|model-grants)(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
                 '^/api/v1/admin/deepseek(?:/|$)': { target: targets.platform, changeOrigin: false },
                 '^/api/v1/admin/qwen(?:/|$)': { target: targets.platform, changeOrigin: false },
                 // 保留浏览器 Host，使后端同源 Origin 校验与 Cookie 均沿用前端来源

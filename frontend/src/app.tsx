@@ -15,6 +15,9 @@ import { SecurityPage } from './pages/security';
 import { ModelsPage } from './pages/models';
 import { OrganizationPage } from './pages/organization';
 import { IdentityAuditsPage } from './pages/identity-audits';
+import { ModelCatalogPage } from './pages/model-catalog';
+import { ApplicationsPage, ApprovalsPage } from './pages/model-applications';
+import { ModelPublishingPage } from './pages/model-publishing';
 
 function SessionGate() {
     const { user, loading, error, refresh } = useAuth();
@@ -32,6 +35,8 @@ export function App() {
             '/': '工作台', '/login': '登录', '/models': '模型资源', '/tools': '工具与技能',
             '/accounts': '员工账号', '/security': '账号与安全', '/services': '服务状态',
             '/organization': '部门与角色', '/identity-audits': '身份管理审计',
+            '/model-catalog': '模型目录', '/applications': '我的申请与授权',
+            '/approvals': '使用审批', '/model-publishing': '模型发布与预算',
         };
         document.title = `${titles[pathname] ?? '页面未找到'} · BLM AI`;
         document.getElementById('main-content')?.focus();
@@ -43,6 +48,10 @@ export function App() {
             <Route element={<Layout />}>
                 <Route index element={<OverviewPage />} />
                 <Route path="models" element={<ModelsPage />} />
+                <Route path="model-catalog" element={<ModelCatalogPage />} />
+                <Route path="applications" element={<ApplicationsPage />} />
+                <Route path="approvals" element={<ApprovalsPage />} />
+                <Route path="model-publishing" element={<ModelPublishingPage />} />
                 <Route path="tools" element={<CatalogPage kind="tools" />} />
                 <Route path="accounts" element={<AccountsPage />} />
                 <Route path="organization" element={<OrganizationPage />} />

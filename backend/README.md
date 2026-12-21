@@ -399,3 +399,52 @@ MySQL DDL不能整体事务回滚；迁移中途失败必须按实际对象状�
 ## 下一步
 
 完成模型产品发布、员工申请授权及预算闭环，再开放正式员工模型使用；部门、角色和第三方登录按后续范围推进
+
+## 使用申请与审批（20261221_0005）
+
+本阶段提供“发布逻辑模型 → 员工申请 → 平台管理员单级审批 → 查看授权 / 撤权”。技术方案第6、13、14节为依据；部署先限定一个主型号，无备用部署或自动降级。未实现个人虚拟Key、正式Chat、价格版本、用量预占与费用扣减，不向员工开放管理员调试接口。审批通过只建立授权和预算规则，响应中的 `invocation_available` 固定为false。
+
+### 数据与事务
+
+0005新增8张平台专属表：`fd_model_product`、`fd_model_route`、`fn_model_company_budget`、`od_model_application`、`od_model_approval_decision`、`fd_model_grant`、`fn_model_grant_budget`、`ex_model_access_audit`。表结构冻结在 `alembic/versions/20261221_0005_model_access.py`，不会因后续运行模型代码变化而改变历史迁移。按单公司tenant_id=0隔离，不使用WMS业务owner；平台运行账号维护业务表，审批决定和审计表仅查询、追加，不授予UPDATE/DELETE。迁移和运行授权分别执行。
+
+- 状态：申请pending/approved/rejected/cancelled；授权active/revoked/expired/suspended，过期和停用按当前状态计算。撤权不修改历史审批事实。
+- 提交从已认证主体绑定员工和部门快照，不接受前端指定申请人。列表与撤回强制限制本人；部门负责人和资源管理员不默认获得审批权或他人申请正文。
+- 待审唯一槽约束同一员工同一逻辑模型仅一个待审申请；提交UUID幂等键绑定原载荷，重复请求返回同一申请，改变载荷返回409。
+- 所有申请状态变更先锁逻辑模型，再锁申请。审批仅平台管理员，禁止自批；同一申请只有一个终态决定，审批UUID幂等键与载荷绑定；并发审批或审批/撤回仅一个终态成功。
+- 批准前经服务认证与当前管理员会话复核申请人仍可用；锁定并校验模型、厂商和真实型号仍启用、发送地址未变化、申请路由仍为当前发布版本。申请人在检查后被停用的并发窗口仍须由将来的实际调用入口再次复核，不能只信历史授权。
+- 批准金额不得高于申请金额，有效期不得超出申请期限且必须晚于当前时间。同币种公司月度上限须已启用且不低于批准金额；未配置预算不会默认为无限额度，不自动创建或提高公司上限。
+- 一个事务保存决定、授权、个人预算规则、旧授权替换和审计。续期/提额批准原子撤销该员工该模型旧的有效授权，保留历史，避免叠加。
+- 公司月度金额规则是共享消费上限，不是员工预分配余额；个人有效金额上限取个人获批金额与公司上限的较小值，不展示“剩余额度”。尚无账本、价格和实际扣减，本阶段不得将规则当作可用计费系统；后续扣减必须按员工身份聚合，不能通过换模型或重新申请重置当月历史消耗。
+- 发布产生不可变路由快照，包含厂商、型号、发送地址与数据范围说明。新版本不扩大旧授权；旧待审申请遇版本变化须撤回重提。停用模型/厂商/型号或改变发送地址后，授权查询显示暂停；凭据轮换不改变已批准部署身份。
+- 金额为Decimal(24,6)，API金额必须使用十进制字符串；币种是平台本地字典CNY/USD（1/2），不依赖AMS。所有ID以字符串返回，时间保存UTC，前端按Asia/Shanghai显示。
+
+### 接口
+
+| 方法 | 路径 | 权限与作用 |
+| --- | --- | --- |
+| GET | `/api/v1/model-catalog` | 登录员工，已发布逻辑模型，分页20条 |
+| POST / GET | `/api/v1/model-applications` | 本人提交 / 分页查询，支持状态筛选 |
+| POST | `/api/v1/model-applications/{id}/cancel` | 本人撤回待审申请，携带version |
+| GET | `/api/v1/model-grants` | 本人授权分页及当前状态 |
+| GET | `/api/v1/admin/model-applications` | 平台管理员审批列表，默认pending |
+| POST | `/api/v1/admin/model-applications/{id}/decisions` | approve/reject、意见、version、request_key；approve还需批准金额及期限 |
+| GET | `/api/v1/admin/model-grants` | 平台管理员查看公司授权 |
+| POST | `/api/v1/admin/model-grants/{id}/revoke` | 携带version与原因撤权 |
+| GET | `/api/v1/admin/model-deployments` | 可发布的已登记型号元数据，无密钥 |
+| GET | `/api/v1/admin/model-products` | 逻辑模型管理分页 |
+| POST | `/api/v1/admin/model-products/publish` | code、name、resource_id、data_policy、version；新增时version=0 |
+| PUT | `/api/v1/admin/model-products/{id}/status` | 启停及version检查 |
+| GET / PUT | `/api/v1/admin/company-model-budgets` / `/{CNY或USD}` | 公司月度共享上限、规则状态、version和原因 |
+
+浏览器写接口沿用HttpOnly会话、自定义请求头与同源校验。Vite优先把以上路径转发到9000，其他身份API仍到9001；生产代理必须同步这一规则。新路由须先于旧的 `/admin/{provider}` 路由注册，避免逻辑模型路径被厂商参数捕获。
+
+新增内部 `GET /internal/v1/auth/session/users/{id}`：已有 `auth:session:inspect` 服务范围加当前平台管理员会话双重校验，只复核申请人的当前身份状态，不允许平台直接读账号表，也不返回密码或厂商凭据。
+
+### 本地启用与当前边界
+
+已获用户本轮明确授权，在本机 `blm_ai_platform` 执行0005迁移、`sql/20261221_0005_access_grants.sql` 最小授权并重启三个后端。执行前确认库默认InnoDB、utf8mb4，备份位于 `%LOCALAPPDATA%/blm-ai-platform/backups/20261221-110448-before-0005/blm_ai_platform_before_0005.sql`，目录仅当前用户和SYSTEM可访问。迁移后8张新表存在，三个服务readyz均返回200；没有预置公司预算、发布逻辑模型或示例授权，没有发起收费模型请求。
+
+首次使用：平台管理员进入“模型发布与预算”，填写真实数据发送范围并发布已登记型号，再显式配置所需币种的公司上限；员工在“模型目录”申请，另一位平台管理员在“使用审批”处理。当前仅有一位平台管理员时，应由其审批其他员工申请；本人申请需要另一个被明确授予平台管理员角色的账号，不设置自批后门。
+
+未运行单元/集成测试、TypeScript检查或正式构建。服务启动、就绪检查和只读回读不等于完整业务验证；审批通过/驳回/撤回、金额边界、越权、并发终态、重复载荷及事务回滚尚待授权验证，不自动写入测试申请或预算。MySQL DDL不支持整体回滚，迁移失败需按实际表状态恢复，禁止自动删除审批历史回退。

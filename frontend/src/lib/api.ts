@@ -70,6 +70,41 @@ export interface DebugChatResult {
     usage: { prompt_tokens: number; completion_tokens: number; total_tokens: number };
 }
 
+export type ModelCurrency = 'CNY' | 'USD';
+export type ApplicationStatus = '' | 'pending' | 'approved' | 'rejected' | 'cancelled';
+export interface Paged<T> { items: T[]; total: number; page: number; page_size: number }
+export interface ModelRoute {
+    id: string; version: number; resource_id: string; provider: string; model: string;
+    destination: string; data_policy: string; fallback: string;
+}
+export interface ModelProduct {
+    id: string; code: string; name: string; status: number; version: number; available: boolean;
+    route: ModelRoute | null;
+}
+export interface ModelDeployment { id: string; name: string; model: string; provider: string }
+export interface CompanyModelBudget { currency: ModelCurrency; monthly_limit: string; status: number; version: number }
+export interface ModelApplication {
+    id: string; applicant_id: string; applicant_name: string; department_id: string;
+    product_id: string; product_code: string; product_name: string; route: ModelRoute;
+    requested_monthly_budget: string; currency: ModelCurrency; reason: string; estimated_usage: string;
+    valid_until: string; status: Exclude<ApplicationStatus, ''>; version: number; created_at: string;
+    decision: { reason: string; actor: string; created_at: string; approved_monthly_budget: string | null; valid_until: string | null } | null;
+}
+export interface ModelGrant {
+    id: string; application_id: string; user_id: string; applicant_name: string; product_code: string; product_name: string;
+    route: ModelRoute; status: 'active' | 'revoked' | 'expired' | 'suspended'; version: number;
+    monthly_budget: string; currency: ModelCurrency; effective_monthly_cap: string;
+    valid_from: string; valid_until: string; revoke_reason: string | null; invocation_available: false;
+}
+export interface ApplyModelInput {
+    product_id: string; route_id: string; requested_monthly_budget: string; currency: ModelCurrency;
+    valid_until: string; reason: string; estimated_usage: string; request_key: string;
+}
+export interface ModelDecisionInput {
+    decision: 'approve' | 'reject'; approved_monthly_budget?: string; valid_until?: string;
+    reason: string; request_key: string; version: number;
+}
+
 export class ApiError extends Error {
     status: number;
     code: string;
@@ -167,6 +202,23 @@ export const api = {
     }) => request<ProviderOverview>(`/api/v1/admin/${provider}/models/${encodeURIComponent(model)}`, {
         method: 'PUT', body: JSON.stringify(body),
     }),
+    modelCatalog: (page: number, signal?: AbortSignal) => request<Paged<ModelProduct>>(`/api/v1/model-catalog?page=${page}`, { signal }),
+    modelProducts: (page: number, signal?: AbortSignal) => request<Paged<ModelProduct>>(`/api/v1/admin/model-products?page=${page}`, { signal }),
+    modelDeployments: (signal?: AbortSignal) => request<ModelDeployment[]>('/api/v1/admin/model-deployments', { signal }),
+    publishModel: (body: { code: string; name: string; resource_id: string; data_policy: string; version: number }) =>
+        request<{ id: string; route_id: string; route_version: number }>('/api/v1/admin/model-products/publish', { method: 'POST', body: JSON.stringify(body) }),
+    modelProductStatus: (id: string, status: number, version: number) =>
+        request<void>(`/api/v1/admin/model-products/${encodeURIComponent(id)}/status`, { method: 'PUT', body: JSON.stringify({ status, version }) }),
+    companyModelBudgets: (signal?: AbortSignal) => request<CompanyModelBudget[]>('/api/v1/admin/company-model-budgets', { signal }),
+    saveCompanyModelBudget: (currency: ModelCurrency, body: { monthly_limit: string; status: number; version: number; reason: string }) =>
+        request<CompanyModelBudget>(`/api/v1/admin/company-model-budgets/${currency}`, { method: 'PUT', body: JSON.stringify(body) }),
+    modelApplications: (admin: boolean, page: number, status: ApplicationStatus, signal?: AbortSignal) =>
+        request<Paged<ModelApplication>>(`/api/v1/${admin ? 'admin/' : ''}model-applications?${new URLSearchParams({ page: String(page), status })}`, { signal }),
+    applyModel: (body: ApplyModelInput) => request<ModelApplication>('/api/v1/model-applications', { method: 'POST', body: JSON.stringify(body) }),
+    cancelModelApplication: (id: string, version: number) => request<void>(`/api/v1/model-applications/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: JSON.stringify({ version }) }),
+    decideModelApplication: (id: string, body: ModelDecisionInput) => request<ModelApplication>(`/api/v1/admin/model-applications/${encodeURIComponent(id)}/decisions`, { method: 'POST', body: JSON.stringify(body) }),
+    modelGrants: (admin: boolean, page: number, signal?: AbortSignal) => request<Paged<ModelGrant>>(`/api/v1/${admin ? 'admin/' : ''}model-grants?page=${page}`, { signal }),
+    revokeModelGrant: (id: string, body: { version: number; reason: string }) => request<void>(`/api/v1/admin/model-grants/${encodeURIComponent(id)}/revoke`, { method: 'POST', body: JSON.stringify(body) }),
 };
 
 export function errorMessage(error: unknown): string {
