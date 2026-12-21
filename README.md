@@ -1,172 +1,109 @@
 # BLM AI Platform
 
-独立于业务系统的企业 AI 中台，使用 Python 3.12 + FastAPI，以三个独立服务逐步建设统一 AI 资源与员工使用入口。中台通过受控接口调用业务系统，不嵌入 WMS 等业务工程。
+BLM AI Platform 是一个独立于业务系统的企业 AI 中台项目，围绕模型接入、员工授权、访问密钥、预算与用量管理，提供统一的管理工作空间和模型调用入口。
 
-> 当前正在实现员工模型使用闭环，尚未完成客户端兼容与上线验收。仅限个人非商业学习与研究，不可商用；企业内部业务使用也需事先取得书面授权。完整条款见 [LICENSE](LICENSE)。本项目为源码公开、限制使用，不采用 OSI 定义的开源许可证。
+项目采用前后端分离架构，通过受控接口连接外部模型与业务系统。当前重点是打通“模型发布 → 使用申请 → 审批授权 → 密钥领取 → 模型调用 → 用量核对”的业务流程，后续逐步扩展工具、知识库与企业应用集成。
 
-## 当前进度
+> 项目持续开发中，当前实现范围见下文。使用许可为个人非商业学习与研究，企业内部业务使用也需事先取得书面授权，详见 [LICENSE](LICENSE)。
 
-已实现：
+## 核心功能
 
-- 三个可独立启动的 FastAPI 服务，以及共享配置、请求追踪、日志和异常处理
-- 内部服务 JWT 认证、调用范围校验和 HTTP 客户端
-- 每服务独立的 MySQL / Redis 连接池与存储就绪检查
-- Alembic 基线迁移、依赖锁文件、配置模板及 Windows 本地启动助手
-- 公共底座与存储模块的自动化测试
-- 本地账号登录、当前员工查询、退出登录、本人改密、管理员创建普通账号及离线初始化入口
-- 管理员DeepSeek/千问接入、数据库厂商与模型配置、加密凭据托管及受身份复核保护的单轮调试入口
+| 模块 | 已实现能力 |
+| --- | --- |
+| 身份与账号 | 本地账号登录、会话管理、本人改密、员工创建与维护、密码重置 |
+| 组织与权限 | 部门维护、角色配置、操作权限、明确部门范围、身份操作审计 |
+| 系统管理 | 数据库驱动的多级菜单、角色菜单授权、字典类型与字典项管理 |
+| 模型接入 | DeepSeek、千问厂商与模型配置，服务端加密凭据托管，管理员单轮调试入口 |
+| 模型发布 | 将模型资源发布为逻辑模型，维护版本、启停与公司预算配置 |
+| 申请与审批 | 员工提交或撤回使用申请，管理员审批，生成授权及带原因撤权 |
+| 访问密钥 | 个人 Key 领取、轮换与撤销，管理员查看公开元数据并撤销员工 Key |
+| 模型调用 | 员工模型目录查询、非流式文本调用、授权检查与幂等控制 |
+| 预算与用量 | 公司、部门、员工、员工模型四层月度预算，额度预占、估算费用结算、用量查询与未决调用人工核对 |
+| 服务监控 | 三个后端服务的存活与就绪检查，查看存储及迁移就绪情况 |
 
-历史版本 `20261221_0005` 包括员工、部门、五种角色与管理范围、身份审计、逻辑模型发布、使用申请、单级审批与授权。随后已迁移至0006，完成最小授权并启动三个后端，readyz均返回200；就绪检查不能作为业务测试结论。
+## 核心业务流程
 
-0006新增源码：个人 Key 领取、轮换与撤销；员工模型目录和非流式纯文本 API；公司、部门、员工、员工模型四层月度预占与估算成本结算；用量查询、人工核对以及预算/费率配置页面。新增7张表，版本 `20261221_0006`；**本机已完成迁移、最小授权与后端启动；后端146条、前端代理29条用例通过，类型检查及构建通过**。未预置预算、费率、Key 或授权，未调用收费模型。
+1. **配置与发布**：管理员维护模型厂商及资源，将可用资源发布到逻辑模型目录。
+2. **申请与授权**：员工申请使用模型，由管理员审批并确定授权范围。
+3. **领取密钥**：员工领取个人 Key，用于已授权的模型调用；明文仅在领取或轮换成功时显示。
+4. **调用与结算**：平台校验身份、授权、预算与请求参数，预占额度后调用模型并记录用量。
+5. **查询与核对**：员工查看本人用量，管理员查看公司用量并处理未决调用。
 
-当前员工 API 只提供 `GET /v1/models` 与非流式文本 `POST /v1/chat/completions` 子集，要求显式 `max_tokens` 及 `Idempotency-Key` UUID。流式、Responses、工具、多模态、自动降级、Chat 会话、MCP、Skills、RAG及飞书/钉钉登录仍待实现，不能宣称已兼容 Codex 或 WorkBuddy。
+管理员调试与员工模型调用采用独立的处理流程，管理员调试不计入员工 API 账本。调用费用按配置费率估算，不等同于厂商最终账单。
 
-页面与操作边界见 [前端工程](frontend/README.md)，数据库、启用步骤及调用规则见 [后端说明](backend/README.md#个人key与员工文本网关20261221_0006)。业务逻辑与事务边界同步维护在 [业务时序图](业务时序图.md)。管理员单轮调试独立于员工 API 账本；本次费用为配置费率计算的估算值，不等同厂商账单，也不宣称已证明严格费用上界。
+## 系统架构
 
-## 系统管理（当前版本0007）
+前端提供统一管理工作空间，后端拆分为三个可独立运行的 FastAPI 服务。三个服务共用基础模块与依赖配置，各自持有数据库及缓存连接池，当前共用一个 MySQL 逻辑库。
 
-已新增数据库驱动的角色、菜单和字典管理，复用用户、部门与操作审计；五张新表及角色表扩展已落库并完成批准的最小授权。侧栏参考WMS，统一为工作空间、资源管理、系统管理、个人中心，支持多级目录、图标、排序、搜索、折叠和角色菜单。创建、编辑与详情使用弹窗。设计、数据表与接口见 [系统管理设计](系统管理设计.md)。
-
-本轮类型检查和构建通过，后端定向回归74条通过（系统与身份21、基础服务35、存储18），0失败、0跳过；此前146条后端和29条代理记录属于历史验证。尚未进行浏览器端到端验收，不调用收费模型。当前入口 `http://127.0.0.1:5137`。
-
-## 服务划分
-
-| 服务 | 端口 | 规划职责 |
+| 服务 | 当前职责 | 后续方向 |
 | --- | --- | --- |
-| `platform-gateway` | 9000 | 模型、审批、虚拟 Key、预算、模型调用、Chat、Skills |
-| `auth-service` | 9001 | 本地与第三方登录、员工、部门、角色及数据权限 |
-| `mcp-gateway` | 9002 | MCP 目录、发布、授权、工具执行与审计 |
+| `platform-gateway` | 模型配置与发布、申请审批、授权、个人 Key、模型调用、预算与用量 | Chat、Skills 等平台能力 |
+| `auth-service` | 登录与会话、员工、部门、角色、权限、菜单、字典及身份审计 | 企业身份集成 |
+| `mcp-gateway` | 工具网关基础服务与存储就绪检查 | MCP 目录、工具授权、执行与审计 |
 
-三个服务同处一个 Python 工程，共用依赖锁定与公共底座，各自持有连接池。当前共用逻辑库 `blm_ai_platform`，后续业务表按服务划分写入职责。
+业务系统集成通过平台侧受控接口扩展，保持中台与 WMS、OMS 等业务工程的职责边界。
 
-## 仓库结构
+## 技术栈
+
+| 层次 | 技术 |
+| --- | --- |
+| 前端 | Vue 3、Composition API、Vue Router、TypeScript、Vue TSX |
+| 前端构建与样式 | Vite、Tailwind CSS、复用 WMS Arco 样式及独立样式适配 |
+| 后端 | Python 3.12、FastAPI、Uvicorn、Pydantic、HTTPX |
+| 数据访问 | SQLAlchemy、asyncmy、MySQL、Redis |
+| 数据库迁移 | Alembic |
+| 依赖管理 | uv 与后端锁文件、npm 与前端锁文件 |
+
+前端采用紧凑的后台管理布局，包含多级侧栏、面包屑、可关闭页签、列表查询及操作弹窗。菜单数据来自服务端，页面入口可见性与接口操作权限分别控制。
+
+## 权限与数据边界
+
+- 服务端强制校验身份、角色、数据范围及模型授权，前端按钮和菜单控制只负责交互展示。
+- 厂商凭据保留在服务端；个人 Key 明文不写入浏览器持久存储。
+- 内部服务调用使用独立认证与调用范围校验。
+- 预算、费率、授权与密钥由明确的管理操作配置，不预置可用业务额度或模型调用权限。
+- 身份变更、审批授权、模型调用及人工核对等流程按各自业务规则记录审计或操作信息。
+
+## 当前边界与规划
+
+当前员工模型 API 实现以下接口子集：
+
+- `GET /v1/models`：查询可用模型。
+- `POST /v1/chat/completions`：非流式纯文本调用，要求显式提供 `max_tokens` 与 UUID 格式的 `Idempotency-Key`。
+
+流式输出、Responses API、工具调用、多模态、自动降级、Chat 会话、MCP 工具执行、Skills、RAG、飞书及钉钉登录尚未实现。现有接口不能视为完整的第三方客户端兼容承诺，项目尚未完成生产上线验收。
+
+长期方向是将模型、工具与知识访问纳入统一的权限和审计体系，并逐步接入企业业务场景。
+
+## 项目结构
 
 ```text
 blm-ai-platform/
-├── README.md                        # 项目总览与新设备开发入口
-├── LICENSE                          # 个人学习使用许可
-├── 技术方案-blm-ai-platform.html      # 最新技术方案与架构图
-├── frontend/                       # Vue 3 + TypeScript + Tailwind 工作空间
-└── backend/
-    ├── README.md                    # 后端配置、启动与接口说明
-    ├── .python-version              # Python 版本约定
-    ├── .env.example                 # 无真实凭据的配置模板
-    ├── pyproject.toml               # 项目与直接依赖配置
-    ├── uv.lock                      # 锁定的依赖版本
-    ├── alembic.ini
-    ├── alembic/                     # 数据库迁移入口与版本文件
-    ├── scripts/                     # Windows 本地启动与迁移助手
-    ├── src/blm_ai_platform/
-    │   ├── platform_gateway/
-    │   ├── auth_service/
-    │   ├── mcp_gateway/
-    │   ├── shared/                  # 配置、认证、客户端、存储等
-    │   └── workers/                 # 维护进程预留目录
-    └── tests/
+├── frontend/                       # Vue 3 管理工作空间
+├── backend/
+│   ├── src/blm_ai_platform/
+│   │   ├── platform_gateway/       # 模型与调用业务
+│   │   ├── auth_service/           # 身份与系统管理
+│   │   ├── mcp_gateway/            # 工具网关基础服务
+│   │   ├── shared/                 # 配置、认证、客户端与存储
+│   │   └── workers/                # 维护进程预留目录
+│   ├── alembic/                    # 数据库迁移
+│   ├── scripts/                    # 本地维护助手
+│   └── tests/                      # 后端测试
+├── 业务时序图.md                    # 已实现流程及事务边界
+├── 系统管理设计.md                  # 系统管理模块设计
+├── 技术方案-blm-ai-platform.html    # 总体技术方案
+└── LICENSE                         # 使用许可
 ```
 
-完整设计见 [HTML 技术方案](技术方案-blm-ai-platform.html)，实现与配置细节见 [后端开发说明](backend/README.md)。GitHub 可查看 HTML 源码，下载到本地后用浏览器打开查看排版与架构图。
+## 相关文档
 
-## 在新设备上开发
+- [总体技术方案](技术方案-blm-ai-platform.html)：项目整体设计与架构说明。
+- [业务时序图](业务时序图.md)：已实现业务的调用顺序、权限、事务与异常处理。
+- [系统管理设计](系统管理设计.md)：角色、菜单、字典及相关权限设计。
+- [前端说明](frontend/README.md)：页面能力、交互约定与接口边界。
+- [后端说明](backend/README.md)：服务实现、接口、配置与数据库迁移说明。
 
-### 1. 准备环境并拉取代码
+## 使用许可
 
-准备 Git、Python 3.12、uv、MySQL 8.4，以及 Redis 兼容服务。Windows 本地开发可使用 Memurai Developer；它仅用于开发，存在连续运行期限限制，使用时遵循其许可。
-
-下面以 PowerShell 为例，在希望存放项目的目录执行：
-
-```powershell
-git clone https://github.com/ldh1375137/blm-ai-platform.git
-cd blm-ai-platform/backend
-python -m pip install uv==0.14.0
-python -m uv sync --locked --no-python-downloads
-```
-
-命令中的 `python` 应指向 Python 3.12。依赖安装在 `backend/.venv`，不要复制旧设备的虚拟环境。
-
-### 2. 准备本机数据库、缓存与配置
-
-Git 中包含迁移和配置模板，**不包含 MySQL 数据、Redis 数据和任何可用凭据**。新设备需要单独完成：
-
-1. 安装并启动本机 MySQL、Redis 兼容服务，默认地址分别为 `127.0.0.1:3306` 和 `127.0.0.1:6379`
-2. 创建 `blm_ai_platform` 数据库和专用迁移账号 `blmai_migrate`，迁移权限仅限该库
-3. 为迁移命令配置 `BLM_MIGRATION_MYSQL__...` 环境变量，执行下方基线迁移
-4. 创建三个运行账号 `blmai_platform`、`blmai_auth`、`blmai_mcp`，授予 `alembic_version` 的 SELECT 及后端说明中各版本按服务划分的最小业务表权限
-5. 为每个服务配置自己的 MySQL、Redis 参数；运行服务不使用 root 或迁移账号
-
-字段及服务前缀见 [配置模板](backend/.env.example) 和 [存储与迁移说明](backend/README.md#mysqlredis-与迁移)。密码通过本机安全输入或秘密管理工具配置，不写入 Git。
-
-迁移在 `backend` 目录中执行：
-
-```powershell
-.\.venv\Scripts\python.exe -m alembic upgrade head
-```
-
-当前源码要求版本 `20261221_0006`，在身份、模型资源与申请审批表之外增加个人 Key、费率、分层预算、月度预占和调用记录。本机已执行0006；新设备未迁移时，新源码就绪检查会返回503。迁移前需备份并核对数据库默认InnoDB、utf8mb4；按后端说明配置各服务最小权限与数据库之外的凭据主密钥。拉取代码不会获得旧设备的账号、服务或数据。
-
-### 3. 选择启动方式
-
-**通用方式：** 按 [后端启动说明](backend/README.md#启动三个服务) 在三个终端分别执行 Uvicorn 命令。配置默认从环境变量读取；使用本地 `.env` 时，需要显式添加 `--env-file .env`。
-
-**Windows 本地助手：** `backend/scripts/start-local.ps1` 与 `migrate-local.ps1` 会从当前 Windows 用户的私有目录读取 DPAPI 加密凭据。新设备不能直接复用旧设备的加密文件，需在新设备重新保存凭据。默认目录：
-
-```text
-%USERPROFILE%\.config\blm-ai-platform\local\
-├── blmai_platform.credential.xml
-├── blmai_auth.credential.xml
-├── blmai_mcp.credential.xml
-├── blmai_migrate.credential.xml
-├── redis.credential.xml
-└── mysql-server-public-key.pem
-```
-
-在新设备交互式保存凭据的 PowerShell 示例（重复为上述五个账号保存，Redis 用户名通常为 `default`）：
-
-```powershell
-$credentialDirectory = Join-Path $env:USERPROFILE '.config\blm-ai-platform\local'
-New-Item -ItemType Directory -Path $credentialDirectory -Force | Out-Null
-Get-Credential -UserName 'blmai_platform' -Message '输入新设备已创建的数据库账号密码' |
-    Export-Clixml -LiteralPath (Join-Path $credentialDirectory 'blmai_platform.credential.xml')
-```
-
-账号名与文件名对应关系：`blmai_platform`、`blmai_auth`、`blmai_mcp`、`blmai_migrate` 分别保存为同名 `.credential.xml`；Redis 保存为 `redis.credential.xml`。这些操作只保存凭据，不创建数据库账号。
-
-公钥文件须来自新设备实际使用的 MySQL 实例，通过可信途径取得后保存到上述路径；不要照搬旧设备的公钥。固定认证公钥不等于启用数据库连接 TLS。
-
-凭据准备完成、数据库及账号已创建后，可在 `backend` 执行：
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\scripts\migrate-local.ps1
-powershell -ExecutionPolicy Bypass -File .\scripts\start-local.ps1
-```
-
-助手仅适用于上述 Windows 本机约定，不会自动安装基础设施、创建账号或配置生产环境。
-
-### 4. 检查服务与配置 IDE
-
-| 服务 | API 文档 | 存活检查 | 就绪检查 |
-| --- | --- | --- | --- |
-| 平台网关 | http://127.0.0.1:9000/docs | http://127.0.0.1:9000/healthz | http://127.0.0.1:9000/readyz |
-| 认证服务 | http://127.0.0.1:9001/docs | http://127.0.0.1:9001/healthz | http://127.0.0.1:9001/readyz |
-| MCP 网关 | http://127.0.0.1:9002/docs | http://127.0.0.1:9002/healthz | http://127.0.0.1:9002/readyz |
-
-`/healthz` 返回 200 只表示进程存活；`/readyz` 需要 MySQL、Redis 和迁移版本都正常才返回 200，缺少配置时返回 503。
-
-IDEA / PyCharm 打开仓库根目录 `blm-ai-platform`，选择 `backend/.venv/Scripts/python.exe` 作为 Windows Python SDK，将 `backend/src` 标记为 Sources Root、`backend/tests` 标记为测试目录。其他系统选择对应的 `.venv/bin/python`。
-
-如需运行现有隔离测试，在 `backend` 执行：
-
-```powershell
-.\.venv\Scripts\python.exe -X utf8 -B -m unittest discover -s tests -v
-```
-
-这些测试不替代新设备上的真实 MySQL / Redis 接入验证。
-
-## 版本管理范围
-
-应提交：源码、测试、迁移版本、启动脚本、依赖声明与锁文件、配置模板、README、技术方案和许可。
-
-不提交：虚拟环境、IDE 本机配置、缓存、日志、构建产物、数据库文件、真实 `.env`、密码、Token、厂商 Key、加密凭据和私钥。这些内容应在新设备重新安装或通过安全渠道配置。
-
-后续更新代码使用 `git pull`，依赖变更后重新执行 `uv sync --locked --no-python-downloads`；有新增迁移时，先检查迁移内容再单独执行，应用启动不会自动迁移数据库。
+本项目源码公开，仅限个人非商业学习与研究，不采用 OSI 定义的开源许可证。商业使用及企业内部业务使用需事先取得书面授权；第三方依赖遵循各自许可。完整条款见 [LICENSE](LICENSE)。
