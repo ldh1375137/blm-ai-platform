@@ -1,4 +1,4 @@
-import { Activity, ArrowLeft, Boxes, Building2, ChevronDown, ClipboardList, LayoutDashboard, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Search, Settings2, Users, X } from 'lucide-react';
+import { Activity, ArrowLeft, ArrowLeftRight, Boxes, Building2, ChevronDown, ClipboardList, LayoutDashboard, LogOut, Menu, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Search, Settings2, Users, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 
@@ -34,6 +34,7 @@ export function Layout() {
     const [closedGroups, setClosedGroups] = useState<string[]>([]);
     const [tabs, setTabs] = useState<string[]>(pathname === '/' ? ['/'] : ['/', pathname]);
     const toggleRef = useRef<HTMLButtonElement>(null);
+    const [tabMenu, setTabMenu] = useState<{ path: string; left: number; top: number } | null>(null);
     const items = navigation.filter(item => !item.permission || user?.permissions?.includes(item.permission));
     const current = navigation.find(item => item.path === pathname);
     const visibleItems = items.filter(item => item.title.includes(search.trim()));
@@ -52,6 +53,7 @@ export function Layout() {
             setTabs(previous => previous.includes(pathname) ? previous : [...previous, pathname]);
         }
         setMobileOpen(false);
+        setTabMenu(null);
     }, [pathname]);
 
     function toggleMenu() {
@@ -68,6 +70,21 @@ export function Layout() {
         const remaining = visibleTabs.filter(tab => tab !== path);
         setTabs(previous => previous.filter(tab => tab !== path));
         if (path === pathname) navigate(remaining.at(-1) ?? '/');
+    }
+
+    function openTabMenu(path: string, element: HTMLElement) {
+        const bounds = element.getBoundingClientRect();
+        setTabMenu({ path, left: Math.max(8, Math.min(bounds.left, window.innerWidth - 192)), top: bounds.bottom });
+    }
+
+    function closeTabs(action: 'current' | 'others' | 'all', path: string) {
+        if (action === 'current' && path !== '/') closeTab(path);
+        if (action === 'others') {
+            setTabs(path === '/' ? ['/'] : ['/', path]);
+            if (pathname !== path) navigate(path);
+        }
+        if (action === 'all') { setTabs(['/']); navigate('/'); }
+        setTabMenu(null);
     }
 
     async function logout() {
@@ -97,10 +114,23 @@ export function Layout() {
             })}{!visibleItems.length && <p className="app-menu-empty">没有匹配的菜单</p>}</nav>
             <button type="button" className="app-sidebar-collapse" onClick={toggleMenu} aria-label={collapsed ? '展开侧栏' : '收起侧栏'}>{collapsed ? <PanelLeftOpen size={16} aria-hidden="true" /> : <PanelLeftClose size={16} aria-hidden="true" />}<span>收起菜单</span></button>
         </aside>
-        <div className="app-body"><nav className="app-tabbar" aria-label="已访问页面">{visibleTabs.map(path => {
+        <div className="app-body"><nav className="app-tabbar" aria-label="已访问页面"><div className="app-tabs-scroll">{visibleTabs.map(path => {
             const item = navigation.find(entry => entry.path === path);
-            return <span key={path} className={`app-tab${pathname === path ? ' is-active' : ''}`}><Link to={path} aria-current={pathname === path ? 'page' : undefined}>{item?.title}</Link>{path !== '/' && <button type="button" onClick={() => closeTab(path)} aria-label={`关闭${item?.title}页签`}><X size={12} aria-hidden="true" /></button>}</span>;
-        })}</nav>
+            return <span key={path} className={`app-tab${pathname === path ? ' is-active' : ''}`}
+                onMouseEnter={event => openTabMenu(path, event.currentTarget)} onMouseLeave={() => setTabMenu(null)}
+                onFocus={event => { if (!event.currentTarget.contains(event.relatedTarget)) openTabMenu(path, event.currentTarget); }}
+                onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setTabMenu(null); }}
+                onContextMenu={event => { event.preventDefault(); openTabMenu(path, event.currentTarget); }}
+                onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); setTabMenu(null); } }}>
+                <Link to={path} title={item?.title} aria-current={pathname === path ? 'page' : undefined}>{item?.title}</Link>
+                {path !== '/' && <button type="button" onClick={() => { closeTab(path); setTabMenu(null); }} aria-label={`关闭${item?.title}页签`}><X size={12} aria-hidden="true" /></button>}
+                {tabMenu?.path === path && <span className="app-tab-actions-panel" style={{ left: tabMenu.left, top: tabMenu.top }}>
+                    <button type="button" disabled={path === '/'} onClick={() => closeTabs('current', path)}><X size={15} aria-hidden="true" />关闭当前标签页</button>
+                    <button type="button" disabled={!visibleTabs.some(tab => tab !== '/' && tab !== path)} onClick={() => closeTabs('others', path)}><ArrowLeftRight size={15} aria-hidden="true" />关闭其他标签页</button>
+                    <button type="button" disabled={!visibleTabs.some(tab => tab !== '/')} onClick={() => closeTabs('all', path)}><PanelsTopLeft size={15} aria-hidden="true" />关闭全部标签页</button>
+                </span>}
+            </span>;
+        })}</div></nav>
             <main id="main-content" tabIndex={-1} className="app-main"><ErrorNotice error={error} /><Outlet /></main>
         </div>
     </div>;

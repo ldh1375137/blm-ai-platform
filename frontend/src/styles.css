@@ -39,7 +39,7 @@
 .app-icon-button { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: 0; border-radius: 2px; background: transparent; color: #86909c; }
 .app-icon-button:hover { background: var(--color-surface); color: var(--color-brand); }
 .app-menu-toggle { margin-right: 12px; }
-.app-breadcrumb { display: flex; align-items: center; gap: 14px; min-width: 0; color: #86909c; font-size: 12px; white-space: nowrap; }
+.app-breadcrumb { display: flex; align-items: center; gap: 14px; min-width: 0; color: #86909c; font-size: 14px; white-space: nowrap; }
 .app-breadcrumb a { display: flex; align-items: center; gap: 4px; }
 .app-breadcrumb a:hover, .app-breadcrumb [aria-current] { color: #4e5969; }
 .app-navbar-right { display: flex; align-items: center; gap: 16px; margin-left: auto; padding: 0 16px; font-size: 12px; }
@@ -52,10 +52,10 @@
 .app-menu-search > svg { position: absolute; top: 8px; right: 10px; color: #86909c; pointer-events: none; }
 .app-menu { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 12px; }
 .app-menu-group + .app-menu-group { margin-top: 8px; }
-.app-menu-group-title { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 40px; border: 0; background: none; padding: 0 12px; color: #4e5969; font-size: 13px; }
+.app-menu-group-title { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 40px; border: 0; background: none; padding: 0 12px; color: #4e5969; font-size: 14px; }
 .app-menu-group-title svg { color: #86909c; }
 .app-menu-group-title .is-closed { transform: rotate(-90deg); }
-.app-menu-item { display: flex; align-items: center; gap: 12px; min-height: 40px; margin-bottom: 4px; border-radius: 2px; padding: 0 16px; color: #4e5969; font-size: 14px; white-space: nowrap; }
+.app-menu-item { display: flex; align-items: center; gap: 12px; min-height: 40px; margin-bottom: 4px; border-radius: 2px; padding: 0 16px; color: #4e5969; font-size: 15px; white-space: nowrap; }
 .app-menu-item > svg { flex-shrink: 0; color: #86909c; }
 .app-menu-item:hover { background: #f2f3f5; }
 .app-menu-item.is-active { background: #e8f3ff; color: #165dff; }
@@ -66,11 +66,16 @@
 .is-collapsed .app-menu { padding: 8px; }
 .is-collapsed .app-menu-item { justify-content: center; padding: 0; }
 .app-body { display: flex; flex-direction: column; min-height: 100dvh; margin-left: var(--app-sidebar-width); padding-top: calc(var(--app-navbar-height) + var(--app-tabbar-height)); }
-.app-tabbar { position: fixed; top: 48px; right: 0; left: var(--app-sidebar-width); z-index: 20; display: flex; align-items: center; gap: 6px; height: 32px; overflow-x: auto; border-bottom: 1px solid #f2f3f5; background: white; padding: 4px 12px; }
-.app-tab { display: inline-flex; flex-shrink: 0; align-items: center; height: 24px; border-radius: 2px; background: #f2f3f5; color: #4e5969; font-size: 12px; }
-.app-tab > a { padding: 3px 9px; white-space: nowrap; }
-.app-tab > button { display: flex; align-items: center; border: 0; background: none; padding: 4px 6px 4px 0; color: inherit; }
+.app-tabbar { position: fixed; top: 48px; right: 0; left: var(--app-sidebar-width); z-index: 20; display: flex; align-items: center; gap: 6px; height: 32px; border-bottom: 1px solid #f2f3f5; background: white; padding: 4px 12px; }
+.app-tabs-scroll { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; }
+.app-tab { display: inline-flex; flex: 0 1 auto; min-width: 0; align-items: center; height: 24px; border-radius: 2px; background: #f2f3f5; color: #4e5969; font-size: 14px; }
+.app-tab > a { min-width: 0; overflow: hidden; padding: 2px 9px; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
+.app-tab > button { flex-shrink: 0; display: flex; align-items: center; border: 0; background: none; padding: 4px 6px 4px 0; color: inherit; }
 .app-tab.is-active { background: #e8f3ff; color: #165dff; }
+.app-tab-actions-panel { position: fixed; z-index: 45; width: 184px; max-width: calc(100vw - 24px); border: 1px solid var(--color-line); border-radius: 4px; background: white; padding: 4px; box-shadow: 0 4px 12px rgb(0 0 0 / 12%); }
+.app-tab-actions-panel button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 36px; border: 0; border-radius: 2px; background: transparent; padding: 6px 10px; color: var(--color-ink); font-size: 14px; white-space: nowrap; }
+.app-tab-actions-panel button:hover:not(:disabled) { background: #f2f3f5; }
+.app-tab-actions-panel button:disabled { color: #86909c; cursor: not-allowed; }
 .app-main { flex: 1; min-width: 0; padding: 12px; outline: none; }
 .app-menu-backdrop { display: none; }
 .ui-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; border: 1px solid transparent; border-radius: 2px; padding: 4px 15px; font-size: 14px; line-height: 22px; white-space: nowrap; transition: background-color .15s, border-color .15s; }
