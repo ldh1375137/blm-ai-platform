@@ -1,0 +1,50 @@
+import { RouterLink, createRouter, createWebHistory } from 'vue-router';
+import { SessionGate } from './app';
+import { Layout } from './components/layout';
+import { ServiceStatus } from './components/service-status';
+import { PageHeader, Panel } from './components/ui';
+import { AccountsPage } from './pages/accounts';
+import { ApiKeysPage } from './pages/api-keys';
+import { CatalogPage } from './pages/catalog';
+import { IdentityAuditsPage } from './pages/identity-audits';
+import { InvocationSettingsPage } from './pages/invocation-settings';
+import { LoginPage } from './pages/login';
+import { ApplicationsPage, ApprovalsPage } from './pages/model-applications';
+import { ModelCatalogPage } from './pages/model-catalog';
+import { ModelPublishingPage } from './pages/model-publishing';
+import { ModelUsagePage } from './pages/model-usage';
+import { ModelsPage } from './pages/models';
+import { OrganizationPage } from './pages/organization';
+import { OverviewPage } from './pages/overview';
+import { SecurityPage } from './pages/security';
+import { DictionariesPage, MenusPage, RolesPage } from './pages/system';
+
+export const router = createRouter({
+    history: createWebHistory(),
+    routes: [
+        { path: '/login', component: LoginPage },
+        { path: '/', component: SessionGate, children: [
+            { path: '', component: Layout, children: [
+                { path: '', component: OverviewPage },
+                { path: 'models', component: ModelsPage },
+                { path: 'api-keys', component: ApiKeysPage },
+                { path: 'usage', component: ModelUsagePage },
+                { path: 'invocation-settings', component: InvocationSettingsPage },
+                { path: 'model-catalog', component: ModelCatalogPage },
+                { path: 'applications', component: ApplicationsPage },
+                { path: 'approvals', component: ApprovalsPage },
+                { path: 'model-publishing', component: ModelPublishingPage },
+                { path: 'tools', component: CatalogPage, props: { kind: 'tools' } },
+                { path: 'roles', component: RolesPage },
+                { path: 'menus', component: MenusPage },
+                { path: 'dictionaries', component: DictionariesPage },
+                { path: 'accounts', component: AccountsPage },
+                { path: 'organization', component: OrganizationPage },
+                { path: 'identity-audits', component: IdentityAuditsPage },
+                { path: 'security', component: SecurityPage },
+                { path: 'services', component: () => <><PageHeader eyebrow="SERVICE HEALTH" title="服务监控" description="查看身份、平台与工具服务的当前存活状态和基础就绪情况。" /><ServiceStatus expanded /></> },
+                { path: ':pathMatch(.*)*', component: () => <Panel class="p-10 text-center"><p class="mb-3 font-mono text-sm text-muted">404</p><h1 class="text-xl font-semibold">这个页面暂时不在工作空间里</h1><RouterLink to="/" class="mt-5 inline-block text-sm text-brand">返回工作台 →</RouterLink></Panel> },
+            ] },
+        ] },
+    ],
+});

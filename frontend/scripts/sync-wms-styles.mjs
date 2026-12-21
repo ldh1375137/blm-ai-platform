@@ -1,4 +1,4 @@
-// Copy WMS styles without installing Vue or changing the reference project.
+// Copy WMS styles without installing dependencies or changing the reference project.
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -33,7 +33,7 @@ const menuStyle = menu.match(/<style scoped lang="less">([\s\S]*?)<\/style>/)[1]
 await writeFile(path.join(target, 'menu.less'), menuStyle);
 let menuSelectors = menuStyle.replace(/:deep\(([^)]+)\)/g, '$1');
 for (const [original, replacement] of Object.entries({
-    // React 分组容器包含子菜单，悬停背景仅映射到标题，避免染色子项间隙
+    // 中台分组容器包含子菜单，悬停背景仅映射到标题，避免染色子项间隙
     '.arco-sub-menu:hover': '.app-menu-group-title:hover',
     '.arco-menu-item-selected': '.app-menu-item.is-active', '.arco-menu-inline-header': '.app-menu-group-title',
     '.arco-menu-inner': '.app-menu', '.arco-menu-icon': 'svg',
@@ -93,4 +93,4 @@ arco.walkRules(rule => {
 await writeFile(path.join(target, 'components.css'),
     '/* Generated from WMS Arco CSS: selectors adapted, declarations unchanged. */\n' + rules.toString());
 await writeFile(path.join(target, 'sources.json'), JSON.stringify(manifest, null, 2) + '\n');
-console.log(`Copied WMS Arco ${version} and project styles; generated React selector bindings.`);
+console.log(`Copied WMS Arco ${version} and project styles; generated workspace selector bindings.`);

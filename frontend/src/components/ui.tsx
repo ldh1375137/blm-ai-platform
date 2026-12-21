@@ -1,93 +1,88 @@
-import { Eye, EyeOff, LoaderCircle, TriangleAlert, X } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
-import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from 'react';
-
+import { Eye, EyeOff, LoaderCircle, TriangleAlert, X } from '@lucide/vue';
+import { defineComponent, onBeforeUnmount, onMounted, ref, shallowRef, useId, withDirectives } from 'vue';
+import type { ButtonHTMLAttributes, InputHTMLAttributes, VNodeChild } from 'vue';
 import { ApiError, errorMessage } from '../lib/api';
+import { initialValue } from '../lib/forms';
 
-export function Button({ variant = 'primary', busy = false, className = '', children, disabled, ...props }:
-    ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'secondary' | 'ghost'; busy?: boolean }) {
-    return <button {...props} disabled={disabled || busy} aria-busy={busy}
-        className={`ui-button ui-button--${variant} ${className}`}>
-        {busy && <LoaderCircle size={16} className="animate-spin" aria-hidden="true" />}{children}
-    </button>;
-}
+export const Button = defineComponent((props: ButtonHTMLAttributes & {
+    variant?: 'primary' | 'secondary' | 'ghost'; busy?: boolean;
+}, { attrs, slots }) => () => <button {...attrs} disabled={props.disabled || props.busy} aria-busy={props.busy}
+    class={['ui-button', `ui-button--${props.variant ?? 'primary'}`, attrs.class]}>
+    {props.busy && <LoaderCircle size={16} class="animate-spin" aria-hidden="true" />}{slots.default?.()}
+</button>, { name: 'Button', inheritAttrs: false, props: ['variant', 'busy', 'disabled'] });
 
-export function Field({ label, hint, className = '', ...props }:
-    InputHTMLAttributes<HTMLInputElement> & { label: string; hint?: string }) {
+type FieldProps = InputHTMLAttributes & { label: string; hint?: string; defaultValue?: string | number };
+
+export const Field = defineComponent((props: FieldProps, { attrs }) => {
     const generatedId = useId();
-    const id = props.id || generatedId;
-    return <div className={className}>
-        <label htmlFor={id} className="ui-field-label">{label}</label>
-        <input {...props} id={id} aria-describedby={hint ? `${id}-hint` : undefined}
-            className="ui-input" />
-        {hint && <p id={`${id}-hint`} className="ui-field-hint">{hint}</p>}
-    </div>;
-}
+    return () => {
+        const id = String(attrs.id || generatedId);
+        const { class: className, ...inputAttrs } = attrs;
+        return <div class={className}>
+            <label for={id} class="ui-field-label">{props.label}</label>
+            {withDirectives(<input {...inputAttrs} id={id} aria-describedby={props.hint ? `${id}-hint` : undefined}
+                class="ui-input" />, [[initialValue, props.defaultValue]])}
+            {props.hint && <p id={`${id}-hint`} class="ui-field-hint">{props.hint}</p>}
+        </div>;
+    };
+}, { name: 'Field', inheritAttrs: false, props: ['label', 'hint', 'defaultValue'] });
 
-export function PasswordField({ label, hint, ...props }: Omit<InputHTMLAttributes<HTMLInputElement>, 'type'> & {
-    label: string; hint?: string;
-}) {
+export const PasswordField = defineComponent((props: Omit<FieldProps, 'type'>, { attrs }) => {
     const id = useId();
-    const [visible, setVisible] = useState(false);
-    return <div>
-        <label htmlFor={id} className="ui-field-label">{label}</label>
-        <div className="ui-password">
-            <input {...props} id={id} type={visible ? 'text' : 'password'}
-                aria-describedby={hint ? `${id}-hint` : undefined}
-                className="ui-input" />
-            <button type="button" onClick={() => setVisible(!visible)} aria-label={visible ? '隐藏密码' : '显示密码'}
-                aria-pressed={visible} disabled={props.disabled} className="ui-password-toggle">
-                {visible ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
+    const visible = ref(false);
+    return () => <div class={attrs.class}>
+        <label for={id} class="ui-field-label">{props.label}</label>
+        <div class="ui-password">
+            {withDirectives(<input {...attrs} id={id} type={visible.value ? 'text' : 'password'}
+                aria-describedby={props.hint ? `${id}-hint` : undefined} class="ui-input" />,
+                [[initialValue, props.defaultValue]])}
+            <button type="button" onClick={() => { visible.value = !visible.value; }}
+                aria-label={visible.value ? '隐藏密码' : '显示密码'} aria-pressed={visible.value}
+                disabled={attrs.disabled as boolean | undefined} class="ui-password-toggle">
+                {visible.value ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
             </button>
         </div>
-        {hint && <p id={`${id}-hint`} className="ui-field-hint">{hint}</p>}
+        {props.hint && <p id={`${id}-hint`} class="ui-field-hint">{props.hint}</p>}
     </div>;
-}
+}, { name: 'PasswordField', inheritAttrs: false, props: ['label', 'hint', 'defaultValue'] });
 
-export function Modal({ title, children, onClose, busy = false, error }: {
-    title: string; children: ReactNode; onClose: () => void; busy?: boolean; error?: unknown;
-}) {
-    const dialog = useRef<HTMLDialogElement>(null);
+export const Modal = defineComponent((props: {
+    title: string; onClose: () => void; busy?: boolean; error?: unknown;
+}, { slots }) => {
+    const dialog = shallowRef<HTMLDialogElement | null>(null);
     const titleId = useId();
-    useEffect(() => {
-        const element = dialog.current;
-        element?.showModal();
-        return () => element?.close();
-    }, []);
-    return <dialog ref={dialog} className="ui-modal" aria-labelledby={titleId} aria-busy={busy}
-        onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
-        <header className="ui-modal-header"><h2 id={titleId}>{title}</h2>
-            <Button type="button" variant="ghost" disabled={busy} onClick={onClose} aria-label="关闭弹窗"><X size={16} /></Button>
+    onMounted(() => dialog.value?.showModal());
+    onBeforeUnmount(() => dialog.value?.close());
+    return () => <dialog ref={dialog} class="ui-modal" aria-labelledby={titleId} aria-busy={props.busy}
+        onCancel={event => { event.preventDefault(); if (!props.busy) props.onClose(); }}>
+        <header class="ui-modal-header"><h2 id={titleId}>{props.title}</h2>
+            <Button type="button" variant="ghost" disabled={props.busy} onClick={props.onClose} aria-label="关闭弹窗"><X size={16} /></Button>
         </header>
-        <div className="ui-modal-body"><ErrorNotice error={error} />{children}</div>
-        <footer className="ui-modal-footer"><Button type="button" variant="secondary" disabled={busy} onClick={onClose}>关闭</Button></footer>
+        <div class="ui-modal-body"><ErrorNotice error={props.error} />{slots.default?.()}</div>
+        <footer class="ui-modal-footer"><Button type="button" variant="secondary" disabled={props.busy} onClick={props.onClose}>关闭</Button></footer>
     </dialog>;
-}
+}, { name: 'Modal', inheritAttrs: false, props: ['title', 'onClose', 'busy', 'error'] });
 
-export function Badge({ children, tone = 'neutral' }: { children: ReactNode; tone?: 'neutral' | 'success' | 'warning' }) {
-    return <span className={`ui-tag ui-tag--${tone}`}>{children}</span>;
-}
+export const Badge = defineComponent((props: { tone?: 'neutral' | 'success' | 'warning' }, { slots }) =>
+    () => <span class={`ui-tag ui-tag--${props.tone ?? 'neutral'}`}>{slots.default?.()}</span>,
+{ name: 'Badge', props: ['tone'] });
 
-export function ErrorNotice({ error }: { error: unknown }) {
-    if (!error) return null;
-    return <div role="alert" className="ui-error">
-        <TriangleAlert size={17} className="mt-0.5 shrink-0" aria-hidden="true" />
-        <div className="min-w-0"><p>{typeof error === 'string' ? error : errorMessage(error)}</p>
-            {error instanceof ApiError && error.requestId && <p className="mt-1 break-all font-mono text-xs opacity-70">请求标识：{error.requestId}</p>}
+export const ErrorNotice = defineComponent((props: { error: unknown }) => () => {
+    if (!props.error) return null;
+    return <div role="alert" class="ui-error">
+        <TriangleAlert size={17} class="mt-0.5 shrink-0" aria-hidden="true" />
+        <div class="min-w-0"><p>{typeof props.error === 'string' ? props.error : errorMessage(props.error)}</p>
+            {props.error instanceof ApiError && props.error.requestId && <p class="mt-1 break-all font-mono text-xs opacity-70">请求标识：{props.error.requestId}</p>}
         </div>
     </div>;
-}
+}, { name: 'ErrorNotice', props: ['error'] });
 
-export function PageHeader({ title, description, action }: {
-    eyebrow: string; title: string; description: string; action?: ReactNode;
-}) {
-    return <div className="page-header">
-        <div><h1>{title}</h1>
-            <p>{description}</p>
-        </div>{action}
-    </div>;
-}
+export const PageHeader = defineComponent((props: {
+    eyebrow: string; title: string; description: string; action?: VNodeChild;
+}) => () => <div class="page-header">
+    <div><h1>{props.title}</h1><p>{props.description}</p></div>{props.action}
+</div>, { name: 'PageHeader', props: ['eyebrow', 'title', 'description', 'action'] });
 
-export function Panel({ children, className = '' }: { children: ReactNode; className?: string }) {
-    return <section className={`ui-panel ${className}`}>{children}</section>;
-}
+export const Panel = defineComponent((_props, { attrs, slots }) =>
+    () => <section {...attrs} class={['ui-panel', attrs.class]}>{slots.default?.()}</section>,
+{ name: 'Panel', inheritAttrs: false });

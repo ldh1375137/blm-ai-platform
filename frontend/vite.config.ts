@@ -1,5 +1,5 @@
 import tailwindcss from '@tailwindcss/vite';
-import react from '@vitejs/plugin-react';
+import vueJsx from '@vitejs/plugin-vue-jsx';
 import { defineConfig, loadEnv } from 'vite';
 
 export default defineConfig(({ mode }) => {
@@ -11,7 +11,7 @@ export default defineConfig(({ mode }) => {
     };
 
     return {
-        plugins: [react(), tailwindcss()],
+        plugins: [vueJsx(), tailwindcss()],
         server: {
             host: '127.0.0.1',
             port: 5137,

@@ -7,22 +7,20 @@
   "scripts": {
     "styles:sync:wms": "node scripts/sync-wms-styles.mjs",
     "dev": "vite",
+    "test": "node --test --test-concurrency=1 tests/proxy.test.mjs tests/vue-runtime.test.mjs",
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {
-    "lucide-react": "1.94.0",
-    "react": "19.3.1",
-    "react-dom": "19.3.1",
-    "react-router-dom": "7.18.8"
+    "@lucide/vue": "1.94.0",
+    "vue": "3.5.48",
+    "vue-router": "4.6.5"
   },
   "devDependencies": {
     "@tailwindcss/vite": "4.3.5",
     "@types/node": "26.6.12",
-    "@types/react": "19.3.4",
-    "@types/react-dom": "19.3.0",
-    "@vitejs/plugin-react": "6.3.1",
+    "@vitejs/plugin-vue-jsx": "5.1.8",
     "tailwindcss": "4.3.5",
     "typescript": "7.1.2",
     "vite": "8.4.4"

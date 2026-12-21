@@ -47,7 +47,7 @@ blm-ai-platform/
 ├── README.md                        # 项目总览与新设备开发入口
 ├── LICENSE                          # 个人学习使用许可
 ├── 技术方案-blm-ai-platform.html      # 最新技术方案与架构图
-├── frontend/                       # React + TypeScript + Tailwind 工作空间
+├── frontend/                       # Vue 3 + TypeScript + Tailwind 工作空间
 └── backend/
     ├── README.md                    # 后端配置、启动与接口说明
     ├── .python-version              # Python 版本约定
