@@ -1,0 +1,476 @@
+"""个人Key与调用计量回归：隔离MySQL、真实路由和厂商适配，HTTP仅使用MockTransport"""
+
+import asyncio
+import hashlib
+import secrets
+from types import SimpleNamespace
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import AsyncMock, patch
+from uuid import uuid4
+
+from cryptography.fernet import Fernet
+import httpx
+from pydantic import SecretStr, ValidationError
+import sqlalchemy as sa
+
+from test_model_access import AccessMySQLFixture
+from blm_ai_platform.auth_service import internal as auth_internal
+from blm_ai_platform.platform_gateway import invocation
+from blm_ai_platform.platform_gateway.access_models import company_budget, grant_budget, model_grant
+from blm_ai_platform.platform_gateway.credentials import encrypt_credential
+from blm_ai_platform.platform_gateway.invocation_models import (
+    key_command, metadata, price_rule, quota_bucket, subject_budget, usage_attempt, virtual_key,
+)
+from blm_ai_platform.platform_gateway.invocation_schemas import CompletionInput, KeyInput, PriceInput
+from blm_ai_platform.platform_gateway.model_client import ModelClient
+from blm_ai_platform.platform_gateway.models import model_credential, model_resource
+from blm_ai_platform.shared.errors import AppError
+from blm_ai_platform.shared.app_factory import create_service_app
+from blm_ai_platform.shared.clients import InternalServiceClient
+from blm_ai_platform.shared.db.dependencies import get_db_session
+from blm_ai_platform.shared.settings import InternalTarget, ServiceCredential, ServiceSettings
+
+
+def completion_body(**changes):
+    return dict(model="fixture-chat", messages=[dict(role="user", content="synthetic input")], max_tokens=16, **changes)
+
+
+class InvocationInputTests(TestCase):
+    def test_text_subset_accepts_system_user_assistant_messages(self):
+        body = CompletionInput.model_validate({**completion_body(), "messages": [
+            dict(role="system", content="instruction"), dict(role="user", content="question"),
+            dict(role="assistant", content="answer"), dict(role="user", content="follow up"),
+        ]})
+        self.assertEqual(len(body.messages), 4)
+
+    def test_unsupported_client_features_are_rejected(self):
+        for values in ({"stream": True}, {"tools": []}, {"n": 2}, {"temperature": 0.5}, {"user_id": "999"}):
+            with self.subTest(fields=list(values)), self.assertRaises(ValidationError):
+                CompletionInput.model_validate({**completion_body(), **values})
+
+    def test_literal_values_cannot_be_replaced_with_boolean_or_numeric_equivalents(self):
+        for values in ({"n": True}, {"n": 1.0}, {"stream": 0}, {"stream": "false"}, {"max_tokens": True}):
+            with self.subTest(fields=list(values)), self.assertRaises(ValidationError):
+                CompletionInput.model_validate({**completion_body(), **values})
+
+    def test_explicit_output_limit_is_required(self):
+        body = completion_body()
+        del body["max_tokens"]
+        with self.assertRaises(ValidationError):
+            CompletionInput.model_validate(body)
+
+    def test_message_count_and_utf8_limits_are_enforced(self):
+        for messages in ([], [dict(role="user", content="x")] * 33,
+                         [dict(role="user", content="中" * 11000)],
+                         [dict(role="user", content="x" * 16001)]):
+            with self.subTest(count=len(messages)), self.assertRaises(ValidationError):
+                CompletionInput.model_validate({**completion_body(), "messages": messages})
+
+    def test_tools_and_multimodal_messages_are_not_accepted_as_text(self):
+        for message in (dict(role="tool", content="x"), dict(role="user", content=[dict(type="text", text="x")])):
+            with self.subTest(role=message["role"]), self.assertRaises(ValidationError):
+                CompletionInput.model_validate({**completion_body(), "messages": [message]})
+
+    def test_key_expiry_requires_timezone_and_uuid(self):
+        for values in ({"valid_until": "2027-01-01T12:00:00"}, {"request_key": "invalid"}):
+            body = dict(action="issue", version=0, request_key=str(uuid4()), valid_until="2027-01-01T12:00:00Z")
+            with self.subTest(fields=list(values)), self.assertRaises(ValidationError):
+                KeyInput.model_validate({**body, **values})
+
+    def test_prices_require_decimal_strings_and_explicit_positive_reservation(self):
+        body = dict(currency="CNY", input_per_million="2", output_per_million="4", reserve_per_call="1",
+                    max_output_tokens=16, status=1, source="synthetic fixture", version=0)
+        for values in ({"reserve_per_call": "0"}, {"input_per_million": 0.1}, {"max_output_tokens": 0}):
+            with self.subTest(fields=list(values)), self.assertRaises(ValidationError):
+                PriceInput.model_validate({**body, **values})
+
+
+class KeyPrincipalTests(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        secret = SecretStr(secrets.token_urlsafe(32))
+        self.settings = ServiceSettings(service_name="platform-gateway", environment="test", storage_required=False,
+            internal_targets={"auth-service": InternalTarget(url="http://auth.test", secret=secret,
+                                                             scopes={"auth:principal:inspect"})})
+        auth_settings = ServiceSettings(service_name="auth-service", environment="test", storage_required=False,
+            log_level="ERROR", trusted_callers={"platform-gateway": ServiceCredential(
+                secret=secret, scopes={"auth:principal:inspect"})})
+        self.app = create_service_app("auth-service", description="key principal fixture", settings=auth_settings)
+        self.app.include_router(auth_internal.principal_router)
+
+        async def session():
+            yield object()
+
+        self.app.dependency_overrides[get_db_session] = session
+        self.account = SimpleNamespace(id=201, username="fixture", display_name="fixture employee", admin=False,
+            department_id=10, role_ids=[1], permissions=[], managed_department_ids=[], status=1, credential_status=1)
+        loader = patch.object(auth_internal, "load_account", new=AsyncMock(return_value=self.account))
+        loader.start()
+        self.addCleanup(loader.stop)
+        self.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://auth.test")
+        self.addAsyncCleanup(self.http.aclose)
+        self.client = InternalServiceClient(self.settings, self.http)
+
+    async def test_dedicated_service_scope_works_without_browser_cookie(self):
+        result = await self.client.get_key_principal(201)
+        self.assertEqual(result.id, "201")
+        self.assertEqual(result.department_id, "10")
+        self.assertFalse(result.admin)
+
+    async def test_disabled_user_is_rejected_by_actual_internal_route(self):
+        self.account.status = 0
+        with self.assertRaises(AppError) as caught:
+            await self.client.get_key_principal(201)
+        self.assertEqual(caught.exception.status_code, 401)
+
+    async def test_missing_dedicated_scope_is_rejected_before_request(self):
+        target = self.settings.internal_targets["auth-service"].model_copy(update={"scopes": frozenset({"auth:session:inspect"})})
+        client = InternalServiceClient(self.settings.model_copy(update={"internal_targets": {"auth-service": target}}), self.http)
+        with self.assertRaises(AppError) as caught:
+            await client.get_key_principal(201)
+        self.assertEqual(caught.exception.code, "service_scope_denied")
+
+    async def test_returned_principal_must_match_requested_user(self):
+        with self.assertRaises(AppError) as caught:
+            await self.client.get_key_principal(202)
+        self.assertEqual(caught.exception.code, "invalid_identity_response")
+
+
+class InvocationMySQLTests(AccessMySQLFixture):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        async with self.root_engine.begin() as connection:
+            for table in reversed(metadata.sorted_tables):
+                await connection.execute(table.delete())
+        master = SecretStr(Fernet.generate_key().decode())
+        self.app.state.settings = self.app.state.settings.model_copy(update={"model_credentials_master_key": master})
+        await self.modify(model_resource.update().values(thinking_mode=2))
+        await self.modify(model_credential.insert().values(id=1001, provider_id=11,
+            ciphertext=encrypt_credential(master, SecretStr("fixture-provider-key")), encryption_version=1, status=1))
+        async def principal(user_id):
+            if self.identity.target_unavailable:
+                raise AppError(503, "identity_service_unavailable", "fixture identity unavailable")
+            if user_id in self.identity.disabled or user_id not in self.identity.people:
+                raise AppError(401, "principal_unavailable", "fixture principal disabled")
+            return self.identity.people[user_id]
+
+        self.identity.get_key_principal = principal
+        application = await self.submit()
+        self.accept(await self.approve(application))
+        for scope, subject in ((2, "10"), (3, "201")):
+            self.accept(await self.request("PUT", "/admin/invocation-budgets", 101, dict(
+                scope=scope, subject_id=subject, currency="CNY", monthly_limit="50", status=1,
+                reason="synthetic budget", version=0)))
+        self.accept(await self.request("PUT", f"/admin/invocation-prices/{self.product['route_id']}", 101, dict(
+            currency="CNY", input_per_million="2", output_per_million="4", reserve_per_call="1",
+            max_output_tokens=16, status=1, source="synthetic rate fixture", version=0)))
+
+        self.calls = []
+        self.vendor_status = 200
+        self.vendor_usage = dict(prompt_tokens=100, completion_tokens=10, total_tokens=110)
+        self.vendor_timeout = False
+        self.started = None
+        self.release = None
+
+        async def provider(request):
+            self.calls.append(request)
+            if self.started:
+                self.started.set()
+                await self.release.wait()
+            if self.vendor_timeout:
+                raise httpx.ReadTimeout("synthetic timeout", request=request)
+            return httpx.Response(self.vendor_status, json=dict(model="fixture-model", choices=[dict(
+                index=0, message=dict(role="assistant", content="synthetic answer"), finish_reason="stop")],
+                usage=self.vendor_usage))
+
+        upstream = httpx.AsyncClient(transport=httpx.MockTransport(provider))
+        self.addAsyncCleanup(upstream.aclose)
+        self.app.state.model_client = ModelClient(upstream)
+        self.key_body = self.new_key_body()
+        self.key_result = self.accept(await self.request("POST", "/virtual-key", body=self.key_body))
+        self.secret = self.key_result["secret"]
+
+    def new_key_body(self, action="issue", version=0):
+        return dict(action=action, version=version, request_key=str(uuid4()),
+                    valid_until=(datetime.now(UTC) + timedelta(days=7)).replace(microsecond=0).isoformat())
+
+    async def invoke(self, body=None, request_key=None, key=None):
+        return await self.client.post("/v1/chat/completions", json=body or completion_body(), headers={
+            "Authorization": "Bearer " + (key or self.secret), "Idempotency-Key": request_key or str(uuid4()),
+        })
+
+    async def rows(self, table):
+        async with self.root_engine.connect() as connection:
+            return [dict(row) for row in (await connection.execute(sa.select(table))).mappings()]
+
+    async def models(self, key=None):
+        return await self.client.get("/v1/models", headers={"Authorization": "Bearer " + (key or self.secret)})
+
+    async def pending(self):
+        self.vendor_timeout = True
+        self.accept(await self.invoke(), 504)
+        self.vendor_timeout = False
+        return (await self.rows(usage_attempt))[0]
+
+    async def reconcile_attempt(self, row, amount="0"):
+        return await self.request("POST", f"/admin/model-usage/{row['id']}/reconcile", 101,
+            dict(version=row["lock_version"], cost_amount=amount, reason="synthetic provider evidence"))
+
+    async def test_key_plaintext_is_not_stored_or_returned_by_metadata(self):
+        keys = await self.rows(virtual_key)
+        self.assertEqual(len(keys), 1)
+        self.assertTrue(keys[0]["secret_digest"] == hashlib.sha256(self.secret.encode()).hexdigest())
+        data = self.accept(await self.request("GET", "/virtual-key"))
+        self.assertFalse(self.secret in str(data))
+        self.assertNotIn("secret_digest", data["key"])
+        self.assertEqual(len(await self.rows(key_command)), 1)
+        self.assertIn("no-store", (await self.request("GET", "/virtual-key")).headers["cache-control"])
+
+    async def test_identical_key_command_does_not_reveal_secret_again(self):
+        replay = self.accept(await self.request("POST", "/virtual-key", body=self.key_body))
+        self.assertTrue(replay["replayed"])
+        self.assertIsNone(replay["secret"])
+        self.assertEqual(len(await self.rows(virtual_key)), 1)
+        self.accept(await self.request("POST", "/virtual-key", body={**self.key_body, "version": 99}), 409)
+
+    async def test_concurrent_rotation_has_only_one_winner(self):
+        body = self.new_key_body("rotate", 1)
+        one, two = await asyncio.gather(self.request("POST", "/virtual-key", body=body),
+            self.request("POST", "/virtual-key", body={**body, "request_key": str(uuid4())}))
+        self.assertEqual(sorted([one.status_code, two.status_code]), [200, 409])
+        self.assertEqual(sum(row["status"] == 1 for row in await self.rows(virtual_key)), 1)
+        self.accept(await self.models(), 401)
+
+    async def test_rotation_preserves_usage_and_invalidates_previous_key(self):
+        self.accept(await self.invoke())
+        before = await self.rows(quota_bucket)
+        rotated = self.accept(await self.request("POST", "/virtual-key", body=self.new_key_body("rotate", 1)))
+        self.accept(await self.models(), 401)
+        self.accept(await self.models(rotated["secret"]))
+        self.assertEqual(await self.rows(quota_bucket), before)
+
+    async def test_self_revocation_and_admin_revocation_are_enforced(self):
+        self.accept(await self.request("POST", "/virtual-key/revoke", body=dict(version=1)))
+        self.accept(await self.models(), 401)
+        rotated = self.accept(await self.request("POST", "/virtual-key", body=self.new_key_body("rotate", 2)))
+        self.accept(await self.request("POST", "/admin/virtual-keys/201/revoke", 202,
+            dict(version=3, reason="not an admin")), 403)
+        self.accept(await self.request("POST", "/admin/virtual-keys/201/revoke", 101,
+            dict(version=3, reason="fixture admin revocation")))
+        self.accept(await self.models(rotated["secret"]), 401)
+
+    async def test_expired_key_and_disabled_principal_cannot_call(self):
+        self.identity.disabled.add(201)
+        self.accept(await self.invoke(), 401)
+        self.identity.disabled.clear()
+        await self.modify(virtual_key.update().values(valid_until=datetime.now(UTC).replace(tzinfo=None) - timedelta(days=1)))
+        self.accept(await self.invoke(), 401)
+        self.assertFalse(self.calls)
+
+    async def test_identity_unavailability_fails_closed_without_reservation(self):
+        self.identity.target_unavailable = True
+        self.accept(await self.invoke(), 503)
+        self.assertFalse(await self.rows(usage_attempt))
+        self.assertFalse(self.calls)
+
+    async def test_key_cannot_replace_admin_browser_session(self):
+        response = await self.client.get("/api/v1/admin/model-usage", headers={"Authorization": "Bearer " + self.secret})
+        self.accept(response, 401)
+        self.accept(await self.request("GET", "/admin/virtual-keys", 201), 403)
+        data = self.accept(await self.request("GET", "/admin/virtual-keys", 101))
+        self.assertEqual(data["total"], 1)
+        self.assertFalse(self.secret in str(data))
+        self.assertNotIn("secret_digest", data["items"][0]["key"])
+
+    async def test_models_require_authorization_budget_rate_and_supported_mode(self):
+        self.assertEqual(len(self.accept(await self.models())["data"]), 1)
+        for statement, restore in (
+            (price_rule.update().values(status=0), price_rule.update().values(status=1)),
+            (subject_budget.update().values(status=0), subject_budget.update().values(status=1)),
+            (model_resource.update().values(thinking_mode=1), model_resource.update().values(thinking_mode=2)),
+            (model_grant.update().values(status=2), model_grant.update().values(status=1)),
+        ):
+            await self.modify(statement)
+            self.assertEqual(self.accept(await self.models())["data"], [])
+            await self.modify(restore)
+        self.assertFalse(self.calls)
+
+    async def test_success_settles_same_cost_in_four_layers_once(self):
+        result = self.accept(await self.invoke())
+        self.assertEqual(result["model"], "fixture-chat")
+        self.assertEqual(result["usage"], self.vendor_usage)
+        buckets = await self.rows(quota_bucket)
+        self.assertEqual(len(buckets), 4)
+        self.assertEqual({row["used_amount"] for row in buckets}, {Decimal("0.000240")})
+        self.assertEqual({row["reserved_amount"] for row in buckets}, {Decimal("0")})
+        usage = (await self.rows(usage_attempt))[0]
+        self.assertEqual(usage["status"], 2)
+        self.assertEqual(usage["prompt_tokens"], 100)
+        self.assertEqual(len(self.calls), 1)
+        self.assertFalse("synthetic input" in str(usage))
+        self.assertFalse("synthetic answer" in str(usage))
+
+    async def test_duplicate_uuid_never_repeats_vendor_request(self):
+        request_key = str(uuid4())
+        self.accept(await self.invoke(request_key=request_key))
+        self.accept(await self.invoke(request_key=request_key), 409)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(len(await self.rows(usage_attempt)), 1)
+
+    async def test_missing_uuid_and_unsupported_inputs_do_not_reach_vendor(self):
+        response = await self.client.post("/v1/chat/completions", json=completion_body(),
+            headers={"Authorization": "Bearer " + self.secret})
+        self.accept(response, 422)
+        for changes in ({"stream": True}, {"max_tokens": 17}, {"tools": []}):
+            self.accept(await self.invoke(body={**completion_body(), **changes}), 403 if "max_tokens" in changes else 422)
+        self.assertFalse(self.calls)
+        self.assertFalse(await self.rows(usage_attempt))
+
+    async def test_company_budget_failure_rolls_back_reservation(self):
+        await self.modify(company_budget.update().values(monthly_limit=Decimal("0.5")))
+        self.accept(await self.invoke(), 429)
+        self.assertFalse(await self.rows(quota_bucket))
+        self.assertFalse(self.calls)
+
+    async def test_department_budget_failure_rolls_back_earlier_company_reservation(self):
+        await self.modify(subject_budget.update().where(subject_budget.c.scope == 2).values(monthly_limit=Decimal("0.5")))
+        self.accept(await self.invoke(), 429)
+        self.assertFalse(await self.rows(quota_bucket))
+        self.assertFalse(self.calls)
+
+    async def test_user_budget_failure_rolls_back_earlier_reservations(self):
+        await self.modify(subject_budget.update().where(subject_budget.c.scope == 3).values(monthly_limit=Decimal("0.5")))
+        self.accept(await self.invoke(), 429)
+        self.assertFalse(await self.rows(quota_bucket))
+        self.assertFalse(self.calls)
+
+    async def test_grant_budget_failure_rolls_back_all_prior_layers(self):
+        await self.modify(grant_budget.update().values(monthly_limit=Decimal("0.5")))
+        self.accept(await self.invoke(), 429)
+        self.assertFalse(await self.rows(quota_bucket))
+        self.assertFalse(self.calls)
+
+    async def test_current_department_is_checked_instead_of_application_snapshot(self):
+        person = self.identity.people[201]
+        self.identity.people[201] = person.model_copy(update={"department_id": "20"})
+        self.accept(await self.invoke(), 403)
+        self.assertFalse(self.calls)
+
+    async def test_timeout_preserves_reservation_and_is_not_automatically_retried(self):
+        row = await self.pending()
+        self.assertEqual(row["status"], 1)
+        self.assertEqual(row["error_code"], "model_timeout")
+        self.assertEqual(len(self.calls), 1)
+        buckets = await self.rows(quota_bucket)
+        self.assertEqual({row["reserved_amount"] for row in buckets}, {Decimal("1")})
+        self.assertEqual({row["used_amount"] for row in buckets}, {Decimal("0")})
+
+    async def test_upstream_failure_keeps_pending_reservation(self):
+        self.vendor_status = 503
+        self.accept(await self.invoke(), 502)
+        self.assertEqual((await self.rows(usage_attempt))[0]["error_code"], "model_rejected")
+        self.assertEqual({row["reserved_amount"] for row in await self.rows(quota_bucket)}, {Decimal("1")})
+
+    async def test_inconsistent_usage_preserves_tokens_for_reconciliation(self):
+        self.vendor_usage["total_tokens"] = 999
+        self.accept(await self.invoke(), 502)
+        row = (await self.rows(usage_attempt))[0]
+        self.assertEqual(row["error_code"], "invalid_model_usage")
+        self.assertEqual(row["prompt_tokens"], 100)
+
+    async def test_reservation_overrun_suspends_price_and_does_not_release_hold(self):
+        await self.modify(price_rule.update().values(reserve_per_call=Decimal("0.000001")))
+        self.accept(await self.invoke(), 502)
+        self.assertEqual((await self.rows(price_rule))[0]["status"], 0)
+        row = (await self.rows(usage_attempt))[0]
+        self.assertEqual(row["error_code"], "reservation_bound_exceeded")
+        self.assertEqual(row["completion_tokens"], 10)
+        self.assertEqual({row["reserved_amount"] for row in await self.rows(quota_bucket)}, {Decimal("0.000001")})
+        self.accept(await self.invoke(), 403)
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_settlement_failure_keeps_original_hold_for_manual_recovery(self):
+        with patch.object(invocation, "settle", side_effect=AppError(503, "fixture_settlement_failure", "fixture failure")):
+            self.accept(await self.invoke(), 503)
+        self.assertEqual({row["reserved_amount"] for row in await self.rows(quota_bucket)}, {Decimal("1")})
+        self.assertEqual((await self.rows(usage_attempt))[0]["status"], 1)
+
+    async def test_manual_reconciliation_releases_hold_only_once(self):
+        row = await self.pending()
+        self.accept(await self.reconcile_attempt(row, "0.25"))
+        self.accept(await self.reconcile_attempt(row, "0.25"), 409)
+        self.assertEqual({row["reserved_amount"] for row in await self.rows(quota_bucket)}, {Decimal("0")})
+        self.assertEqual({row["used_amount"] for row in await self.rows(quota_bucket)}, {Decimal("0.25")})
+        self.assertEqual((await self.rows(usage_attempt))[0]["status"], 3)
+
+    async def test_manual_reconciliation_rejects_fresh_inflight_and_nonadmin(self):
+        row = await self.pending()
+        await self.modify(usage_attempt.update().values(error_code=""))
+        self.accept(await self.reconcile_attempt(row), 409)
+        self.accept(await self.request("POST", f"/admin/model-usage/{row['id']}/reconcile", 202,
+            dict(version=row["lock_version"], cost_amount="0", reason="fixture")), 403)
+
+    async def test_usage_list_is_owner_scoped(self):
+        await self.pending()
+        self.assertEqual(self.accept(await self.request("GET", "/model-usage"))["total"], 1)
+        self.assertEqual(self.accept(await self.request("GET", "/model-usage", 202))["total"], 0)
+        self.assertEqual(self.accept(await self.request("GET", "/admin/model-usage", 101))["total"], 1)
+        self.accept(await self.request("GET", "/admin/model-usage", 201), 403)
+
+    async def test_inflight_limit_rejects_second_request_without_forwarding(self):
+        self.started, self.release = asyncio.Event(), asyncio.Event()
+        task = asyncio.create_task(self.invoke())
+        try:
+            await asyncio.wait_for(self.started.wait(), 5)
+            self.accept(await self.invoke(), 429)
+        finally:
+            self.release.set()
+            result = await task
+        self.accept(result)
+        self.assertEqual(len(self.calls), 1)
+
+    async def test_republishing_does_not_silently_switch_existing_authorization(self):
+        self.accept(await self.request("POST", "/admin/model-products/publish", 101, dict(
+            code="fixture-chat", name="new version", resource_id="112", data_policy="synthetic data", version=1)))
+        self.accept(await self.invoke())
+        self.assertEqual((await self.rows(usage_attempt))[0]["route_id"], int(self.product["route_id"]))
+        self.assertTrue(b'"model":"fixture-model"' in self.calls[0].content)
+
+    async def test_responses_returns_explicit_not_implemented(self):
+        result = await self.client.post("/v1/responses", json={}, headers={"Authorization": "Bearer " + self.secret})
+        self.accept(result, 501)
+        self.assertFalse(self.calls)
+
+    async def test_departments_and_user_budgets_cannot_be_edited_by_employee(self):
+        self.accept(await self.request("PUT", "/admin/invocation-budgets", 201, dict(scope=3, subject_id="201",
+            currency="CNY", monthly_limit="500", status=1, reason="fixture", version=1)), 403)
+        self.accept(await self.request("PUT", f"/admin/invocation-prices/{self.product['route_id']}", 201, dict(
+            currency="CNY", input_per_million="1", output_per_million="1", reserve_per_call="1",
+            max_output_tokens=16, status=1, source="fixture", version=1)), 403)
+
+    async def test_noninteger_vendor_token_counts_are_not_silently_coerced(self):
+        for value, total in ((True, 11), ("100", 110), (100.0, 110)):
+            with self.subTest(kind=type(value).__name__):
+                self.vendor_usage.update(prompt_tokens=value, total_tokens=total)
+                self.accept(await self.invoke(), 502)
+        self.assertEqual({row["status"] for row in await self.rows(usage_attempt)}, {1})
+
+    async def test_renewal_preserves_stable_employee_model_monthly_consumption(self):
+        self.accept(await self.invoke())
+        before = await self.rows(quota_bucket)
+        renewed = await self.submit()
+        self.accept(await self.approve(renewed))
+        self.assertEqual(await self.rows(quota_bucket), before)
+        self.accept(await self.invoke())
+        self.assertEqual(len(await self.rows(quota_bucket)), 4)
+        self.assertEqual({row["used_amount"] for row in await self.rows(quota_bucket)}, {Decimal("0.000480")})
+
+    async def test_new_month_does_not_overwrite_old_month_buckets(self):
+        self.accept(await self.invoke())
+        await self.modify(quota_bucket.update().values(period_start=datetime(2000, 1, 1)))
+        self.accept(await self.invoke())
+        rows = await self.rows(quota_bucket)
+        self.assertEqual(len(rows), 8)
+        self.assertEqual(len({row["period_start"] for row in rows}), 2)
+        self.assertEqual({row["used_amount"] for row in rows}, {Decimal("0.000240")})

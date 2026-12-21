@@ -23,6 +23,7 @@ from blm_ai_platform.shared.browser_auth import BrowserPrincipal, protect_browse
 from blm_ai_platform.shared.context import get_request_context
 from blm_ai_platform.shared.db.dependencies import get_db_session
 from blm_ai_platform.shared.errors import AppError
+from blm_ai_platform.shared.db.schema import EXPECTED_SCHEMA_REVISION
 
 
 router = APIRouter(prefix="/api/v1", tags=["model-access"], dependencies=[Depends(protect_browser_request)])
@@ -36,7 +37,7 @@ APPLICATION_STATUSES = {1: "pending", 2: "approved", 3: "rejected", 4: "cancelle
 
 async def access_database(session: Annotated[AsyncSession, Depends(get_db_session)]):
     revision = await session.scalar(sa.text("SELECT version_num FROM alembic_version"))
-    if revision != "20261221_0005":
+    if revision != EXPECTED_SCHEMA_REVISION:
         raise AppError(503, "model_access_migration_required", "使用申请与审批数据库迁移尚未执行")
     try:
         yield session
@@ -490,11 +491,11 @@ async def grant_page(actor: BrowserPrincipal, session: AsyncSession, page: int, 
             monthly_budget=str(row["monthly_limit"]), currency={1: "CNY", 2: "USD"}[row["currency"]],
             effective_monthly_cap=str(min(parent["monthly_limit"], row["monthly_limit"])) if status == "active" else "0",
             valid_from=iso_date(row["valid_from"]), valid_until=iso_date(row["valid_until"]),
-            revoke_reason=row["revoke_reason"], invocation_available=False))
+            revoke_reason=row["revoke_reason"], invocation_available=status == "active"))
     return dict(items=items, total=total, page=page, page_size=20)
 
 
-@router.get("/model-grants", summary="本人授权和批准预算规则，不代表调用入口已开放")
+@router.get("/model-grants", summary="本人授权与批准预算；有效资格仍需Key、费率及四层预算才能调用")
 async def my_grants(actor: Employee, session: Database, page: Page = 1) -> dict:
     return await grant_page(actor, session, page, admin=False)
 

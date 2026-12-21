@@ -2,7 +2,9 @@
 
 from blm_ai_platform.auth_service.routes import router
 from blm_ai_platform.auth_service.internal import router as internal_router
+from blm_ai_platform.auth_service.internal import principal_router
 from blm_ai_platform.auth_service.management import router as management_router
+from blm_ai_platform.auth_service.system import router as system_router
 from blm_ai_platform.shared.app_factory import create_service_app
 
 app = create_service_app(
@@ -11,4 +13,6 @@ app = create_service_app(
 )
 app.include_router(router)
 app.include_router(internal_router)
+app.include_router(principal_router)
 app.include_router(management_router)
+app.include_router(system_router)

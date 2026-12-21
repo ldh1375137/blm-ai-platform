@@ -5,6 +5,7 @@
   "type": "module",
   "engines": { "node": "^22.12.0 || >=24.0.0" },
   "scripts": {
+    "styles:sync:wms": "node scripts/sync-wms-styles.mjs",
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",

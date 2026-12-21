@@ -42,12 +42,17 @@ class ModelClient:
         self.client = client
 
     async def complete(self, config: ProviderConnection, model: str, prompt: str, max_tokens: int) -> ChatResult:
+        return await self.complete_messages(config, model, [{"role": "user", "content": prompt}], max_tokens)
+
+    async def complete_messages(self, config: ProviderConnection, model: str,
+                                messages: list[dict[str, str]], max_tokens: int) -> ChatResult:
+        """管理员调试与员工文本网关共用厂商协议，不在此处授予模型权限"""
         try:
             validate_provider_url(config.provider, config.base_url)
         except ValueError:
             raise AppError(503, "model_endpoint_invalid", "厂商地址不符合官方端点限制，请更新配置") from None
         body = {
-            "model": model, "messages": [{"role": "user", "content": prompt}],
+            "model": model, "messages": messages,
             "max_tokens": max_tokens, "stream": False,
         }
         if config.provider == "qwen":

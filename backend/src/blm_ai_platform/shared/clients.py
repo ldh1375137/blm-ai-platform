@@ -85,3 +85,29 @@ class InternalServiceClient:
             return BrowserPrincipal.model_validate_json(response.content)
         except ValidationError:
             raise AppError(502, "invalid_identity_response", "身份服务返回格式异常") from None
+
+    async def get_key_principal(self, user_id: int) -> BrowserPrincipal:
+        """仅平台已验证Key后使用，认证服务不可达时拒绝调用，不缓存旧身份"""
+        target = "auth-service"
+        token = issue_service_token(self.settings, target, frozenset({"auth:principal:inspect"}))
+        url = str(self.settings.internal_targets[target].url).rstrip("/") + f"/internal/v1/auth/users/{user_id}"
+        headers = {"Authorization": f"Bearer {token}"}
+        context = request_context.get()
+        if context:
+            headers.update({"X-Request-ID": context.request_id, "X-Trace-ID": context.trace_id})
+        try:
+            async with asyncio.timeout(self.settings.internal_timeout_seconds):
+                response = await self.client.get(url, headers=headers, follow_redirects=False)
+        except (httpx.RequestError, TimeoutError):
+            raise AppError(503, "identity_service_unavailable", "身份服务暂时不可用") from None
+        if response.status_code == 401:
+            raise AppError(401, "principal_unavailable", "员工账号不可用")
+        if response.status_code != 200:
+            raise AppError(503, "identity_service_unavailable", "无法复核员工当前状态")
+        try:
+            principal = BrowserPrincipal.model_validate_json(response.content)
+        except ValidationError:
+            raise AppError(502, "invalid_identity_response", "身份服务返回格式异常") from None
+        if principal.id != str(user_id):
+            raise AppError(502, "invalid_identity_response", "身份服务返回主体不一致")
+        return principal

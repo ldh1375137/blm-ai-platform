@@ -1,25 +1,17 @@
-import { Activity, ArrowLeft, ArrowLeftRight, Boxes, Building2, ChevronDown, ClipboardList, LayoutDashboard, LogOut, Menu, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Search, Settings2, Users, X } from 'lucide-react';
+import { Activity, ArrowLeft, ArrowLeftRight, Boxes, Building2, ChevronDown, ClipboardList, LayoutDashboard, LogOut, Menu, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Search, Settings2, Users, X, ShieldCheck, BookOpen, KeyRound } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 
 import { useAuth } from '../auth';
 import { Brand } from './brand';
 import { Button, ErrorNotice } from './ui';
+import { systemRead } from '../lib/api';
+import type { SystemMenu } from '../lib/api';
+import type { ReactNode } from 'react';
 
-const navigation = [
-    { path: '/', title: '工作台', icon: LayoutDashboard, group: '工作空间' },
-    { path: '/model-catalog', title: '模型目录', icon: Boxes, group: '工作空间' },
-    { path: '/applications', title: '我的申请与授权', icon: ClipboardList, group: '工作空间' },
-    { path: '/models', title: '模型资源', icon: Boxes, group: '工作空间' },
-    { path: '/tools', title: '工具与技能', icon: Settings2, group: '工作空间' },
-    { path: '/accounts', title: '员工账号', icon: Users, group: '平台管理' },
-    { path: '/organization', title: '部门与角色', icon: Building2, group: '平台管理' },
-    { path: '/identity-audits', title: '身份管理审计', icon: ClipboardList, group: '平台管理', permission: 'audit:read' },
-    { path: '/services', title: '服务状态', icon: Activity, group: '平台管理' },
-    { path: '/approvals', title: '使用审批', icon: ClipboardList, group: '平台管理', permission: 'model:manage' },
-    { path: '/model-publishing', title: '模型发布与预算', icon: Boxes, group: '平台管理', permission: 'model:manage' },
-    { path: '/security', title: '账号与安全', icon: Settings2, group: '个人设置' },
-];
+const icons = { dashboard: LayoutDashboard, boxes: Boxes, users: Users, building: Building2, shield: ShieldCheck,
+    menu: Menu, book: BookOpen, audit: ClipboardList, activity: Activity, settings: Settings2, key: KeyRound, clipboard: ClipboardList };
+
 
 export function Layout() {
     const { user, signOut } = useAuth();
@@ -32,14 +24,53 @@ export function Layout() {
     const [mobile, setMobile] = useState(() => window.matchMedia('(max-width: 900px)').matches);
     const [search, setSearch] = useState('');
     const [closedGroups, setClosedGroups] = useState<string[]>([]);
+    const [menuData, setMenuData] = useState<SystemMenu[]>([]);
+    const [menuError, setMenuError] = useState<unknown>(null);
+    const [menuLoading, setMenuLoading] = useState(true);
+    const [menuRevision, setMenuRevision] = useState(0);
     const [tabs, setTabs] = useState<string[]>(pathname === '/' ? ['/'] : ['/', pathname]);
     const toggleRef = useRef<HTMLButtonElement>(null);
     const [tabMenu, setTabMenu] = useState<{ path: string; left: number; top: number } | null>(null);
-    const items = navigation.filter(item => !item.permission || user?.permissions?.includes(item.permission));
-    const current = navigation.find(item => item.path === pathname);
-    const visibleItems = items.filter(item => item.title.includes(search.trim()));
-    const groups = [...new Set(visibleItems.map(item => item.group))];
+    const navigation = menuData.filter(item => item.kind === 2).map(item => ({
+        ...item, title: item.name, group: menuData.find(parent => parent.id === item.parent_id)?.name ?? '工作空间',
+        icon: icons[item.icon as keyof typeof icons] ?? Menu,
+    }));
+    const items = navigation;
+    const current = items.find(item => item.path === pathname);
     const visibleTabs = tabs.filter(path => items.some(item => item.path === path));
+
+    useEffect(() => {
+        const controller = new AbortController(); setMenuLoading(true); setMenuError(null); setMenuData([]);
+        systemRead<SystemMenu[]>('navigation', controller.signal)
+            .then(data => { if (!controller.signal.aborted) setMenuData(data); })
+            .catch(failure => { if (!controller.signal.aborted) setMenuError(failure); })
+            .finally(() => { if (!controller.signal.aborted) setMenuLoading(false); });
+        return () => controller.abort();
+    }, [user?.id, menuRevision]);
+    useEffect(() => {
+        const changed = () => setMenuRevision(value => value + 1);
+        window.addEventListener('blm:navigation-changed', changed);
+        return () => window.removeEventListener('blm:navigation-changed', changed);
+    }, []);
+
+    function matches(item: SystemMenu): boolean {
+        return item.name.includes(search.trim()) || menuData.some(child => child.parent_id === item.id && matches(child));
+    }
+    function renderMenu(parent = '0', depth = 0, showAll = false): ReactNode {
+        return menuData.filter(item => item.parent_id === parent && (showAll || matches(item))).map(item => {
+            const Icon = icons[item.icon as keyof typeof icons] ?? Menu;
+            if (item.kind === 2) return <NavLink key={item.id} to={item.path} end title={item.name}
+                className={({ isActive }) => `app-menu-item${isActive ? ' is-active' : ''}`}
+                style={!collapsed ? { paddingLeft: 20 + depth * 18 } : undefined} onClick={() => setMobileOpen(false)}>
+                <Icon size={16} strokeWidth={1.6} aria-hidden="true" /><span>{item.name}</span></NavLink>;
+            const open = search.trim() !== '' || !closedGroups.includes(item.id);
+            return <div key={item.id} className="app-menu-group"><button type="button" className="app-menu-group-title"
+                title={item.name} aria-expanded={open} style={!collapsed ? { paddingLeft: 20 + depth * 18 } : undefined}
+                onClick={() => setClosedGroups(previous => previous.includes(item.id) ? previous.filter(id => id !== item.id) : [...previous, item.id])}>
+                <Icon size={16} strokeWidth={1.6} aria-hidden="true" /><span>{item.name}</span><ChevronDown size={13} aria-hidden="true" className={open ? '' : 'is-closed'} />
+            </button>{(open || collapsed) && renderMenu(item.id, depth + 1, showAll || (!!search.trim() && item.name.includes(search.trim())))}</div>;
+        });
+    }
 
     useEffect(() => {
         const media = window.matchMedia('(max-width: 900px)');
@@ -49,12 +80,12 @@ export function Layout() {
     }, []);
 
     useEffect(() => {
-        if (navigation.some(item => item.path === pathname)) {
+        if (items.some(item => item.path === pathname)) {
             setTabs(previous => previous.includes(pathname) ? previous : [...previous, pathname]);
         }
         setMobileOpen(false);
         setTabMenu(null);
-    }, [pathname]);
+    }, [pathname, menuData]);
 
     function toggleMenu() {
         if (mobile) { setCollapsed(false); setMobileOpen(open => !open); }
@@ -106,12 +137,11 @@ export function Layout() {
         <button type="button" className="app-menu-backdrop" aria-label="关闭导航菜单" onClick={closeMobileMenu} hidden={!mobileOpen} />
         <aside id="app-sidebar" className="app-sidebar" aria-label="导航菜单" inert={mobile && !mobileOpen} onKeyDown={event => { if (event.key === 'Escape') closeMobileMenu(); }}>
             <div className="app-menu-search"><label htmlFor="menu-search" className="sr-only">搜索菜单</label><input id="menu-search" placeholder="搜索菜单" value={search} onChange={event => setSearch(event.target.value)} /><Search size={13} aria-hidden="true" /></div>
-            <nav className="app-menu" aria-label="主导航">{groups.map(group => {
-                const open = search.trim() !== '' || !closedGroups.includes(group);
-                return <div key={group} className="app-menu-group"><button type="button" className="app-menu-group-title" aria-expanded={open} onClick={() => setClosedGroups(previous => previous.includes(group) ? previous.filter(value => value !== group) : [...previous, group])}><span>{group}</span><ChevronDown size={13} aria-hidden="true" className={open ? '' : 'is-closed'} /></button>
-                    {(open || collapsed) && visibleItems.filter(item => item.group === group).map(item => <NavLink key={item.path} to={item.path} end title={collapsed ? item.title : undefined} className={({ isActive }) => `app-menu-item${isActive ? ' is-active' : ''}`} onClick={() => setMobileOpen(false)}><item.icon size={16} strokeWidth={1.6} aria-hidden="true" /><span>{item.title}</span></NavLink>)}
-                </div>;
-            })}{!visibleItems.length && <p className="app-menu-empty">没有匹配的菜单</p>}</nav>
+            <nav className="app-menu" aria-label="主导航">{renderMenu()}
+                {menuLoading && <p className="app-menu-empty">正在加载菜单…</p>}
+                {menuError != null && <div className="p-3"><ErrorNotice error={menuError} /><Button variant="secondary" onClick={() => setMenuRevision(value => value + 1)}>重新加载</Button></div>}
+                {!menuLoading && !menuError && !menuData.some(matches) && <p className="app-menu-empty">没有匹配的菜单</p>}
+            </nav>
             <button type="button" className="app-sidebar-collapse" onClick={toggleMenu} aria-label={collapsed ? '展开侧栏' : '收起侧栏'}>{collapsed ? <PanelLeftOpen size={16} aria-hidden="true" /> : <PanelLeftClose size={16} aria-hidden="true" />}<span>收起菜单</span></button>
         </aside>
         <div className="app-body"><nav className="app-tabbar" aria-label="已访问页面"><div className="app-tabs-scroll">{visibleTabs.map(path => {
@@ -131,7 +161,7 @@ export function Layout() {
                 </span>}
             </span>;
         })}</div></nav>
-            <main id="main-content" tabIndex={-1} className="app-main"><ErrorNotice error={error} /><Outlet /></main>
+            <main id="main-content" tabIndex={-1} className="app-main"><ErrorNotice error={error} />{menuLoading ? <p role="status" className="p-4">正在加载工作空间…</p> : menuError ? <ErrorNotice error={menuError} /> : current ? <Outlet /> : <div className="ui-panel p-6"><p className="mb-3">当前角色未配置此页面菜单，或菜单已隐藏、停用。</p><Link to="/" className="ui-button ui-button--secondary">返回工作台</Link></div>}</main>
         </div>
     </div>;
 }

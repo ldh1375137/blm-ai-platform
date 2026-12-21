@@ -1,0 +1,100 @@
+
+  :deep(.arco-menu-inner) {
+    padding-top: 0 !important;
+    overflow-y: scroll;
+    padding-right: 0 !important;
+    background-color: var(--menu-selected-background-color) !important;
+    .arco-menu-inline-header {
+      display: flex;
+      align-items: center;
+    }
+    .arco-menu-icon {
+      font-size: 18px;
+      // .arco-icon {
+      //   &:not(.arco-icon-down) {
+      //     font-size: 18px;
+      //   }
+      // }
+    }
+    .color-gray {
+      vertical-align: middle;
+      min-height: 28px;
+    }
+  }
+
+  // .arco-menu-horizontal .arco-menu-pop:not(:first-child) {
+  //   margin-left: 0;
+  // }
+  .top-menu {
+    :deep(.arco-menu-inner) {
+      overflow: hidden;
+      padding: 0;
+    }
+    :deep(.arco-menu-pop:not(:first-child)) {
+      margin-left: 0;
+    }
+    :deep(.arco-menu-pop) {
+      display: inline-flex;
+      align-items: center;
+      padding: 0 12px !important;
+    }
+    :deep(.arco-menu-icon) {
+      margin-right: 4px !important;
+      font-size: 16px;
+    }
+    :deep(.arco-menu-selected-label) {
+      bottom: -4px;
+      height: 2px;
+    }
+  }
+  :deep(.arco-menu-item),
+  :deep(.arco-sub-menu) {
+    background-color: var(--menu-background-color) !important;
+  }
+
+  :deep(.arco-menu-item:hover),
+  :deep(.arco-sub-menu:hover) {
+    background-color: var(--color-fill-3) !important;
+    // background-color: rgba(
+    //   0,
+    //   0,
+    //   0,
+    //   0.1
+    // ) !important; /* 你可以根据需要调整悬停时的背景色 */
+  }
+
+  :deep(.arco-menu-item-selected),
+  :deep(.arco-menu-item-selected:hover) {
+    background-color: var(--menu-selected-background-color) !important;
+  }
+
+  :deep(.arco-sub-menu .arco-menu-item-selected),
+  :deep(.arco-sub-menu .arco-menu-item-selected:hover) {
+    background-color: var(--menu-selected-background-color) !important;
+  }
+
+  :deep(.arco-menu-inner .arco-menu-inline-header) {
+    background-color: var(--menu-selected-background-color) !important;
+  }
+
+  .submenu-title {
+    display: inline-block;
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: middle; /* 使文本居中对齐 */
+  }
+
+  :deep(.search-select) {
+    position: sticky;
+    top: 0;
+    z-index: 999;
+    background-color: var(--menu-selected-background-color) !important;
+    // background-color: var(--color-bg-1) !important;
+    border-bottom: 1px solid var(--color-neutral-2);
+    margin: 0 -8px;
+    padding: 4px 8px;
+    text-align: center;
+    cursor: pointer;
+  }

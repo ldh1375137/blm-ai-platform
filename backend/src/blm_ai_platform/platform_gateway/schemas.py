@@ -26,9 +26,9 @@ class ModelList(BaseModel):
 class TokenUsage(BaseModel):
     """只展示厂商返回的实际Token统计，不估算金额"""
 
-    prompt_tokens: int = Field(ge=0)
-    completion_tokens: int = Field(ge=0)
-    total_tokens: int = Field(ge=0)
+    prompt_tokens: int = Field(ge=0, strict=True)
+    completion_tokens: int = Field(ge=0, strict=True)
+    total_tokens: int = Field(ge=0, strict=True)
 
 
 class AssistantMessage(BaseModel):

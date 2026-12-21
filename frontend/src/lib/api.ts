@@ -94,7 +94,7 @@ export interface ModelGrant {
     id: string; application_id: string; user_id: string; applicant_name: string; product_code: string; product_name: string;
     route: ModelRoute; status: 'active' | 'revoked' | 'expired' | 'suspended'; version: number;
     monthly_budget: string; currency: ModelCurrency; effective_monthly_cap: string;
-    valid_from: string; valid_until: string; revoke_reason: string | null; invocation_available: false;
+    valid_from: string; valid_until: string; revoke_reason: string | null; invocation_available: boolean;
 }
 export interface ApplyModelInput {
     product_id: string; route_id: string; requested_monthly_budget: string; currency: ModelCurrency;
@@ -103,6 +103,24 @@ export interface ApplyModelInput {
 export interface ModelDecisionInput {
     decision: 'approve' | 'reject'; approved_monthly_budget?: string; valid_until?: string;
     reason: string; request_key: string; version: number;
+}
+
+export interface VirtualKeyInfo {
+    version: number;
+    key: { id: string; public_id: string; status: 'active' | 'revoked' | 'expired'; valid_until: string; scope: string } | null;
+}
+export interface UsageAttempt {
+    id: string; user_id: string; department_id: string; product_id: string; route_id: string; request_key: string;
+    status: 'pending_reconciliation' | 'settled' | 'reconciled'; currency: ModelCurrency;
+    reserved_amount: string; cost_amount: string; prompt_tokens: number; completion_tokens: number;
+    error_code: string; version: number; created_at: string;
+}
+export interface InvocationBudget {
+    id: string; scope: 2 | 3; subject_id: string; currency: ModelCurrency; monthly_limit: string; status: number; version: number;
+}
+export interface InvocationPrice {
+    id: string; route_id: string; currency: ModelCurrency; input_per_million: string; output_per_million: string;
+    reserve_per_call: string; max_output_tokens: number; status: number; source: string; version: number;
 }
 
 export class ApiError extends Error {
@@ -153,6 +171,18 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
 }
 
 export const api = {
+    virtualKey: (signal?: AbortSignal) => request<VirtualKeyInfo>('/api/v1/virtual-key', { signal }),
+    issueVirtualKey: (body: { action: 'issue' | 'rotate'; version: number; valid_until: string; request_key: string }) =>
+        request<{ secret: string | null; replayed: boolean; key_id: string }>('/api/v1/virtual-key', { method: 'POST', body: JSON.stringify(body) }),
+    revokeVirtualKey: (version: number) => request<void>('/api/v1/virtual-key/revoke', { method: 'POST', body: JSON.stringify({ version }) }),
+    companyVirtualKeys: (page: number, signal?: AbortSignal) => request<Paged<{ user_id: string; version: number; key: NonNullable<VirtualKeyInfo['key']> }>>(`/api/v1/admin/virtual-keys?page=${page}`, { signal }),
+    adminRevokeVirtualKey: (id: string, body: { version: number; reason: string }) => request<void>(`/api/v1/admin/virtual-keys/${encodeURIComponent(id)}/revoke`, { method: 'POST', body: JSON.stringify(body) }),
+    modelUsage: (admin: boolean, page: number, signal?: AbortSignal) => request<Paged<UsageAttempt>>(`/api/v1/${admin ? 'admin/' : ''}model-usage?page=${page}`, { signal }),
+    reconcileUsage: (id: string, body: { version: number; cost_amount: string; reason: string }) => request<void>(`/api/v1/admin/model-usage/${encodeURIComponent(id)}/reconcile`, { method: 'POST', body: JSON.stringify(body) }),
+    invocationBudgets: (page: number, signal?: AbortSignal) => request<{ items: InvocationBudget[] }>('/api/v1/admin/invocation-budgets?page=' + page, { signal }),
+    saveInvocationBudget: (body: Omit<InvocationBudget, 'id'> & { reason: string }) => request<void>('/api/v1/admin/invocation-budgets', { method: 'PUT', body: JSON.stringify(body) }),
+    invocationPrices: (page: number, signal?: AbortSignal) => request<{ items: InvocationPrice[] }>('/api/v1/admin/invocation-prices?page=' + page, { signal }),
+    saveInvocationPrice: (routeId: string, body: Omit<InvocationPrice, 'id' | 'route_id'>) => request<void>(`/api/v1/admin/invocation-prices/${encodeURIComponent(routeId)}`, { method: 'PUT', body: JSON.stringify(body) }),
     me: (signal?: AbortSignal) => request<User>('/api/v1/me', { signal }),
     login: (username: string, password: string) => request<User>('/api/v1/auth/local/login', {
         method: 'POST', body: JSON.stringify({ username, password }),
@@ -223,4 +253,28 @@ export const api = {
 
 export function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : '操作未完成，请稍后重试';
+}
+
+
+export interface SystemMenu {
+    id: string; parent_id: string; name: string; path: string; icon: string;
+    kind: 1 | 2; sort_order: number; visible: number; status: number; version: number;
+}
+export interface SystemRole {
+    id: number; name: string; code: string; remark: string; status: number; version: number;
+    builtin: boolean; permissions: string[]; menu_ids: string[];
+}
+export interface DictionaryType { id: string; code: string; name: string; status: number; remark: string; version: number }
+export interface DictionaryItem { id: string; type_id: string; label: string; value: number; status: number; sort_order: number; remark: string; version: number }
+export interface SystemCatalog {
+    routes: Record<string, string>; icons: string[];
+    permissions: { code: string; name: string; admin_only: boolean }[];
+}
+export function systemRead<T>(path: string, signal?: AbortSignal) {
+    return request<T>(`/api/v1/system/${path}`, { signal });
+}
+export function systemSave(path: string, body: object, id?: string | number) {
+    return request<{ id: string | number }>(`/api/v1/system/${path}${id === undefined ? '' : `/${encodeURIComponent(id)}`}`, {
+        method: id === undefined ? 'POST' : 'PUT', body: JSON.stringify(body),
+    });
 }

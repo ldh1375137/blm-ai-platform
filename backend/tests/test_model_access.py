@@ -27,9 +27,11 @@ from blm_ai_platform.platform_gateway.access_models import (
 )
 from blm_ai_platform.platform_gateway.access_schemas import ApplicationInput, DecisionInput, PublishInput
 from blm_ai_platform.platform_gateway.models import metadata as resource_metadata, model_provider, model_resource
+from blm_ai_platform.platform_gateway.invocation import router as invocation_router, compat_router
 from blm_ai_platform.platform_gateway.routes import router as provider_router
 from blm_ai_platform.shared.app_factory import create_service_app
 from blm_ai_platform.shared.browser_auth import BrowserPrincipal
+from blm_ai_platform.shared.db.schema import EXPECTED_SCHEMA_REVISION
 from blm_ai_platform.shared.db.connection import create_mysql_engine
 from blm_ai_platform.shared.errors import AppError
 from blm_ai_platform.shared.settings import MySQLSettings, ServiceSettings
@@ -119,7 +121,7 @@ class FixtureIdentityClient:
 
 
 @unittest.skipUnless(os.environ.get("BLM_ACCESS_TEST_MYSQL"), "需显式提供隔离测试MySQL管理配置")
-class AccessMySQLTests(unittest.IsolatedAsyncioTestCase):
+class AccessMySQLFixture(unittest.IsolatedAsyncioTestCase):
     @classmethod
     def setUpClass(cls):
         cls.root_settings = MySQLSettings.model_validate_json(os.environ["BLM_ACCESS_TEST_MYSQL"])
@@ -169,7 +171,7 @@ class AccessMySQLTests(unittest.IsolatedAsyncioTestCase):
                                          dict(user=cls.runtime_user, password=cls.runtime_password.get_secret_value()))
                 cls.owns_user = True
                 await connection.execute(sa.text(f"GRANT SELECT ON `{cls.database}`.alembic_version TO '{cls.runtime_user}'@'localhost'"))
-                for name in ("20261220_0004_model_grants.sql", "20261221_0005_access_grants.sql"):
+                for name in ("20261220_0004_model_grants.sql", "20261221_0005_access_grants.sql", "20261221_0006_invocation_grants.sql"):
                     source = (Path(__file__).resolve().parents[1] / "sql" / name).read_text(encoding="utf-8")
                     for line in source.splitlines():
                         if line.startswith("GRANT "):
@@ -202,7 +204,7 @@ class AccessMySQLTests(unittest.IsolatedAsyncioTestCase):
                 await connection.execute(table.delete())
             for table in reversed(resource_metadata.sorted_tables):
                 await connection.execute(table.delete())
-            await connection.execute(sa.text("UPDATE alembic_version SET version_num='20261221_0005'"))
+            await connection.execute(sa.text("UPDATE alembic_version SET version_num=:revision"), {"revision": EXPECTED_SCHEMA_REVISION})
             await connection.execute(model_provider.insert().values(
                 id=11, code="deepseek", name="测试厂商", base_url="https://api.deepseek.com", status=1,
             ))
@@ -219,6 +221,8 @@ class AccessMySQLTests(unittest.IsolatedAsyncioTestCase):
             service_name="platform-gateway", environment="test", storage_required=False, log_level="ERROR",
         ))
         self.app.include_router(access.router)
+        self.app.include_router(invocation_router)
+        self.app.include_router(compat_router)
         self.app.include_router(provider_router)
         self.identity = FixtureIdentityClient()
         self.cookies = {}
@@ -273,6 +277,8 @@ class AccessMySQLTests(unittest.IsolatedAsyncioTestCase):
         async with self.root_engine.begin() as connection:
             await connection.execute(statement)
 
+
+class AccessMySQLTests(AccessMySQLFixture):
     async def test_full_approval_persists_decision_grant_budget_and_audit(self):
         application = await self.submit()
         result = self.accept(await self.approve(application))
@@ -281,7 +287,7 @@ class AccessMySQLTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(grants), 1)
         self.assertEqual(grants[0]["monthly_budget"], "80.000000")
         self.assertEqual(grants[0]["status"], "active")
-        self.assertFalse(grants[0]["invocation_available"])
+        self.assertTrue(grants[0]["invocation_available"])
         totals = await self.counts()
         for table in (model_application, model_decision, model_grant, grant_budget):
             self.assertEqual(totals[table.name], 1)

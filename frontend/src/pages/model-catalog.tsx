@@ -4,7 +4,7 @@ import type { FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 
 import { AccessPagination, endOfDay, inputDate, RouteDetails } from '../components/model-access';
-import { Badge, Button, ErrorNotice, Field, PageHeader, Panel } from '../components/ui';
+import { Badge, Button, ErrorNotice, Field, PageHeader, Panel, Modal } from '../components/ui';
 import { api } from '../lib/api';
 import type { ModelCurrency, ModelProduct, Paged } from '../lib/api';
 
@@ -52,7 +52,7 @@ export function ModelCatalogPage() {
         </table></div>{!data?.items.length && <p role="status" className="p-10 text-center text-sm text-muted">{loading ? '正在读取模型…' : error ? '模型目录读取失败，请重试' : '暂无已发布模型，请联系平台管理员发布'}</p>}
             <AccessPagination page={page} total={data?.total ?? 0} loading={loading || pending || !data} onPage={value => { setPage(value); setSelected(null); }} />
         </Panel>
-        {selected?.route && <Panel key={selected.route.id} className="mt-3 p-4"><div className="mb-4 flex items-center justify-between"><h2 className="text-sm font-medium">申请使用 · {selected.name}</h2><Button variant="ghost" disabled={pending} onClick={() => setSelected(null)}>收起</Button></div>
+        {selected?.route && <Modal title={`申请使用 · ${selected.name}`} busy={pending} error={error} onClose={() => setSelected(null)}>
             <RouteDetails route={selected.route} />
             <form onSubmit={event => void submit(event)} className="mt-4"><fieldset disabled={pending} className="grid gap-4 md:grid-cols-2">
                 <Field label="申请月度金额" name="budget" inputMode="decimal" pattern="[0-9]+(\.[0-9]{1,6})?" required maxLength={25} placeholder="请输入大于0的金额" hint="按月金额上限，最多6位小数；不是预充值余额" />
@@ -60,9 +60,9 @@ export function ModelCatalogPage() {
                 <Field label="有效期至（上海时区当日结束）" name="until" type="date" min={inputDate(new Date().toISOString())} required />
                 <Field label="预计使用量" name="usage" required maxLength={1000} placeholder="例如：每天约20次文档或代码辅助" />
                 <div className="md:col-span-2"><label htmlFor="apply-reason" className="ui-field-label">使用用途</label><textarea id="apply-reason" name="reason" className="ui-textarea" maxLength={2000} required placeholder="请说明工作场景及使用目的" /></div>
-                <label className="flex items-start gap-2 text-xs leading-6 text-muted md:col-span-2"><input type="checkbox" required className="mt-1.5 accent-brand" />我已确认以上数据发送范围。审批通过只建立使用授权，个人 Key、正式 Chat 和费用扣减将后续接入。</label>
+                <label className="flex items-start gap-2 text-xs leading-6 text-muted md:col-span-2"><input type="checkbox" required className="mt-1.5 accent-brand" />我已确认以上数据发送范围。审批通过后仍需领取个人 Key，并由管理员配置费率及四层预算，才能通过 API 调用。</label>
                 <div><Button type="submit" busy={pending}>提交使用申请</Button></div>
             </fieldset></form>
-        </Panel>}
+        </Modal>}
     </>;
 }

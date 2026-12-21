@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 
 import { useAuth } from '../auth';
-import { Badge, Button, ErrorNotice, Field, PageHeader, Panel, PasswordField } from '../components/ui';
+import { Badge, Button, ErrorNotice, Field, PageHeader, Panel, Modal, PasswordField } from '../components/ui';
 import { api } from '../lib/api';
 import type { Department, ManagedUser, Role, UserPage } from '../lib/api';
 
@@ -20,6 +20,7 @@ export function AccountsPage() {
     const [roles, setRoles] = useState<Role[]>([]);
     const [selectedId, setSelectedId] = useState('');
     const [creating, setCreating] = useState(false);
+    const [createPassword, setCreatePassword] = useState('');
     const [loading, setLoading] = useState(false);
     const [pending, setPending] = useState(false);
     const [error, setError] = useState<unknown>(null);
@@ -62,8 +63,7 @@ export function AccountsPage() {
                 display_name: String(fields.get('display_name')), password: String(fields.get('password')) });
             form.reset(); setCreating(false);
         }, '员工账号已创建。可在列表中设置部门与角色。');
-        const password = form.elements.namedItem('password');
-        if (password instanceof HTMLInputElement) password.value = '';
+        setCreatePassword('');
     }
 
     function search(event: FormEvent<HTMLFormElement>) {
@@ -77,18 +77,18 @@ export function AccountsPage() {
     const roleName = (id: number) => roles.find(role => role.id === id)?.name ?? `角色 ${id}`;
     const departmentName = (id: string) => departments.find(dept => dept.id === id)?.name ?? (id === '0' ? '未分配' : '范围外部门');
     return <>
-        <PageHeader eyebrow="PEOPLE & ACCESS" title="员工账号" description={canManage ? '管理团队身份、部门归属与角色，让每一次访问都有清晰边界。' : '查看本人及明确授权部门内的员工资料。'}
+        <PageHeader eyebrow="PEOPLE & ACCESS" title="用户管理" description={canManage ? '管理团队身份、部门归属与角色，让每一次访问都有清晰边界。' : '查看本人及明确授权部门内的员工资料。'}
             action={<div className="flex gap-2"><Button variant="secondary" disabled={pending} busy={loading} onClick={() => void load()}><RefreshCw size={15} aria-hidden="true" />刷新</Button>
-                {canManage && <Button disabled={pending || loading} onClick={() => { setCreating(!creating); setSelectedId(''); }}><UserPlus size={15} aria-hidden="true" />创建账号</Button>}</div>} />
+                {canManage && <Button disabled={pending || loading} onClick={() => { setCreating(!creating); setCreatePassword(''); setSelectedId(''); }}><UserPlus size={15} aria-hidden="true" />创建账号</Button>}</div>} />
         <div className="mb-5 space-y-3"><ErrorNotice error={error} />{success && <p role="status" className="rounded bg-brand-soft p-4 text-sm text-brand">{success}</p>}</div>
-        {creating && canManage && <Panel className="mb-4 p-4"><h2 className="mb-5 text-base font-semibold">创建员工账号</h2>
-            <form onSubmit={event => void create(event)}><fieldset disabled={pending} className="grid items-end gap-4 md:grid-cols-2 xl:grid-cols-4">
+        {creating && canManage && <Modal title="创建员工账号" busy={pending} error={error} onClose={() => { setCreating(false); setCreatePassword(''); }}>
+            <form onSubmit={event => void create(event)}><fieldset disabled={pending} className="grid items-end gap-4 md:grid-cols-2">
                 <Field label="员工姓名" name="display_name" required maxLength={100} autoComplete="off" />
                 <Field label="员工账号" name="username" required minLength={3} maxLength={64} pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]*" autoComplete="off" />
-                <PasswordField label="初始密码" name="password" required minLength={12} maxLength={128} autoComplete="new-password" />
+                <PasswordField label="初始密码" name="password" value={createPassword} onChange={event => setCreatePassword(event.target.value)} required maxLength={128} autoComplete="off" placeholder="请手动输入初始密码" />
                 <Button type="submit" busy={pending}>创建普通员工</Button>
-            </fieldset><p className="mt-4 text-xs text-muted">初始密码12～128字符，请通过安全渠道交付。创建账号不会自动获得模型使用权。</p></form>
-        </Panel>}
+            </fieldset><p className="mt-4 text-xs text-muted">请手动设置初始密码，不能为空，最多128字符，并通过安全渠道交付。创建账号不会自动获得模型使用权。</p></form>
+        </Modal>}
         <Panel>
             <form onSubmit={search} className="border-b border-line p-5"><fieldset disabled={pending || loading} className="flex w-full flex-wrap items-end gap-4">
                 <Field label="账号前缀" name="prefix" defaultValue={prefix} maxLength={64} placeholder="输入账号开头" className="min-w-40 flex-1" />
@@ -101,8 +101,8 @@ export function AccountsPage() {
             {!data?.items.length && <div role="status" className="px-4 py-12 text-center text-sm text-muted"><Users size={25} className="mx-auto mb-3" aria-hidden="true" />{loading ? '正在读取员工…' : data ? '当前范围没有匹配的员工' : '暂时无法读取员工，请刷新重试'}</div>}
             <div className="table-pagination"><span>{data ? `共 ${data.total} 人 · 第 ${page} 页` : '等待读取'}</span><div className="flex gap-2"><Button variant="secondary" disabled={pending || loading || page === 1} onClick={() => { setPage(page - 1); setSelectedId(''); }}>上一页</Button><Button variant="secondary" disabled={pending || loading || !data || page * data.page_size >= data.total} onClick={() => { setPage(page + 1); setSelectedId(''); }}>下一页</Button></div></div>
         </Panel>
-        {selected && canManage && <AccountEditor key={`${selected.id}-${selected.version}`} account={selected} departments={departments} roles={roles} pending={pending || loading}
-            self={selected.id === user?.id} mutate={mutate} onClose={() => setSelectedId('')} />}
+        {selected && canManage && <Modal title={`管理员工 · ${selected.display_name}`} busy={pending || loading} error={error} onClose={() => setSelectedId('')}><AccountEditor key={`${selected.id}-${selected.version}`} account={selected} departments={departments} roles={roles} pending={pending || loading}
+            self={selected.id === user?.id} mutate={mutate} onClose={() => setSelectedId('')} /></Modal>}
     </>;
 }
 
@@ -132,7 +132,7 @@ function AccountEditor({ account, departments, roles, pending, self, mutate, onC
         await mutate(() => api.resetPassword(account.id, String(fields.get('new_password')), account.version), '密码已重置，全部旧会话已失效。请通过安全渠道交付新密码。');
         form.reset();
     }
-    return <Panel className="mt-4 p-4"><div className="mb-4 flex items-center justify-between gap-3"><div><h2 className="text-lg font-semibold">管理 · {account.display_name}</h2><p className="mt-1 font-mono text-xs text-muted">{account.username}</p></div><Button variant="ghost" disabled={pending} onClick={onClose}>收起</Button></div>
+    return <Panel className="mt-4 p-4"><div className="mb-4 flex items-center justify-between gap-3"><div><h2 className="text-lg font-semibold">管理 · {account.display_name}</h2><p className="mt-1 font-mono text-xs text-muted">{account.username}</p></div><Button variant="ghost" disabled={pending} onClick={onClose}>关闭</Button></div>
         <div className="grid items-start gap-4 xl:grid-cols-3">
             <form onSubmit={event => void update(event)}><fieldset disabled={pending} className="space-y-4"><legend className="mb-4 text-sm font-semibold">基本资料</legend><Field name="display_name" label="员工姓名" defaultValue={account.display_name} required maxLength={100} />
                 <div><label htmlFor="user-department" className="ui-field-label">部门归属</label><select id="user-department" name="department" defaultValue={account.department_id} className={selectClass}><option value="0">未分配</option>{departments.filter(dept => dept.status === 1 || dept.id === account.department_id).map(dept => <option key={dept.id} value={dept.id}>{dept.name}</option>)}</select></div>
@@ -142,7 +142,7 @@ function AccountEditor({ account, departments, roles, pending, self, mutate, onC
                 {roleIds.includes(2) && <fieldset className="space-y-2 rounded bg-surface p-3"><legend className="text-xs font-medium">明确管理的部门（至少一个）</legend>{departments.filter(dept => dept.status === 1).map(dept => <label key={dept.id} className="flex gap-2 text-sm"><input type="checkbox" checked={managedIds.includes(dept.id)} onChange={event => setManagedIds(current => event.target.checked ? [...current, dept.id] : current.filter(id => id !== dept.id))} className="accent-brand" />{dept.name}</label>)}{!departments.some(dept => dept.status === 1) && <p className="text-xs text-muted">请先创建启用的部门</p>}</fieldset>}
                 <Button type="submit" busy={pending} disabled={!roleIds.length || (roleIds.includes(2) && !managedIds.length)}>保存角色并撤销旧会话</Button>
             </fieldset></form>
-            <form onSubmit={event => void reset(event)}><fieldset disabled={pending || self} className="space-y-4"><legend className="mb-4 text-sm font-semibold">重置本地密码</legend><PasswordField label="新密码" name="new_password" required minLength={12} maxLength={128} autoComplete="new-password" /><p className="text-xs leading-6 text-muted">{self ? '本人请在账号与安全页面验证当前密码后修改。' : '重置后立即使全部旧会话失效，不会显示或恢复原密码。'}</p><Button variant="secondary" type="submit" busy={pending}>确认重置密码</Button></fieldset></form>
+            <form onSubmit={event => void reset(event)}><fieldset disabled={pending || self} className="space-y-4"><legend className="mb-4 text-sm font-semibold">重置本地密码</legend><PasswordField label="新密码" name="new_password" required maxLength={128} autoComplete="new-password" /><p className="text-xs leading-6 text-muted">{self ? '本人请在账号与安全页面验证当前密码后修改。' : '重置后立即使全部旧会话失效，不会显示或恢复原密码。'}</p><Button variant="secondary" type="submit" busy={pending}>确认重置密码</Button></fieldset></form>
         </div>
     </Panel>;
 }

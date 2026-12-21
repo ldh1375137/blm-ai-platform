@@ -11,10 +11,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from blm_ai_platform.auth_service.models import (
-    auth_audit, auth_department, auth_managed_department, auth_user_role, local_credential, platform_user,
+    auth_audit, auth_department, auth_managed_department, auth_role, auth_user_role, local_credential, platform_user,
 )
 from blm_ai_platform.auth_service.passwords import hash_password
-from blm_ai_platform.auth_service.permissions import ROLE_NAMES, ROLE_PERMISSIONS, audit_change, lock_admin, modification
+from blm_ai_platform.auth_service.permissions import audit_change, lock_admin, modification
 from blm_ai_platform.auth_service.routes import Account, CurrentAccount, Database, password_workers
 from blm_ai_platform.shared.browser_auth import protect_browser_request
 from blm_ai_platform.shared.errors import AppError
@@ -44,7 +44,7 @@ class UserUpdate(VersionInput):
 
 
 class RoleAssignment(VersionInput):
-    role_ids: list[Literal[1, 2, 3, 4, 5]] = Field(min_length=1, max_length=5)
+    role_ids: list[Annotated[int, Field(gt=0, le=2**31 - 1)]] = Field(min_length=1, max_length=100)
     managed_department_ids: list[ObjectId] = Field(default_factory=list, max_length=100)
 
     @model_validator(mode="after")
@@ -59,7 +59,7 @@ class RoleAssignment(VersionInput):
 
 
 class ResetPassword(VersionInput):
-    new_password: SecretStr = Field(min_length=12, max_length=128, repr=False)
+    new_password: SecretStr = Field(min_length=1, max_length=128, repr=False)
 
 
 class DepartmentInput(BaseModel):
@@ -222,12 +222,18 @@ async def update_user(user_id: PathId, body: UserUpdate, account: CurrentAccount
     await session.commit()
 
 
-@router.put("/users/{user_id}/roles", summary="分配内置角色与明确部门范围；撤销旧会话", status_code=204)
+@router.put("/users/{user_id}/roles", summary="分配已启用角色与明确部门范围；撤销旧会话", status_code=204)
 async def assign_roles(user_id: PathId, body: RoleAssignment, account: CurrentAccount, session: Database) -> None:
     require_permission(account, "role:assign")
     await lock_target(session, account, user_id, body.version)
     if user_id == account.id and 4 not in body.role_ids:
         raise AppError(409, "self_demote_forbidden", "不能移除当前登录管理员的平台管理员角色")
+    available_roles = set((await session.scalars(sa.select(auth_role.c.id).where(
+        auth_role.c.id.in_(body.role_ids), auth_role.c.tenant_id == 0,
+        auth_role.c.is_deleted == 0, auth_role.c.status == 1,
+    ).with_for_update())).all())
+    if available_roles != set(body.role_ids):
+        raise AppError(422, "role_unavailable", "角色不存在或已停用")
     if body.managed_department_ids:
         existing = set((await session.scalars(sa.select(auth_department.c.id).where(
             auth_department.c.id.in_(body.managed_department_ids), auth_department.c.tenant_id == 0,
@@ -355,12 +361,19 @@ async def update_department(
         raise AppError(409, "department_conflict", "部门名称已存在") from None
 
 
-@router.get("/roles", summary="读取内置角色与当前已实现的动作，不授予聊天正文或模型使用资格")
-async def list_roles(account: CurrentAccount) -> list[RoleRecord]:
-    scopes = {1: "本人", 2: "本人及明确管理部门的员工资料", 3: "本人；资源ACL后续单独授权",
-              4: "公司账号与配置；不含聊天正文", 5: "本人及公司身份管理审计元数据"}
-    return [RoleRecord(id=value, name=name, permissions=sorted(ROLE_PERMISSIONS[value]), data_scope=scopes[value])
-            for value, name in ROLE_NAMES.items()]
+@router.get("/roles", summary="读取启用角色，不授予模型使用资格")
+async def list_roles(account: CurrentAccount, session: Database) -> list[RoleRecord]:
+    from blm_ai_platform.auth_service.system_models import role_permission
+    rows = (await session.execute(sa.select(auth_role).where(
+        auth_role.c.tenant_id == 0, auth_role.c.is_deleted == 0, auth_role.c.status == 1,
+    ).order_by(auth_role.c.id))).mappings().all()
+    permissions = (await session.execute(sa.select(role_permission.c.role_id, role_permission.c.permission).where(
+        role_permission.c.tenant_id == 0, role_permission.c.is_deleted == 0,
+    ))).all()
+    scopes = {2: "本人及明确管理部门的员工资料", 4: "公司账号与配置；不含聊天正文"}
+    return [RoleRecord(id=row["id"], name=row["name"],
+        permissions=sorted(permission for role_id, permission in permissions if role_id == row["id"]),
+        data_scope=scopes.get(row["id"], "本人；业务资源另行审批授权")) for row in rows]
 
 
 @router.get("/identity-audits", summary="分页读取公司身份管理审计，不返回密码或聊天正文")

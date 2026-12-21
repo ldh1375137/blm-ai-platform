@@ -1,4 +1,4 @@
-"""内置角色的当前动作与数据范围，资源授权和聊天正文读取不由管理员身份隐式授予"""
+"""从启用角色加载动作权限，数据范围保留内置边界，管理员不隐式获得模型授权"""
 
 from __future__ import annotations
 
@@ -12,21 +12,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from blm_ai_platform.auth_service.models import (
     auth_audit, auth_department, auth_managed_department, auth_role, auth_user_role, local_credential, platform_user,
 )
+from blm_ai_platform.auth_service.system_models import role_permission
 from blm_ai_platform.shared.context import request_context
 from blm_ai_platform.shared.errors import AppError
 
 if TYPE_CHECKING:
     from blm_ai_platform.auth_service.routes import Account
-
-
-ROLE_NAMES = {1: "员工", 2: "部门负责人", 3: "AI资源管理员", 4: "平台管理员", 5: "审计员"}
-ROLE_PERMISSIONS = {
-    1: {"user:read", "department:read"},
-    2: {"user:read", "department:read"},
-    3: {"user:read", "department:read"},
-    4: {"user:read", "user:manage", "department:read", "department:manage", "role:assign", "model:manage", "audit:read"},
-    5: {"user:read", "department:read", "audit:read"},
-}
 
 
 class RoleAccess(BaseModel):
@@ -36,7 +27,9 @@ class RoleAccess(BaseModel):
 
 
 async def load_access(session: AsyncSession, user_id: int) -> RoleAccess:
-    roles = list((await session.scalars(sa.select(auth_user_role.c.role_id).where(
+    roles = list((await session.scalars(sa.select(auth_user_role.c.role_id).join(
+        auth_role, auth_role.c.id == auth_user_role.c.role_id).where(
+        auth_role.c.tenant_id == 0, auth_role.c.is_deleted == 0, auth_role.c.status == 1,
         auth_user_role.c.user_id == user_id, auth_user_role.c.tenant_id == 0, auth_user_role.c.is_deleted == 0,
     ))).all())
     departments = list((await session.scalars(sa.select(auth_managed_department.c.department_id)
@@ -47,7 +40,10 @@ async def load_access(session: AsyncSession, user_id: int) -> RoleAccess:
                auth_department.c.is_deleted == 0, auth_department.c.status == 1))).all()) if 2 in roles else []
     return RoleAccess(
         role_ids=sorted(roles), managed_department_ids=sorted(departments),
-        permissions=sorted(set().union(*(ROLE_PERMISSIONS.get(role, set()) for role in roles))),
+        permissions=sorted(set((await session.scalars(sa.select(role_permission.c.permission).where(
+            role_permission.c.tenant_id == 0, role_permission.c.is_deleted == 0,
+            role_permission.c.role_id.in_(roles),
+        ))).all())),
     )
 
 

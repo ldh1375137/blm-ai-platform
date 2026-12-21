@@ -4,7 +4,7 @@ import type { FormEvent } from 'react';
 import { Navigate } from 'react-router-dom';
 
 import { useAuth } from '../auth';
-import { Badge, Button, ErrorNotice, Field, PageHeader, Panel, PasswordField } from '../components/ui';
+import { Badge, Button, ErrorNotice, Field, PageHeader, Panel, PasswordField, Modal } from '../components/ui';
 import { api } from '../lib/api';
 import type { DebugChatResult, ProviderOverview } from '../lib/api';
 
@@ -21,9 +21,10 @@ export function ModelsPage() {
     </>;
 }
 
-function ProviderSettings({ overview, busy, persist }: {
-    overview: ProviderOverview; busy: boolean; persist: (work: () => Promise<ProviderOverview>) => Promise<void>;
+function ProviderSettings({ overview, busy, persist, error, saved }: {
+    overview: ProviderOverview; busy: boolean; error: unknown; saved: string; persist: (work: () => Promise<ProviderOverview>) => Promise<void>;
 }) {
+    const [editing, setEditing] = useState(false);
     async function save(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
         const form = event.currentTarget;
@@ -44,7 +45,8 @@ function ProviderSettings({ overview, busy, persist }: {
             status: data.get('enabled') ? 1 : 0, debug_max_tokens: Number(data.get('limit')), version: model.version,
         }));
     }
-    return <Panel className="mb-4 p-4"><details><summary className="cursor-pointer text-sm font-semibold">厂商与模型配置</summary>
+    return <><Button className="mb-4" disabled={busy} onClick={() => setEditing(true)}>厂商与模型配置</Button>{editing && <Modal title="厂商与模型配置" busy={busy} error={error} onClose={() => setEditing(false)}>
+        {saved && <p role="status" className="mb-3 text-sm text-brand">{saved}</p>}
         <p className="mt-3 text-xs leading-6 text-muted">配置保存到数据库后即时用于后续请求。API Key只写入加密凭据表，页面不回显；留空保持原密钥。</p>
         <form onSubmit={event => void save(event)} className="mt-5"><fieldset disabled={busy} className="grid gap-4 md:grid-cols-2">
             <Field label="厂商名称" name="name" required maxLength={100} defaultValue={overview.name} />
@@ -60,7 +62,7 @@ function ProviderSettings({ overview, busy, persist }: {
             <Field label="单轮输出上限" name="limit" type="number" required min={32} max={2048} defaultValue={model.max_output_tokens ?? 2048} />
             <Button variant="secondary" type="submit" busy={busy}>保存模型配置</Button>
         </fieldset></form>)}</div>
-    </details></Panel>;
+    </Modal>}</>;
 }
 
 function ProviderPanel({ provider, onBusy }: { provider: 'deepseek' | 'qwen'; onBusy: (busy: boolean) => void }) {
@@ -74,6 +76,7 @@ function ProviderPanel({ provider, onBusy }: { provider: 'deepseek' | 'qwen'; on
     const [pending, setPending] = useState(false);
     const [result, setResult] = useState<DebugChatResult | null>(null);
     const [saved, setSaved] = useState('');
+    const [debugging, setDebugging] = useState(false);
     const activeRequest = useRef<AbortController | null>(null);
 
     const refresh = useCallback(async () => {
@@ -128,13 +131,13 @@ function ProviderPanel({ provider, onBusy }: { provider: 'deepseek' | 'qwen'; on
     const status = loading ? '读取配置中' : overview ? ({ connected: '已验证', unverified: '凭据待验证', not_configured: '未配置', auth_failed: '鉴权失败', unavailable: '请求异常', disabled: '已停用' }[overview.status]) : '未确认';
 
     return <>
-        <PageHeader eyebrow="MODEL CONNECTION" title="模型资源" description="连接公司模型资源，检查目录与实际响应。"
+        <PageHeader eyebrow="MODEL CONNECTION" title="模型接入" description="连接公司模型资源，检查目录与实际响应。"
             action={<Button variant="secondary" busy={loading} disabled={pending} onClick={() => void refresh()}>{!loading && <RefreshCw size={15} aria-hidden="true" />}刷新配置</Button>} />
         <Panel className="mb-4 p-4"><div className="flex flex-wrap items-center justify-between gap-4"><div className="flex items-center gap-4"><span className="flex h-12 w-12 items-center justify-center rounded bg-brand-soft text-brand"><Boxes size={25} strokeWidth={1.5} aria-hidden="true" /></span><div><div className="flex items-center gap-3"><h2 className="text-lg font-semibold">{overview?.name ?? name}</h2><Badge tone={overview?.status === 'connected' && !loading ? 'success' : 'neutral'}>{status}</Badge></div><p className="mt-1 text-xs text-muted">数据库托管配置 · 管理员接入调试</p></div></div>
             <a href={provider === 'qwen' ? 'https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope' : 'https://api-docs.deepseek.com/'} target="_blank" rel="noreferrer" className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted hover:text-brand">官方文档<ArrowUpRight size={13} aria-hidden="true" /></a></div>
             <dl className="mt-4 grid gap-4 border-t border-line pt-5 text-xs sm:grid-cols-3"><div><dt className="text-muted">服务端凭据</dt><dd className="mt-2 font-medium">{overview?.configured ? '已配置，密钥不回显' : overview ? '等待配置' : '等待确认'}</dd></div><div><dt className="text-muted">官方接口</dt><dd className="mt-2 break-all font-mono">{overview?.base_url ?? (provider === 'qwen' ? 'https://dashscope.aliyuncs.com/compatible-mode/v1' : 'https://api.deepseek.com')}</dd></div><div><dt className="text-muted">开放范围</dt><dd className="mt-2 font-medium">仅管理员接入调试</dd></div></dl>
         </Panel>
-        {overview && <ProviderSettings key={`${provider}-${overview.version}`} overview={overview} busy={pending || loading} persist={persist} />}
+        {overview && <ProviderSettings key={`${provider}-${overview.version}`} overview={overview} busy={pending || loading} persist={persist} error={connectionError} saved={saved} />}
         {saved && <p role="status" className="mb-4 rounded bg-brand-soft p-3 text-sm text-brand">{saved}</p>}
         <ErrorNotice error={connectionError} />
         <div className="mt-4 grid items-start gap-4 xl:grid-cols-[1fr_1.25fr]">
@@ -147,7 +150,7 @@ function ProviderPanel({ provider, onBusy }: { provider: 'deepseek' | 'qwen'; on
                     {!overview?.models.length && <div className="px-4 py-10 text-center text-sm leading-7 text-muted">{loading ? '正在读取可用模型…' : '暂无可用目录，请检查连接状态。'}</div>}
                 </fieldset>
             </Panel>
-            <div className="space-y-4"><Panel><div className="flex items-center gap-3 border-b border-line px-4 py-3"><MessageSquare size={18} className="text-brand" aria-hidden="true" /><h2 className="text-sm font-semibold">单轮文本调试</h2></div>
+            <div><Button disabled={!available || pending} onClick={() => setDebugging(true)}><MessageSquare size={16} />打开模型调试</Button>{debugging && <Modal title={`单轮文本调试 · ${currentModel?.name ?? name}`} busy={pending} error={chatError} onClose={() => { setDebugging(false); setResult(null); setChatError(null); }}><div className="space-y-4"><Panel><div className="flex items-center gap-3 border-b border-line px-4 py-3"><MessageSquare size={18} className="text-brand" aria-hidden="true" /><h2 className="text-sm font-semibold">单轮文本调试</h2></div>
                 <form onSubmit={event => void submit(event)} className="space-y-4 p-4" aria-label={`${name}模型调试`}>
                     <div><label htmlFor="model-prompt" className="ui-field-label">输入内容</label><textarea id="model-prompt" name="prompt" required maxLength={4000} rows={5} disabled={pending || !available}
                         placeholder="输入一段用于验证模型响应的简短文本" className="ui-textarea" />
@@ -163,7 +166,7 @@ function ProviderPanel({ provider, onBusy }: { provider: 'deepseek' | 'qwen'; on
                     <dl className="mt-4 grid grid-cols-3 gap-3 border-t border-line pt-4 text-xs"><div><dt className="text-muted">输入 Token</dt><dd className="mt-2 font-mono">{result.usage.prompt_tokens.toLocaleString()}</dd></div><div><dt className="text-muted">输出 Token</dt><dd className="mt-2 font-mono">{result.usage.completion_tokens.toLocaleString()}</dd></div><div><dt className="text-muted">合计 Token</dt><dd className="mt-2 font-mono">{result.usage.total_tokens.toLocaleString()}</dd></div></dl>
                     {result.finish_reason === 'length' && <p className="mt-4 text-xs leading-6 text-muted">回答已达到输出上限，可能不完整。</p>}
                 </Panel>}
-            </div>
+            </div></Modal>}</div>
         </div>
     </>;
 }

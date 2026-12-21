@@ -23,6 +23,7 @@ export function endOfDay(value: string) { return `${value}T23:59:59+08:00`; }
 export function RouteDetails({ route }: { route: ModelRoute }) {
     return <dl className="space-y-2 rounded border border-line bg-surface p-3 text-xs leading-6">
         <div><dt className="inline text-muted">发布版本：</dt><dd className="inline">v{route.version}</dd></div>
+        <div><dt className="inline text-muted">路由ID：</dt><dd className="inline break-all font-mono">{route.id}</dd></div>
         <div><dt className="inline text-muted">数据发送方：</dt><dd className="inline">{route.provider} / {route.model}</dd></div>
         <div><dt className="inline text-muted">发送地址：</dt><dd className="inline break-all">{route.destination}</dd></div>
         <div><dt className="inline text-muted">数据范围：</dt><dd className="inline whitespace-pre-wrap">{route.data_policy}</dd></div>

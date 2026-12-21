@@ -44,8 +44,8 @@ foreach ($service in $serviceDefinitions) {
         if ($peer.Name -ne $service.Name) {
             $callerScopes = @('service:inspect')
             $targetScopes = @('service:inspect')
-            if ($service.Name -eq 'auth-service' -and $peer.Name -eq 'platform-gateway') { $callerScopes += 'auth:session:inspect' }
-            if ($service.Name -eq 'platform-gateway' -and $peer.Name -eq 'auth-service') { $targetScopes += 'auth:session:inspect' }
+            if ($service.Name -eq 'auth-service' -and $peer.Name -eq 'platform-gateway') { $callerScopes += 'auth:session:inspect', 'auth:principal:inspect' }
+            if ($service.Name -eq 'platform-gateway' -and $peer.Name -eq 'auth-service') { $targetScopes += 'auth:session:inspect', 'auth:principal:inspect' }
             $callers[$peer.Name] = @{ secret = $serviceSecrets[$peer.Name + '>' + $service.Name]; scopes = $callerScopes }
             $targets[$peer.Name] = @{ url = ('http://127.0.0.1:' + $peer.Port); secret = $serviceSecrets[$service.Name + '>' + $peer.Name]; scopes = $targetScopes }
         }

@@ -1,0 +1,76 @@
+.app-sidebar .app-menu {
+  padding-top: 0 !important;
+  overflow-y: scroll;
+  padding-right: 0 !important;
+  background-color: var(--menu-selected-background-color) !important;
+}
+.app-sidebar .app-menu .app-menu-group-title {
+  display: flex;
+  align-items: center;
+}
+.app-sidebar .app-menu svg {
+  font-size: 18px;
+}
+.app-sidebar .app-menu .color-gray {
+  vertical-align: middle;
+  min-height: 28px;
+}
+.app-sidebar .top-menu .app-menu {
+  overflow: hidden;
+  padding: 0;
+}
+.app-sidebar .top-menu .arco-menu-pop:not(:first-child) {
+  margin-left: 0;
+}
+.app-sidebar .top-menu .arco-menu-pop {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 12px !important;
+}
+.app-sidebar .top-menu svg {
+  margin-right: 4px !important;
+  font-size: 16px;
+}
+.app-sidebar .top-menu .arco-menu-selected-label {
+  bottom: -4px;
+  height: 2px;
+}
+.app-sidebar .app-menu-item,
+.app-sidebar .app-menu-group {
+  background-color: var(--menu-background-color) !important;
+}
+.app-sidebar .app-menu-item:hover,
+.app-sidebar .app-menu-group-title:hover {
+  background-color: var(--color-fill-3) !important;
+}
+.app-sidebar .app-menu-item.is-active,
+.app-sidebar .app-menu-item.is-active:hover {
+  background-color: var(--menu-selected-background-color) !important;
+}
+.app-sidebar .app-menu-group .app-menu-item.is-active,
+.app-sidebar .app-menu-group .app-menu-item.is-active:hover {
+  background-color: var(--menu-selected-background-color) !important;
+}
+.app-sidebar .app-menu .app-menu-group-title {
+  background-color: var(--menu-selected-background-color) !important;
+}
+.app-sidebar .submenu-title {
+  display: inline-block;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+  /* 使文本居中对齐 */
+}
+.app-sidebar .search-select {
+  position: sticky;
+  top: 0;
+  z-index: 999;
+  background-color: var(--menu-selected-background-color) !important;
+  border-bottom: 1px solid var(--color-neutral-2);
+  margin: 0 -8px;
+  padding: 4px 8px;
+  text-align: center;
+  cursor: pointer;
+}

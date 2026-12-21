@@ -61,7 +61,7 @@ def main() -> None:
     args = parser.parse_args()
     username = "admin" if args.local else input("管理员账号（3～64位英文、数字、下划线、点或横线）: ")
     display_name = "本地管理员" if args.local else input("显示名称: ")
-    password = getpass("初始密码（1～128字符）: " if args.local else "初始密码（12～128字符）: ")
+    password = getpass("初始密码（1～128字符）: ")
     confirmation = getpass("再次输入密码: ")
     if password != confirmation:
         raise SystemExit("两次密码不一致，未创建账号")

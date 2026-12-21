@@ -96,11 +96,15 @@ sa.Index("uq_auth_department_name", auth_department.c.tenant_id, auth_department
 auth_role = sa.Table(
     "auth_role", metadata,
     sa.Column("id", sa.BigInteger, primary_key=True, autoincrement=False, server_default="0",
-              comment="角色：1=员工/2=部门负责人/3=资源管理员/4=平台管理员/5=审计员"),
+              comment="角色ID，1至5为内置角色，其余为自定义角色"),
     sa.Column("name", sa.String(300), nullable=False, server_default="", comment="内置角色名称"),
+    sa.Column("code", sa.String(300), nullable=False, server_default="", comment="角色唯一编码"),
+    sa.Column("status", sa.Integer, nullable=False, server_default="1", comment="角色状态：0=停用/1=启用"),
+    sa.Column("remark", sa.String(1000), nullable=False, server_default="", comment="角色说明"),
     *audit_columns(),
-    comment="认证服务共享内置角色，动作由版本化策略定义，不接受前端自定义权限",
+    comment="公司共享角色，操作权限从已实现动作中配置，数据范围保留内置角色边界",
 )
+sa.Index("uq_auth_role_code", auth_role.c.tenant_id, auth_role.c.code, unique=True, mysql_length={"code": 64})
 
 auth_user_role = sa.Table(
     "auth_user_role", metadata,

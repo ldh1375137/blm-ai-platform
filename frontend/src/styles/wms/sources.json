@@ -1,0 +1,21 @@
+{
+  "source": "wms-web",
+  "arcoVersion": "2.56.2",
+  "files": [
+    {
+      "file": "arco.css",
+      "source": "node_modules/@arco-design/web-vue/dist/arco.css",
+      "sha256": "58364c6bc8ef25b9a6bfff7f90f90a8ce1477d274080538a4c49978e6b5abd66"
+    },
+    {
+      "file": "global.less",
+      "source": "src/assets/style/global.less",
+      "sha256": "b24f433ada364a975bbcefb0598f8407f5d8ba7886cfaadd8d4bd70aa9d4f8e6"
+    },
+    {
+      "file": "menu.less",
+      "source": "src/components/menu/index.vue (scoped style)",
+      "sha256": "c2be69a958359bf160d5b62ce44983cc874606a97b445290270ce4a311b26f51"
+    }
+  ]
+}

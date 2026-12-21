@@ -1,5 +1,5 @@
-import { Eye, EyeOff, LoaderCircle, TriangleAlert } from 'lucide-react';
-import { useId, useState } from 'react';
+import { Eye, EyeOff, LoaderCircle, TriangleAlert, X } from 'lucide-react';
+import { useEffect, useId, useRef, useState } from 'react';
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from 'react';
 
 import { ApiError, errorMessage } from '../lib/api';
@@ -42,6 +42,26 @@ export function PasswordField({ label, hint, ...props }: Omit<InputHTMLAttribute
         </div>
         {hint && <p id={`${id}-hint`} className="ui-field-hint">{hint}</p>}
     </div>;
+}
+
+export function Modal({ title, children, onClose, busy = false, error }: {
+    title: string; children: ReactNode; onClose: () => void; busy?: boolean; error?: unknown;
+}) {
+    const dialog = useRef<HTMLDialogElement>(null);
+    const titleId = useId();
+    useEffect(() => {
+        const element = dialog.current;
+        element?.showModal();
+        return () => element?.close();
+    }, []);
+    return <dialog ref={dialog} className="ui-modal" aria-labelledby={titleId} aria-busy={busy}
+        onCancel={event => { event.preventDefault(); if (!busy) onClose(); }}>
+        <header className="ui-modal-header"><h2 id={titleId}>{title}</h2>
+            <Button type="button" variant="ghost" disabled={busy} onClick={onClose} aria-label="关闭弹窗"><X size={16} /></Button>
+        </header>
+        <div className="ui-modal-body"><ErrorNotice error={error} />{children}</div>
+        <footer className="ui-modal-footer"><Button type="button" variant="secondary" disabled={busy} onClick={onClose}>关闭</Button></footer>
+    </dialog>;
 }
 
 export function Badge({ children, tone = 'neutral' }: { children: ReactNode; tone?: 'neutral' | 'success' | 'warning' }) {

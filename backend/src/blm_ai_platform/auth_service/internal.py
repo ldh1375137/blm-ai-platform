@@ -14,6 +14,22 @@ router = APIRouter(
     dependencies=[Depends(require_service_scope("auth:session:inspect"))],
 )
 
+principal_router = APIRouter(
+    prefix="/internal/v1/auth", tags=["internal-auth"],
+    dependencies=[Depends(require_service_scope("auth:principal:inspect"))],
+)
+
+
+@principal_router.get("/users/{user_id}", summary="平台以专用服务范围复核个人Key所属员工，不签发授权")
+async def inspect_key_owner(
+    user_id: Annotated[int, Path(gt=0, le=2**63 - 1)], session: Database, response: Response,
+) -> UserResponse:
+    account = await load_account(session, platform_user.c.id == user_id)
+    if account is None or account.status != 1 or account.credential_status != 1:
+        raise AppError(401, "principal_unavailable", "员工已停用或不存在")
+    response.headers["Cache-Control"] = "no-store"
+    return UserResponse.from_account(account)
+
 
 @router.get("/session", summary="受服务认证保护的当前浏览器身份复核")
 async def inspect_browser_session(account: CurrentAccount, response: Response) -> UserResponse:

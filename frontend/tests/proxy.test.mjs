@@ -18,6 +18,7 @@ before(async () => {
             response.end(JSON.stringify({
                 service: name, url: request.url, method: request.method,
                 host: request.headers.host, origin: request.headers.origin,
+                authorization: request.headers.authorization, idempotency: request.headers['idempotency-key'],
                 requestedWith: request.headers['x-requested-with'],
                 body: Buffer.concat(chunks).toString(),
             }));
@@ -47,6 +48,19 @@ after(async () => {
 });
 
 for (const path of [
+    '/v1/models',
+    '/v1/chat/completions',
+    '/v1/responses',
+    '/api/v1/virtual-key',
+    '/api/v1/virtual-key/revoke',
+    '/api/v1/model-usage?page=1',
+    '/api/v1/admin/virtual-keys?page=1',
+    '/api/v1/admin/virtual-keys/123/revoke',
+    '/api/v1/admin/invocation-budgets?page=1',
+    '/api/v1/admin/invocation-prices?page=1',
+    '/api/v1/admin/invocation-prices/123',
+    '/api/v1/admin/model-usage?page=1',
+    '/api/v1/admin/model-usage/123/reconcile',
     '/api/v1/model-catalog?page=1&page_size=20',
     '/api/v1/model-applications?page=1',
     '/api/v1/model-grants?status=active',
@@ -93,4 +107,18 @@ test('application POST preserves same-origin headers and JSON payload', async ()
     assert.equal(data.origin, origin);
     assert.equal(data.requestedWith, 'XMLHttpRequest');
     assert.equal(data.body, body);
+});
+
+test('employee model proxy preserves bearer, idempotency and JSON without browser session', async () => {
+    const payload = JSON.stringify({ model: 'fixture-chat', messages: [{ role: 'user', content: 'synthetic text' }], max_tokens: 16 });
+    const response = await fetch(origin + '/v1/chat/completions', {
+        method: 'POST', body: payload,
+        headers: { Authorization: 'Bearer fixture-only', 'Idempotency-Key': '11111111-1111-4111-8111-111111111111', 'Content-Type': 'application/json' },
+    });
+    const data = await response.json();
+    assert.equal(data.service, 'platform');
+    assert.equal(data.url, '/v1/chat/completions');
+    assert.equal(data.authorization, 'Bearer fixture-only');
+    assert.equal(data.idempotency, '11111111-1111-4111-8111-111111111111');
+    assert.equal(data.body, payload);
 });

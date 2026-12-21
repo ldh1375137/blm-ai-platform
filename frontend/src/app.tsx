@@ -11,8 +11,12 @@ import { AccountsPage } from './pages/accounts';
 import { CatalogPage } from './pages/catalog';
 import { LoginPage } from './pages/login';
 import { OverviewPage } from './pages/overview';
+import { RolesPage, MenusPage, DictionariesPage } from './pages/system';
 import { SecurityPage } from './pages/security';
 import { ModelsPage } from './pages/models';
+import { ApiKeysPage } from './pages/api-keys';
+import { ModelUsagePage } from './pages/model-usage';
+import { InvocationSettingsPage } from './pages/invocation-settings';
 import { OrganizationPage } from './pages/organization';
 import { IdentityAuditsPage } from './pages/identity-audits';
 import { ModelCatalogPage } from './pages/model-catalog';
@@ -32,11 +36,12 @@ export function App() {
     const { pathname } = useLocation();
     useEffect(() => {
         const titles: Record<string, string> = {
-            '/': '工作台', '/login': '登录', '/models': '模型资源', '/tools': '工具与技能',
-            '/accounts': '员工账号', '/security': '账号与安全', '/services': '服务状态',
-            '/organization': '部门与角色', '/identity-audits': '身份管理审计',
-            '/model-catalog': '模型目录', '/applications': '我的申请与授权',
-            '/approvals': '使用审批', '/model-publishing': '模型发布与预算',
+            '/': '工作台', '/login': '登录', '/models': '模型资源', '/tools': '工具技能',
+            '/accounts': '用户管理', '/security': '账号安全', '/services': '服务监控',
+            '/organization': '部门管理', '/roles': '角色管理', '/menus': '菜单管理', '/dictionaries': '字典管理', '/identity-audits': '操作审计',
+            '/model-catalog': '模型目录', '/applications': '我的申请',
+            '/approvals': '使用审批', '/model-publishing': '模型发布',
+            '/api-keys': '访问密钥', '/usage': '用量记录', '/invocation-settings': '预算费率',
         };
         document.title = `${titles[pathname] ?? '页面未找到'} · BLM AI`;
         document.getElementById('main-content')?.focus();
@@ -48,16 +53,22 @@ export function App() {
             <Route element={<Layout />}>
                 <Route index element={<OverviewPage />} />
                 <Route path="models" element={<ModelsPage />} />
+                <Route path="api-keys" element={<ApiKeysPage />} />
+                <Route path="usage" element={<ModelUsagePage />} />
+                <Route path="invocation-settings" element={<InvocationSettingsPage />} />
                 <Route path="model-catalog" element={<ModelCatalogPage />} />
                 <Route path="applications" element={<ApplicationsPage />} />
                 <Route path="approvals" element={<ApprovalsPage />} />
                 <Route path="model-publishing" element={<ModelPublishingPage />} />
                 <Route path="tools" element={<CatalogPage kind="tools" />} />
+                <Route path="roles" element={<RolesPage />} />
+                <Route path="menus" element={<MenusPage />} />
+                <Route path="dictionaries" element={<DictionariesPage />} />
                 <Route path="accounts" element={<AccountsPage />} />
                 <Route path="organization" element={<OrganizationPage />} />
                 <Route path="identity-audits" element={<IdentityAuditsPage />} />
                 <Route path="security" element={<SecurityPage />} />
-                <Route path="services" element={<><PageHeader eyebrow="SERVICE HEALTH" title="服务状态" description="查看身份、平台与工具服务的当前存活状态和基础就绪情况。" /><ServiceStatus expanded /></>} />
+                <Route path="services" element={<><PageHeader eyebrow="SERVICE HEALTH" title="服务监控" description="查看身份、平台与工具服务的当前存活状态和基础就绪情况。" /><ServiceStatus expanded /></>} />
                 <Route path="*" element={<Panel className="p-10 text-center"><p className="mb-3 font-mono text-sm text-muted">404</p><h1 className="text-xl font-semibold">这个页面暂时不在工作空间里</h1><Link to="/" className="mt-5 inline-block text-sm text-brand">返回工作台 →</Link></Panel>} />
             </Route>
         </Route>

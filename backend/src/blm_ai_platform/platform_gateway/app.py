@@ -7,11 +7,12 @@ import httpx
 from blm_ai_platform.platform_gateway.model_client import ModelClient
 from blm_ai_platform.platform_gateway.routes import router
 from blm_ai_platform.platform_gateway.access import router as access_router
+from blm_ai_platform.platform_gateway.invocation import router as invocation_router, compat_router
 from blm_ai_platform.shared.app_factory import create_service_app
 
 app = create_service_app(
     "platform-gateway",
-    description="BLM AI 平台网关，提供模型配置、逻辑模型发布、使用申请审批、授权及管理员接入调试",
+    description="BLM AI 平台网关，提供模型配置、发布与审批、个人Key、非流式文本网关及预算用量管理",
 )
 
 foundation_lifespan = app.router.lifespan_context
@@ -32,4 +33,6 @@ async def lifespan(application):
 
 app.router.lifespan_context = lifespan
 app.include_router(access_router)
+app.include_router(invocation_router)
+app.include_router(compat_router)
 app.include_router(router)

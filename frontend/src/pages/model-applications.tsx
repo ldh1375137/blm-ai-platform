@@ -5,7 +5,7 @@ import { Link } from 'react-router-dom';
 
 import { useAuth } from '../auth';
 import { AccessPagination, AccessStatus, accessStatusNames, endOfDay, inputDate, RouteDetails, shanghaiTime } from '../components/model-access';
-import { Button, ErrorNotice, Field, PageHeader, Panel } from '../components/ui';
+import { Button, ErrorNotice, Field, PageHeader, Panel, Modal } from '../components/ui';
 import { api } from '../lib/api';
 import type { ApplicationStatus, ModelApplication, ModelGrant, Paged } from '../lib/api';
 
@@ -22,6 +22,7 @@ function ApplicationRecords({ admin }: { admin: boolean }) {
     const [grants, setGrants] = useState<Paged<ModelGrant> | null>(null);
     const [selected, setSelected] = useState<ModelApplication | null>(null);
     const [selectedGrant, setSelectedGrant] = useState<ModelGrant | null>(null);
+    const [cancelTarget, setCancelTarget] = useState<ModelApplication | null>(null);
     const [choice, setChoice] = useState<'approve' | 'reject'>('approve');
     const [loading, setLoading] = useState(false);
     const [pending, setPending] = useState(false);
@@ -32,7 +33,7 @@ function ApplicationRecords({ admin }: { admin: boolean }) {
     const load = useCallback(async () => {
         if (!allowed) return;
         active.current?.abort(); const controller = new AbortController(); active.current = controller;
-        setLoading(true); setError(null); setApplications(null); setGrants(null); setSelected(null); setSelectedGrant(null);
+        setLoading(true); setError(null); setApplications(null); setGrants(null); setSelected(null); setSelectedGrant(null); setCancelTarget(null);
         try {
             if (tab === 'applications') { const result = await api.modelApplications(admin, page, status, controller.signal); if (!controller.signal.aborted) setApplications(result); }
             else { const result = await api.modelGrants(admin, page, controller.signal); if (!controller.signal.aborted) setGrants(result); }
@@ -76,12 +77,13 @@ function ApplicationRecords({ admin }: { admin: boolean }) {
         <Panel className="pt-4">
             {tab === 'applications' && <div className="mb-4 flex items-center gap-3 px-4"><label htmlFor="application-status" className="text-sm">申请状态</label><select id="application-status" className="ui-select ui-select--compact" value={status} disabled={pending || loading} onChange={event => { setStatus(event.target.value as ApplicationStatus); setPage(1); }}><option value="">全部状态</option>{(['pending', 'approved', 'rejected', 'cancelled'] as const).map(value => <option key={value} value={value}>{accessStatusNames[value]}</option>)}</select></div>}
             <div className="table-scroll">{tab === 'applications' ? <table className="ui-table min-w-[1000px]"><caption className="sr-only">模型使用申请</caption><thead><tr>{['序号', ...(admin ? ['申请人'] : []), '模型', '申请月度金额', '有效期至', '申请时间', '状态', '操作'].map(title => <th key={title} className={title === '状态' || title === '操作' ? 'table-action' : undefined}>{title}</th>)}</tr></thead>
-                <tbody>{applications?.items.map((item, index) => <tr key={item.id}><td className="table-index">{(page - 1) * 20 + index + 1}</td>{admin && <td>{item.applicant_name}</td>}<td>{item.product_name} · v{item.route.version}</td><td>{item.requested_monthly_budget} {item.currency}</td><td>{shanghaiTime(item.valid_until)}</td><td>{shanghaiTime(item.created_at)}</td><td className="table-action"><AccessStatus status={item.status} /></td><td className="table-action"><Button variant="ghost" disabled={pending || loading} onClick={() => { setSelected(item); setSelectedGrant(null); setChoice('approve'); requestKey.current = crypto.randomUUID(); }}>详情{admin && item.status === 'pending' ? ' / 审批' : ''}</Button>{!admin && item.status === 'pending' && <Button variant="ghost" disabled={pending || loading} onClick={() => void mutate(() => api.cancelModelApplication(item.id, item.version), '申请已撤回，已有授权保持原状态。')}>撤回</Button>}</td></tr>)}</tbody>
+                <tbody>{applications?.items.map((item, index) => <tr key={item.id}><td className="table-index">{(page - 1) * 20 + index + 1}</td>{admin && <td>{item.applicant_name}</td>}<td>{item.product_name} · v{item.route.version}</td><td>{item.requested_monthly_budget} {item.currency}</td><td>{shanghaiTime(item.valid_until)}</td><td>{shanghaiTime(item.created_at)}</td><td className="table-action"><AccessStatus status={item.status} /></td><td className="table-action"><Button variant="ghost" disabled={pending || loading} onClick={() => { setSelected(item); setSelectedGrant(null); setChoice('approve'); requestKey.current = crypto.randomUUID(); }}>详情{admin && item.status === 'pending' ? ' / 审批' : ''}</Button>{!admin && item.status === 'pending' && <Button variant="ghost" disabled={pending || loading} onClick={() => { setError(null); setCancelTarget(item); }}>撤回</Button>}</td></tr>)}</tbody>
             </table> : <table className="ui-table min-w-[1000px]"><caption className="sr-only">模型使用授权</caption><thead><tr>{['序号', ...(admin ? ['员工'] : []), '逻辑模型', '批准月度金额', '有效期至', '状态', '操作'].map(title => <th key={title} className={title === '状态' || title === '操作' ? 'table-action' : undefined}>{title}</th>)}</tr></thead><tbody>{grants?.items.map((item, index) => <tr key={item.id}><td className="table-index">{(page - 1) * 20 + index + 1}</td>{admin && <td>{item.applicant_name}</td>}<td>{item.product_name} · v{item.route.version}</td><td>{item.monthly_budget} {item.currency}</td><td>{shanghaiTime(item.valid_until)}</td><td className="table-action"><AccessStatus status={item.status} /></td><td className="table-action"><Button variant="ghost" disabled={pending || loading} onClick={() => { setSelectedGrant(item); setSelected(null); }}>详情{admin && item.status !== 'revoked' ? ' / 撤权' : ''}</Button></td></tr>)}</tbody></table>}</div>
             {empty && <p role="status" className="p-10 text-center text-sm text-muted">{loading ? '正在读取记录…' : error ? '读取失败，请刷新重试' : '当前条件暂无记录'}</p>}
             <AccessPagination page={page} total={total ?? 0} loading={loading || pending || !ready} onPage={setPage} />
         </Panel>
-        {selected && <Panel key={selected.id} className="mt-3 p-4"><div className="mb-4 flex justify-between"><h2 className="text-sm font-medium">申请详情 · {selected.product_name}</h2><Button variant="ghost" disabled={pending} onClick={() => setSelected(null)}>收起</Button></div>
+        {cancelTarget && <Modal title="撤回使用申请" busy={pending} error={error} onClose={() => setCancelTarget(null)}><p className="mb-4 text-sm">确认撤回“{cancelTarget.product_name}”的使用申请？已有授权保持原状态。</p><Button busy={pending} onClick={() => void mutate(() => api.cancelModelApplication(cancelTarget.id, cancelTarget.version), '申请已撤回，已有授权保持原状态。')}>确认撤回</Button></Modal>}
+        {selected && <Modal title={`申请详情 · ${selected.product_name}`} busy={pending} error={error} onClose={() => setSelected(null)}>
             <RouteDetails route={selected.route} />
             <dl className="my-4 space-y-2 text-sm leading-6"><div><dt className="inline text-muted">用途：</dt><dd className="inline whitespace-pre-wrap">{selected.reason}</dd></div><div><dt className="inline text-muted">预计使用量：</dt><dd className="inline whitespace-pre-wrap">{selected.estimated_usage}</dd></div></dl>
             {selected.decision && <div className="rounded bg-surface p-3 text-sm leading-6"><p>审批人：{selected.decision.actor} · {shanghaiTime(selected.decision.created_at)}</p><p className="whitespace-pre-wrap">审批意见：{selected.decision.reason}</p>{selected.decision.approved_monthly_budget && <p>获批月度金额：{selected.decision.approved_monthly_budget} {selected.currency} · 有效期至：{shanghaiTime(selected.decision.valid_until!)}</p>}</div>}
@@ -91,11 +93,11 @@ function ApplicationRecords({ admin }: { admin: boolean }) {
                 <div className="md:col-span-2"><label htmlFor="decision-reason" className="ui-field-label">审批意见</label><textarea id="decision-reason" className="ui-textarea" name="reason" required maxLength={2000} placeholder="请输入审批理由" /></div>
                 <div><Button type="submit" busy={pending}>{choice === 'approve' ? '确认通过并生成授权' : '确认驳回'}</Button></div>
             </fieldset>{selected.applicant_id === user?.id && <p className="mt-3 text-sm text-muted">不能审批本人申请，请由另一位平台管理员处理。</p>}</form>}
-        </Panel>}
-        {selectedGrant && <Panel key={selectedGrant.id} className="mt-3 p-4"><div className="mb-4 flex justify-between"><h2 className="text-sm font-medium">授权详情 · {selectedGrant.product_name}</h2><Button variant="ghost" disabled={pending} onClick={() => setSelectedGrant(null)}>收起</Button></div><RouteDetails route={selectedGrant.route} />
-            <p className="my-4 text-sm leading-6">批准月度金额：{selectedGrant.monthly_budget} {selectedGrant.currency}；受公司当前共享上限约束，当前有效上限 {selectedGrant.effective_monthly_cap} {selectedGrant.currency}。该数值不是剩余余额，个人 Key、Chat 与消耗扣减后续接入。</p>
+        </Modal>}
+        {selectedGrant && <Modal title={`授权详情 · ${selectedGrant.product_name}`} busy={pending} error={error} onClose={() => setSelectedGrant(null)}><RouteDetails route={selectedGrant.route} />
+            <p className="my-4 text-sm leading-6">批准月度金额：{selectedGrant.monthly_budget} {selectedGrant.currency}；受公司当前共享上限约束，当前有效上限 {selectedGrant.effective_monthly_cap} {selectedGrant.currency}。该数值不是剩余余额。员工 API 还需个人 Key、路由费率及公司、部门、员工预算；Chat 会话尚未开放。</p>
             {selectedGrant.revoke_reason && <p className="mb-4 text-sm">撤销原因：{selectedGrant.revoke_reason}</p>}
             {admin && selectedGrant.status !== 'revoked' && <form onSubmit={event => void revoke(event)}><fieldset disabled={pending} className="space-y-4"><Field label="撤销原因" name="reason" required maxLength={2000} placeholder="撤销后保留原审批与授权历史" /><Button type="submit" variant="secondary" busy={pending}>确认撤销授权</Button></fieldset></form>}
-        </Panel>}
+        </Modal>}
     </>;
 }

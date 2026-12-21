@@ -19,7 +19,7 @@ class LoginInput(BaseModel):
 class CreateAccountInput(LoginInput):
     """管理员创建普通员工，不接受客户端传入管理员标识"""
 
-    password: SecretStr = Field(min_length=12, max_length=128, repr=False)
+    password: SecretStr = Field(min_length=1, max_length=128, repr=False)
     display_name: str = Field(min_length=1, max_length=100)
 
     @field_validator("display_name")
@@ -35,4 +35,4 @@ class PasswordInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     current_password: SecretStr = Field(min_length=1, max_length=128, repr=False)
-    new_password: SecretStr = Field(min_length=12, max_length=128, repr=False)
+    new_password: SecretStr = Field(min_length=1, max_length=128, repr=False)
