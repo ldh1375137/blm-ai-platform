@@ -1,10 +1,10 @@
-import { Activity, ArrowUpRight, Boxes, Building2, ChevronRight, ClipboardList, LayoutDashboard, LogOut, Settings2, Users } from 'lucide-react';
-import { useState } from 'react';
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
+import { Activity, ArrowLeft, Boxes, Building2, ChevronDown, ClipboardList, LayoutDashboard, LogOut, Menu, PanelLeftClose, PanelLeftOpen, Search, Settings2, Users, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 
 import { useAuth } from '../auth';
 import { Brand } from './brand';
-import { Badge, Button, ErrorNotice } from './ui';
+import { Button, ErrorNotice } from './ui';
 
 const navigation = [
     { path: '/', title: '工作台', icon: LayoutDashboard, group: '工作空间' },
@@ -14,77 +14,90 @@ const navigation = [
     { path: '/organization', title: '部门与角色', icon: Building2, group: '平台管理' },
     { path: '/identity-audits', title: '身份管理审计', icon: ClipboardList, group: '平台管理', permission: 'audit:read' },
     { path: '/services', title: '服务状态', icon: Activity, group: '平台管理' },
+    { path: '/security', title: '账号与安全', icon: Settings2, group: '个人设置' },
 ];
 
 export function Layout() {
     const { user, signOut } = useAuth();
+    const { pathname } = useLocation();
+    const navigate = useNavigate();
     const [leaving, setLeaving] = useState(false);
     const [error, setError] = useState<unknown>(null);
-    const { pathname } = useLocation();
+    const [collapsed, setCollapsed] = useState(false);
+    const [mobileOpen, setMobileOpen] = useState(false);
+    const [mobile, setMobile] = useState(() => window.matchMedia('(max-width: 900px)').matches);
+    const [search, setSearch] = useState('');
+    const [closedGroups, setClosedGroups] = useState<string[]>([]);
+    const [tabs, setTabs] = useState<string[]>(pathname === '/' ? ['/'] : ['/', pathname]);
+    const toggleRef = useRef<HTMLButtonElement>(null);
     const items = navigation.filter(item => !item.permission || user?.permissions?.includes(item.permission));
-    const title = navigation.find(item => item.path === pathname)?.title ?? '账号与安全';
+    const current = navigation.find(item => item.path === pathname);
+    const visibleItems = items.filter(item => item.title.includes(search.trim()));
+    const groups = [...new Set(visibleItems.map(item => item.group))];
+    const visibleTabs = tabs.filter(path => items.some(item => item.path === path));
+
+    useEffect(() => {
+        const media = window.matchMedia('(max-width: 900px)');
+        function update() { setMobile(media.matches); setMobileOpen(false); }
+        media.addEventListener('change', update);
+        return () => media.removeEventListener('change', update);
+    }, []);
+
+    useEffect(() => {
+        if (navigation.some(item => item.path === pathname)) {
+            setTabs(previous => previous.includes(pathname) ? previous : [...previous, pathname]);
+        }
+        setMobileOpen(false);
+    }, [pathname]);
+
+    function toggleMenu() {
+        if (mobile) { setCollapsed(false); setMobileOpen(open => !open); }
+        else setCollapsed(value => !value);
+    }
+
+    function closeMobileMenu() {
+        setMobileOpen(false);
+        toggleRef.current?.focus();
+    }
+
+    function closeTab(path: string) {
+        const remaining = visibleTabs.filter(tab => tab !== path);
+        setTabs(previous => previous.filter(tab => tab !== path));
+        if (path === pathname) navigate(remaining.at(-1) ?? '/');
+    }
 
     async function logout() {
-        setLeaving(true);
-        setError(null);
+        setLeaving(true); setError(null);
         try { await signOut(); } catch (failure) { setError(failure); } finally { setLeaving(false); }
     }
 
-    return <div className="min-h-screen bg-canvas">
+    return <div className={`app-shell${collapsed ? ' is-collapsed' : ''}${mobileOpen ? ' is-menu-open' : ''}`}>
         <a href="#main-content" className="skip-link">跳至页面内容</a>
-        <aside className="fixed inset-y-0 left-0 z-20 hidden w-60 flex-col border-r border-line bg-white lg:flex">
-            <Link to="/" className="px-6 pt-8 pb-7" aria-label="BLM AI 工作台"><Brand /></Link>
-            <div className="mx-4 mb-7 flex items-center gap-3 rounded-lg border border-line px-3 py-3">
-                <span className="flex h-8 w-8 items-center justify-center rounded-md bg-surface text-xs font-semibold">BLM</span>
-                <div><p className="text-sm font-medium">企业工作空间</p><p className="mt-0.5 text-[11px] text-muted">Enterprise workspace</p></div>
+        <header className="app-navbar">
+            <Link to="/" className="app-brand-link" aria-label="BLM AI 中台工作台"><Brand /></Link>
+            <button ref={toggleRef} type="button" className="app-icon-button app-menu-toggle" aria-label="展开或收起菜单" aria-expanded={mobile ? mobileOpen : !collapsed} aria-controls="app-sidebar" onClick={toggleMenu}><Menu size={18} aria-hidden="true" /></button>
+            <nav className="app-breadcrumb" aria-label="当前位置"><Link to="/"><ArrowLeft size={14} aria-hidden="true" />返回</Link><span>/</span><span>{current?.group ?? '工作空间'}</span><span>/</span><span aria-current="page">{current?.title ?? '页面未找到'}</span></nav>
+            <div className="app-navbar-right"><span className="app-timezone">上海时区(GMT+0800)</span>
+                <Link to="/security" className="app-user" aria-label="查看账号与安全"><span className="app-avatar">{user?.display_name.slice(0, 1)}</span><span>{user?.display_name}</span></Link>
+                <Button variant="ghost" busy={leaving} onClick={() => void logout()} className="app-logout"><LogOut size={15} aria-hidden="true" /><span>退出</span></Button>
             </div>
-            <nav aria-label="主导航" className="flex-1 px-3">
-                {items.map((item, index) => <div key={item.path}>
-                    {(index === 0 || items[index - 1].group !== item.group) &&
-                        <p className={`px-3 pb-2 text-[11px] font-medium tracking-wider text-muted ${index ? 'mt-7' : ''}`}>{item.group}</p>}
-                    <NavLink to={item.path} end className={({ isActive }) =>
-                        `mb-1 flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition-colors ${isActive ? 'bg-brand-soft font-medium text-brand' : 'text-muted hover:bg-surface hover:text-ink'}`}>
-                        <item.icon size={18} strokeWidth={1.7} aria-hidden="true" />{item.title}
-                    </NavLink>
-                </div>)}
-            </nav>
-            <div className="m-4 rounded-lg bg-surface p-4">
-                <p className="text-xs font-medium text-ink">让每一次连接，都有价值。</p>
-                <p className="mt-2 text-xs leading-5 text-muted">从统一身份开始，连接团队的 AI 能力。</p>
-            </div>
-            <div className="border-t border-line p-4">
-                <Link to="/security" className="flex items-center gap-3 rounded-lg p-1 hover:bg-surface">
-                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-brand-soft text-sm font-semibold text-brand">{user?.display_name.slice(0, 1)}</span>
-                    <div className="min-w-0 flex-1"><p className="truncate text-sm font-medium">{user?.display_name}</p>
-                        <p className="mt-0.5 text-xs text-muted">{user?.admin ? '账号管理员' : '团队成员'}</p></div>
-                    <ArrowUpRight size={15} className="text-muted" aria-hidden="true" />
-                </Link>
-                <Button variant="ghost" busy={leaving} onClick={() => void logout()} className="mt-3 w-full !justify-start !px-1 text-xs">
-                    <LogOut size={15} aria-hidden="true" />退出登录
-                </Button>
-                <ErrorNotice error={error} />
-            </div>
+        </header>
+        <button type="button" className="app-menu-backdrop" aria-label="关闭导航菜单" onClick={closeMobileMenu} hidden={!mobileOpen} />
+        <aside id="app-sidebar" className="app-sidebar" aria-label="导航菜单" inert={mobile && !mobileOpen} onKeyDown={event => { if (event.key === 'Escape') closeMobileMenu(); }}>
+            <div className="app-menu-search"><label htmlFor="menu-search" className="sr-only">搜索菜单</label><input id="menu-search" placeholder="搜索菜单" value={search} onChange={event => setSearch(event.target.value)} /><Search size={13} aria-hidden="true" /></div>
+            <nav className="app-menu" aria-label="主导航">{groups.map(group => {
+                const open = search.trim() !== '' || !closedGroups.includes(group);
+                return <div key={group} className="app-menu-group"><button type="button" className="app-menu-group-title" aria-expanded={open} onClick={() => setClosedGroups(previous => previous.includes(group) ? previous.filter(value => value !== group) : [...previous, group])}><span>{group}</span><ChevronDown size={13} aria-hidden="true" className={open ? '' : 'is-closed'} /></button>
+                    {(open || collapsed) && visibleItems.filter(item => item.group === group).map(item => <NavLink key={item.path} to={item.path} end title={collapsed ? item.title : undefined} className={({ isActive }) => `app-menu-item${isActive ? ' is-active' : ''}`} onClick={() => setMobileOpen(false)}><item.icon size={16} strokeWidth={1.6} aria-hidden="true" /><span>{item.title}</span></NavLink>)}
+                </div>;
+            })}{!visibleItems.length && <p className="app-menu-empty">没有匹配的菜单</p>}</nav>
+            <button type="button" className="app-sidebar-collapse" onClick={toggleMenu} aria-label={collapsed ? '展开侧栏' : '收起侧栏'}>{collapsed ? <PanelLeftOpen size={16} aria-hidden="true" /> : <PanelLeftClose size={16} aria-hidden="true" />}<span>收起菜单</span></button>
         </aside>
-        <div className="lg:pl-60">
-            <header className="flex min-h-18 items-center justify-between gap-3 border-b border-line bg-white px-5 sm:px-9">
-                <div className="lg:hidden"><Link to="/" aria-label="BLM AI 工作台"><Brand /></Link></div>
-                <div className="hidden items-center gap-2 text-xs text-muted lg:flex">工作空间<ChevronRight size={13} aria-hidden="true" /><span className="text-ink">{title}</span></div>
-                <div className="flex items-center gap-3"><Badge>本地账号</Badge>
-                    <Link to="/security" className="rounded-md px-2 py-1 text-sm text-muted hover:text-ink" aria-label="账号与安全"><Settings2 size={18} aria-hidden="true" /></Link>
-                    <Button variant="ghost" busy={leaving} onClick={() => void logout()} className="!px-2 lg:hidden" aria-label="退出登录"><LogOut size={17} aria-hidden="true" /></Button>
-                </div>
-            </header>
-            <nav aria-label="移动端导航" className="flex gap-1 overflow-x-auto border-b border-line bg-white px-3 py-2 lg:hidden">
-                {items.map(item => <NavLink key={item.path} to={item.path} end className={({ isActive }) =>
-                    `shrink-0 rounded-md px-3 py-2 text-xs ${isActive ? 'bg-brand-soft font-medium text-brand' : 'text-muted'}`}>{item.title}</NavLink>)}
-            </nav>
-            <main id="main-content" tabIndex={-1} className="mx-auto max-w-[1440px] px-5 pt-8 pb-12 outline-none sm:px-9 lg:pt-10">
-                <div className="mb-4 lg:hidden"><ErrorNotice error={error} /></div>
-                <Outlet />
-            </main>
-            <footer className="mx-5 flex flex-wrap justify-between gap-2 border-t border-line py-5 text-[11px] text-muted sm:mx-9">
-                <span>BLM AI Platform · 统一的企业智能入口</span><span>v0.1 · 身份与服务基础能力</span>
-            </footer>
+        <div className="app-body"><nav className="app-tabbar" aria-label="已访问页面">{visibleTabs.map(path => {
+            const item = navigation.find(entry => entry.path === path);
+            return <span key={path} className={`app-tab${pathname === path ? ' is-active' : ''}`}><Link to={path} aria-current={pathname === path ? 'page' : undefined}>{item?.title}</Link>{path !== '/' && <button type="button" onClick={() => closeTab(path)} aria-label={`关闭${item?.title}页签`}><X size={12} aria-hidden="true" /></button>}</span>;
+        })}</nav>
+            <main id="main-content" tabIndex={-1} className="app-main"><ErrorNotice error={error} /><Outlet /></main>
         </div>
     </div>;
 }

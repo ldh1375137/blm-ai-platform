@@ -48,9 +48,9 @@ export function OrganizationPage() {
     return <>
         <PageHeader eyebrow="ORGANIZATION & ROLES" title="部门与角色" description="维护团队归属，明确每种角色能够执行的操作与数据范围。"
             action={<Button variant="secondary" busy={loading} disabled={pending} onClick={() => void load()}><RefreshCw size={15} aria-hidden="true" />刷新</Button>} />
-        <div className="mb-5 space-y-3"><ErrorNotice error={error} />{success && <p role="status" className="rounded-lg bg-brand-soft p-4 text-sm text-brand">{success}</p>}</div>
-        <Panel className="mb-7 p-6"><h2 className="mb-5 flex items-center gap-2 text-base font-semibold"><Building2 size={19} className="text-brand" aria-hidden="true" />部门目录</h2>
-            {canManage && <form onSubmit={event => void create(event)} className="mb-6"><fieldset disabled={pending || loading} className="flex flex-wrap items-end gap-4"><Field label="新部门名称" name="name" required maxLength={100} className="min-w-48 flex-1" placeholder="例如：运营部" /><Button type="submit" busy={pending}>创建部门</Button></fieldset></form>}
+        <div className="mb-5 space-y-3"><ErrorNotice error={error} />{success && <p role="status" className="rounded bg-brand-soft p-4 text-sm text-brand">{success}</p>}</div>
+        <Panel className="mb-4 p-4"><h2 className="mb-5 flex items-center gap-2 text-base font-semibold"><Building2 size={19} className="text-brand" aria-hidden="true" />部门目录</h2>
+            {canManage && <form onSubmit={event => void create(event)} className="mb-4"><fieldset disabled={pending || loading} className="flex flex-wrap items-end gap-4"><Field label="新部门名称" name="name" required maxLength={100} className="min-w-48 flex-1" placeholder="例如：运营部" /><Button type="submit" busy={pending}>创建部门</Button></fieldset></form>}
             <p className="mb-5 text-xs leading-6 text-muted">当前按平级部门管理。部门负责人只获得明确分配的部门范围；停用前须移出员工并解除负责人范围。</p>
             <div className="space-y-3">{departments.map(department => <DepartmentRow key={`${department.id}-${department.version}`} department={department} canManage={canManage} pending={pending || loading} mutate={mutate} />)}</div>
             {!departments.length && <p role="status" className="py-7 text-center text-sm text-muted">{loading ? '正在读取部门…' : error ? '部门读取失败，请刷新重试' : '当前范围暂无部门'}</p>}
@@ -71,10 +71,10 @@ function DepartmentRow({ department, canManage, pending, mutate }: {
         await mutate(() => api.updateDepartment(department.id, { name: String(values.get('name')),
             status: Number(values.get('status')), version: department.version }), '部门已更新。');
     }
-    if (!canManage) return <div className="flex items-center justify-between rounded-lg border border-line p-4"><span className="text-sm">{department.name}</span><Badge tone={department.status === 1 ? 'success' : 'warning'}>{department.status === 1 ? '启用' : '停用'}</Badge></div>;
-    return <form onSubmit={event => void submit(event)} className="rounded-lg border border-line p-4"><fieldset disabled={pending} className="flex flex-wrap items-end gap-4">
+    if (!canManage) return <div className="flex items-center justify-between rounded border border-line p-4"><span className="text-sm">{department.name}</span><Badge tone={department.status === 1 ? 'success' : 'warning'}>{department.status === 1 ? '启用' : '停用'}</Badge></div>;
+    return <form onSubmit={event => void submit(event)} className="rounded border border-line p-4"><fieldset disabled={pending} className="flex flex-wrap items-end gap-4">
         <Field label="部门名称" name="name" defaultValue={department.name} required maxLength={100} className="min-w-40 flex-1" />
-        <div><label htmlFor={`status-${department.id}`} className="mb-2 block text-sm font-medium">状态</label><select id={`status-${department.id}`} name="status" defaultValue={department.status} className="min-h-11 rounded-lg border border-line bg-white px-3 text-sm"><option value="1">启用</option><option value="0">停用</option></select></div>
+        <div><label htmlFor={`status-${department.id}`} className="ui-field-label">状态</label><select id={`status-${department.id}`} name="status" defaultValue={department.status} className="ui-select"><option value="1">启用</option><option value="0">停用</option></select></div>
         <Button type="submit" variant="secondary" busy={pending}>保存</Button>
     </fieldset></form>;
 }

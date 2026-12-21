@@ -14,7 +14,7 @@ export default defineConfig(({ mode }) => {
         plugins: [react(), tailwindcss()],
         server: {
             host: '127.0.0.1',
-            port: 5173,
+            port: 5137,
             strictPort: true,
             proxy: {
                 '^/api/v1/admin/deepseek(?:/|$)': { target: targets.platform, changeOrigin: false },
