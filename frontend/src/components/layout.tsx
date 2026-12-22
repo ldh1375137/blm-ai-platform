@@ -1,5 +1,5 @@
 import { computed, defineComponent, onBeforeUnmount, onMounted, ref, shallowRef, toRefs, watch } from 'vue';
-import { Activity, ArrowLeft, ArrowLeftRight, Boxes, Building2, ChevronDown, ClipboardList, LayoutDashboard, LogOut, Menu, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Search, Settings2, Users, X, ShieldCheck, BookOpen, KeyRound } from '@lucide/vue';
+import { ChartNoAxesCombined, Activity, ArrowLeft, ArrowLeftRight, Boxes, Building2, ChevronDown, ClipboardList, LayoutDashboard, LogOut, Menu, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Search, Settings2, Users, X, ShieldCheck, BookOpen, KeyRound } from '@lucide/vue';
 
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router';
 import { useAuth } from '../auth';
@@ -9,7 +9,7 @@ import { systemRead } from '../lib/api';
 import type { SystemMenu } from '../lib/api';
 import type { VNodeChild } from 'vue';
 const icons = { dashboard: LayoutDashboard, boxes: Boxes, users: Users, building: Building2, shield: ShieldCheck,
-    menu: Menu, book: BookOpen, audit: ClipboardList, activity: Activity, settings: Settings2, key: KeyRound, clipboard: ClipboardList };
+    menu: Menu, book: BookOpen, audit: ClipboardList, activity: Activity, chart: ChartNoAxesCombined, settings: Settings2, key: KeyRound, clipboard: ClipboardList };
 
 export const Layout = defineComponent(() => {
     const { user, signOut } = toRefs(useAuth());
@@ -45,7 +45,12 @@ export const Layout = defineComponent(() => {
         menuError.value = null;
         menuData.value = [];
         systemRead<SystemMenu[]>('navigation', controller.signal)
-            .then(data => { if (!controller.signal.aborted) menuData.value = data; })
+            .then(data => {
+                if (!controller.signal.aborted) {
+                    closedGroups.value = data.filter(item => item.kind !== 2).map(item => item.id);
+                    menuData.value = data;
+                }
+            })
             .catch(failure => { if (!controller.signal.aborted) menuError.value = failure; })
             .finally(() => { if (!controller.signal.aborted) menuLoading.value = false; });
         onCleanup(() => controller.abort());
@@ -85,7 +90,7 @@ export const Layout = defineComponent(() => {
             activeGroups.push(parentId);
             parentId = menuData.value.find(item => item.id === parentId)?.parent_id;
         }
-        closedGroups.value = menuData.value.filter(item => item.kind !== 2 && !activeGroups.includes(item.id)).map(item => item.id);
+        closedGroups.value = closedGroups.value.filter(id => !activeGroups.includes(id));
         if (items.value.some(item => item.path === pathname.value)) {
             tabs.value = tabs.value.includes(pathname.value) ? tabs.value : [...tabs.value, pathname.value];
         }
@@ -129,7 +134,7 @@ export const Layout = defineComponent(() => {
             <RouterLink to={homePath.value} class="app-brand-link" aria-label="BLM AI 中台首页"><Brand /></RouterLink>
             <button ref={toggleRef} type="button" class="app-icon-button app-menu-toggle" aria-label="展开或收起菜单" aria-expanded={mobile.value ? mobileOpen.value : !collapsed.value} aria-controls="app-sidebar" onClick={toggleMenu}><Menu size={18} aria-hidden="true" /></button>
             <nav class="app-breadcrumb" aria-label="当前位置"><RouterLink to={homePath.value}><ArrowLeft size={14} aria-hidden="true" />返回</RouterLink><span>/</span><span>{current.value?.group ?? '工作空间'}</span><span>/</span><span aria-current="page">{current.value?.title ?? '页面未找到'}</span></nav>
-            <div class="app-navbar-right"><span class="app-timezone">上海时区(GMT+0800)</span>
+            <div class="app-navbar-right">
                 <RouterLink to="/security" class="app-user" aria-label="查看个人资料"><span class="app-avatar">{user.value?.display_name.slice(0, 1)}</span><span>{user.value?.display_name}</span></RouterLink>
                 <Button variant="ghost" busy={leaving.value} onClick={() => void logout()} class="app-logout"><LogOut size={15} aria-hidden="true" /><span>退出</span></Button>
             </div>

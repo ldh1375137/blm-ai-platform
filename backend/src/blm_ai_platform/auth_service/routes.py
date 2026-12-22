@@ -16,8 +16,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from blm_ai_platform.auth_service.models import auth_department, auth_role, auth_user_department, feishu_identity, local_credential, platform_user
 from blm_ai_platform.auth_service.passwords import hash_password, verify_password
-from blm_ai_platform.auth_service.schemas import LoginInput
-from blm_ai_platform.auth_service.permissions import load_access
+from blm_ai_platform.auth_service.schemas import LoginInput, PasswordInput
+from blm_ai_platform.auth_service.permissions import audit_change, load_access, modification
 from blm_ai_platform.shared.browser_auth import BrowserPrincipal, protect_browser_request, session_cookie_name
 from blm_ai_platform.shared.db.dependencies import get_db_session
 from blm_ai_platform.shared.errors import AppError
@@ -183,13 +183,15 @@ async def profile(account: CurrentAccount, session: Database, request: Request):
         feishu_identity.c.app_id == settings.feishu_app_id,
         feishu_identity.c.tenant_key == settings.feishu_tenant_key,
     ))
+    local_exists = await session.scalar(sa.select(local_credential.c.id).where(local_credential.c.user_id == account.id))
+    password_available = account.local_status == 1 or (bool(feishu_enabled) and local_exists is None)
     return {
         "id": str(account.id), "username": account.username, "display_name": account.display_name,
         "status": account.status,
         "departments": [{"id": str(row["id"]), "name": row["name"], "status": row["status"],
                          "primary": row["id"] == account.department_id} for row in departments],
         "roles": [{"id": row["id"], "name": row["name"]} for row in roles],
-        "login_methods": (["账号密码"] if account.local_status == 1 else []) + (["企业飞书"] if feishu_enabled else []),
+        "login_methods": (["账号密码"] if password_available else []) + (["企业飞书"] if feishu_enabled else []),
     }
 
 
@@ -212,12 +214,67 @@ async def password_matches(password: str, account: Account | None) -> bool:
     )
 
 
+async def local_password_account(session: AsyncSession, account: Account | None, password: str) -> Account | None:
+    """锁定本人凭据；有效飞书员工首次使用同名密码时初始化摘要，不覆盖已有凭据"""
+    if account is None or account.status != 1 or account.credential_status != 1:
+        return account
+    current = (await session.execute(sa.select(platform_user.c.status, platform_user.c.session_version).where(
+        platform_user.c.id == account.id, platform_user.c.tenant_id == 0, platform_user.c.is_deleted == 0,
+    ).with_for_update())).mappings().one_or_none()
+    if current is None or current["status"] != 1 or current["session_version"] != account.session_version:
+        return None
+    credential = (await session.execute(sa.select(local_credential).where(
+        local_credential.c.user_id == account.id,
+    ).with_for_update())).mappings().one_or_none()
+    if credential is not None:
+        return account.model_copy(update={
+            "password_hash": SecretStr(credential["password_hash"]),
+            "local_status": credential["status"] if credential["tenant_id"] == 0 and not credential["is_deleted"] else 0,
+        })
+    if not secrets.compare_digest(password.encode("utf-8"), account.username.encode("utf-8")):
+        return account
+    digest = await anyio.to_thread.run_sync(hash_password, password, limiter=password_workers)
+    await session.execute(local_credential.insert().values(
+        id=secrets.randbelow(2**63 - 1) + 1, user_id=account.id, password_hash=digest, status=1,
+        create_user_id=account.id, create_user_name=account.username,
+        modify_user_id=account.id, modify_user_name=account.username,
+    ))
+    await audit_change(session, account, "auth:password:initialize", account.id, {"source": "feishu_default"})
+    return account.model_copy(update={"password_hash": SecretStr(digest), "local_status": 1})
+
+
 @router.post("/auth/local/login", summary="本地账号登录，使用HttpOnly Cookie保存会话")
 async def login(body: LoginInput, request: Request, response: Response, session: Database, redis: SessionStore) -> UserResponse:
     await limit_login(request, redis, body.username)
     account = await load_account(session, platform_user.c.username == body.username, settings=request.app.state.settings)
+    account = await local_password_account(session, account, body.password.get_secret_value())
     valid = await password_matches(body.password.get_secret_value(), account)
     if not valid or account is None or account.status != 1 or account.credential_status != 1 or account.local_status != 1:
         raise AppError(401, "invalid_credentials", "账号或密码错误，或账号不可用")
+    await session.commit()
     await establish_session(request, response, redis, account)
     return UserResponse.from_account(account)
+
+
+@router.post("/auth/local/password", summary="本人修改密码，保留当前会话并使其他旧会话失效", status_code=204)
+async def change_password(body: PasswordInput, account: CurrentAccount, request: Request, response: Response,
+                          session: Database, redis: SessionStore) -> None:
+    await limit_login(request, redis, account.username)
+    current = await local_password_account(session, account, body.current_password.get_secret_value())
+    valid = await password_matches(body.current_password.get_secret_value(), current)
+    if current is None or current.session_version != account.session_version:
+        raise AppError(409, "account_changed", "账号状态已变化，请重新登录")
+    if not valid or current.local_status != 1:
+        raise AppError(400, "invalid_current_password", "原密码不正确或密码登录已停用")
+    digest = await anyio.to_thread.run_sync(hash_password, body.new_password.get_secret_value(), limiter=password_workers)
+    await session.execute(local_credential.update().where(
+        local_credential.c.user_id == account.id, local_credential.c.tenant_id == 0, local_credential.c.is_deleted == 0,
+    ).values(password_hash=digest, password_changed_at=sa.func.utc_timestamp(),
+             session_version=local_credential.c.session_version + 1,
+             lock_version=local_credential.c.lock_version + 1, **modification(account)))
+    await session.execute(platform_user.update().where(platform_user.c.id == account.id).values(
+        session_version=platform_user.c.session_version + 1, lock_version=platform_user.c.lock_version + 1,
+        **modification(account)))
+    await audit_change(session, account, "auth:password:change", account.id, {"other_sessions_revoked": True})
+    await session.commit()
+    await establish_session(request, response, redis, account.model_copy(update={"session_version": account.session_version + 1}))

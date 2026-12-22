@@ -1,13 +1,16 @@
 import { defineComponent, ref, toRefs, watch } from 'vue';
 
 import { useAuth } from '../auth';
-import { api, type Paged, type UsageAttempt } from '../lib/api';
+import { api, type Paged, type ModelCurrency, type UsageAttempt } from '../lib/api';
+import { UsageTrends } from '../components/usage-trends';
 import { Badge, Button, ErrorNotice, Field, PageHeader, Panel, Modal } from '../components/ui';
 import { AccessPagination, shanghaiTime } from '../components/model-access';
 
 export const ModelUsagePage = defineComponent((props: { team?: boolean }) => {
     const { user } = toRefs(useAuth());
     const admin = ref(!!props.team && !!user.value?.admin);
+    const days = ref<7 | 30>(7);
+    const currency = ref<ModelCurrency>('CNY');
     const page = ref(1);
     const data = ref<Paged<UsageAttempt> | null>(null);
     const selected = ref<UsageAttempt | null>(null);
@@ -15,12 +18,12 @@ export const ModelUsagePage = defineComponent((props: { team?: boolean }) => {
     const loading = ref(false);
     const error = ref<unknown>(null);
     const revision = ref(0);
-    watch(() => [admin.value, page.value, revision.value], (_value, _previous, onCleanup) => {
+    watch(() => [admin.value, page.value, revision.value, days.value, currency.value], (_value, _previous, onCleanup) => {
         const controller = new AbortController();
         loading.value = true;
         error.value = null;
         data.value = null;
-        api.modelUsage(props.team ? (user.value?.admin ? 'company' : 'department') : admin.value ? 'company' : 'self', page.value, controller.signal).then((value => { if (!controller.signal.aborted) data.value = value; })).catch(failure => { if (!controller.signal.aborted) error.value = failure; }).finally(() => { if (!controller.signal.aborted) loading.value = false; });
+        api.modelUsage(props.team ? (user.value?.admin ? 'company' : 'department') : admin.value ? 'company' : 'self', page.value, controller.signal, props.team ? days.value : undefined, props.team ? currency.value : undefined).then((value => { if (!controller.signal.aborted) data.value = value; })).catch(failure => { if (!controller.signal.aborted) error.value = failure; }).finally(() => { if (!controller.signal.aborted) loading.value = false; });
         onCleanup(() => controller.abort());
     }, { immediate: true, flush: 'post' });
     async function reconcile(event: SubmitEvent) {
@@ -33,6 +36,8 @@ export const ModelUsagePage = defineComponent((props: { team?: boolean }) => {
         return <>
         <PageHeader eyebrow="MODEL USAGE" title={props.team ? '员工用量' : '用量记录'} description={props.team && !user.value?.admin ? '展示明确管理部门的员工调用元数据与估算成本。' : '展示调用元数据与估算成本，不保存提示词或回答。未确认消耗保留预占，需依据厂商记录核对。'} action={<Button type="button" variant="secondary" disabled={busy.value} busy={loading.value} onClick={() => revision.value = revision.value + 1}>刷新</Button>} />
         {!props.team && user.value?.admin && <div class="mb-3 flex gap-2"><Button type="button" variant={admin.value ? 'secondary' : 'primary'} disabled={busy.value} onClick={() => { admin.value = false; page.value = 1; selected.value = null; }}>我的用量</Button><Button type="button" variant={admin.value ? 'primary' : 'secondary'} disabled={busy.value} onClick={() => { admin.value = true; page.value = 1; selected.value = null; }}>公司用量与核对</Button></div>}
+        {props.team && <UsageTrends scope={user.value?.admin ? 'company' : 'department'} mode="usage" days={days.value} currency={currency.value} revision={revision.value} onChange={(value, unit) => { days.value = value; currency.value = unit; page.value = 1; }} />}
+        {props.team && <h2 class="mb-3 text-sm font-semibold">调用明细 · 近 {days.value} 天 · {currency.value}</h2>}
         <ErrorNotice error={error.value} /><Panel><div class="table-scroll"><table class="ui-table min-w-[1100px]"><caption class="sr-only">模型调用用量</caption><thead><tr>{['序号', '调用编号', '员工ID', '模型ID', '输入 / 输出Token', '原始预占', '估算成本', '时间', '状态', '操作'].map(title => <th key={title}>{title}</th>)}</tr></thead><tbody>
             {data.value?.items.map((item, index) => <tr key={item.id}><td>{(page.value - 1) * 20 + index + 1}</td><td title={item.error_code}>{item.id}</td><td>{item.user_id}</td><td>{item.product_id}</td><td>{item.prompt_tokens} / {item.completion_tokens}</td><td>{item.reserved_amount} {item.currency}</td><td>{item.status === 'pending_reconciliation' ? '待确认' : `${item.cost_amount} ${item.currency}`}</td><td>{shanghaiTime(item.created_at)}</td><td><Badge tone={item.status === 'pending_reconciliation' ? 'warning' : 'success'}>{{ pending_reconciliation: '进行中 / 待核对', settled: '已结算', reconciled: '已核对' }[item.status]}</Badge></td><td>{user.value?.admin && (props.team || admin.value) && item.status === 'pending_reconciliation' && <Button type="button" variant="ghost" disabled={busy.value} onClick={() => selected.value = item}>核对</Button>}</td></tr>)}
             {!data.value?.items.length && <tr><td colspan={10} class="text-center">{loading.value ? '正在加载…' : error.value ? '读取失败，请重试' : '暂无调用记录'}</td></tr>}

@@ -126,6 +126,10 @@ export interface UsageAttempt {
     reserved_amount: string; cost_amount: string; prompt_tokens: number; completion_tokens: number;
     error_code: string; version: number; created_at: string;
 }
+export interface UsageTrend {
+    days: 7 | 30; currency: ModelCurrency; timezone: string;
+    points: { date: string; calls: number; input_tokens: number; output_tokens: number; cost: string; cumulative_cost: string; pending: string; pending_calls: number }[];
+}
 export interface InvocationBudget {
     id: string; scope: 2 | 3; subject_id: string; currency: ModelCurrency; monthly_limit: string; status: number; version: number;
 }
@@ -222,7 +226,8 @@ export const api = {
         return request<Paged<EmployeeKey>>(`/api/v1/admin/virtual-keys?${params}`, { signal });
     },
     adminRevokeVirtualKey: (id: string, body: { version: number; reason: string }) => request<void>(`/api/v1/admin/virtual-keys/${encodeURIComponent(id)}/revoke`, { method: 'POST', body: JSON.stringify(body) }),
-    modelUsage: (scope: 'self' | 'company' | 'department', page: number, signal?: AbortSignal) => request<Paged<UsageAttempt>>(`/api/v1/${scope === 'company' ? 'admin/' : scope === 'department' ? 'department/' : ''}model-usage?page=${page}`, { signal }),
+    usageTrend: (scope: 'company' | 'department', days: 7 | 30, currency: ModelCurrency, signal?: AbortSignal) => request<UsageTrend>(`/api/v1/${scope === 'company' ? 'admin' : 'department'}/model-usage/trend?days=${days}&currency=${currency}`, { signal }),
+    modelUsage: (scope: 'self' | 'company' | 'department', page: number, signal?: AbortSignal, days?: 7 | 30, currency?: ModelCurrency) => request<Paged<UsageAttempt>>(`/api/v1/${scope === 'company' ? 'admin/' : scope === 'department' ? 'department/' : ''}model-usage?page=${page}${days ? `&days=${days}&currency=${currency}` : ''}`, { signal }),
     reconcileUsage: (id: string, body: { version: number; cost_amount: string; reason: string }) => request<void>(`/api/v1/admin/model-usage/${encodeURIComponent(id)}/reconcile`, { method: 'POST', body: JSON.stringify(body) }),
     invocationBudgets: (page: number, signal?: AbortSignal) => request<{ items: InvocationBudget[] }>('/api/v1/admin/invocation-budgets?page=' + page, { signal }),
     saveInvocationBudget: (body: Omit<InvocationBudget, 'id'> & { reason: string }) => request<void>('/api/v1/admin/invocation-budgets', { method: 'PUT', body: JSON.stringify(body) }),
@@ -244,6 +249,9 @@ export const api = {
     }>('/api/v1/auth/feishu/qr/poll', { method: 'POST', body: JSON.stringify({ challenge_id }), signal }),
     feishuQrCancel: (challenge_id: string) => request('/api/v1/auth/feishu/qr/cancel', {
         method: 'POST', body: JSON.stringify({ challenge_id }), keepalive: true,
+    }),
+    changePassword: (current_password: string, new_password: string) => request<void>('/api/v1/auth/local/password', {
+        method: 'POST', body: JSON.stringify({ current_password, new_password }),
     }),
     logout: () => request<void>('/api/v1/auth/logout', { method: 'POST' }),
     users: (page: number, usernamePrefix: string, departmentId: string, signal?: AbortSignal) => {

@@ -14,10 +14,11 @@ ROUTES = {
     "/roles": "system:role:manage", "/menus": "system:menu:manage", "/dictionaries": "system:dict:manage",
     "/identity-audits": "audit:read", "/services": "model:manage",
 }
-ICONS = ["dashboard", "boxes", "users", "building", "shield", "menu", "book", "audit", "activity", "settings", "key", "clipboard"]
+ICONS = ["dashboard", "boxes", "users", "building", "shield", "menu", "book", "audit", "activity", "settings", "key", "clipboard", "chart"]
 DEFAULT_MENUS = [
     (10, 0, "工作空间", "", "dashboard", 1, 10),
     (20, 0, "资源管理", "", "boxes", 1, 20),
+    (50, 0, "用量与成本", "", "chart", 1, 25),
     (30, 0, "系统管理", "", "settings", 1, 30),
     (40, 0, "个人中心", "", "users", 1, 40),
     (101, 10, "工作台", "/", "dashboard", 2, 10),
@@ -27,9 +28,9 @@ DEFAULT_MENUS = [
     (201, 20, "模型接入", "/models", "boxes", 2, 10),
     (202, 20, "模型发布", "/model-publishing", "boxes", 2, 20),
     (203, 20, "使用审批", "/approvals", "clipboard", 2, 30),
-    (204, 20, "预算费率", "/invocation-settings", "settings", 2, 40),
+    (204, 50, "预算费率", "/invocation-settings", "settings", 2, 20),
     (205, 20, "工具技能", "/tools", "settings", 2, 50),
-    (206, 20, "员工用量", "/team-usage", "activity", 2, 60),
+    (206, 50, "员工用量", "/team-usage", "activity", 2, 10),
     (207, 20, "员工密钥", "/employee-keys", "key", 2, 70),
     (301, 30, "用户管理", "/accounts", "users", 2, 10),
     (302, 30, "部门管理", "/organization", "building", 2, 20),

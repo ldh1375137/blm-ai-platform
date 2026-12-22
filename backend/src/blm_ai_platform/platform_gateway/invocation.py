@@ -558,12 +558,67 @@ async def unsupported_responses(identity: KeyIdentity):
     raise AppError(501, "responses_not_available", "当前仅支持非流式纯文本Chat Completions，尚未支持Responses")
 
 
-async def usage_page(actor, session, page, *, admin, department_ids=None):
+def usage_conditions(actor, *, admin, department_ids=None, days=None, currency=None):
     conditions = [common_filter(usage_attempt)]
     if department_ids is not None:
         conditions.append(usage_attempt.c.department_id.in_(department_ids))
     elif not admin:
         conditions.append(usage_attempt.c.user_id == int(actor.id))
+    if currency:
+        conditions.append(usage_attempt.c.currency == CURRENCIES[currency])
+    if days:
+        today = (now_utc() + timedelta(hours=8)).date()
+        start = datetime.combine(today - timedelta(days=days - 1), datetime.min.time()) - timedelta(hours=8)
+        end = datetime.combine(today + timedelta(days=1), datetime.min.time()) - timedelta(hours=8)
+        conditions.extend([usage_attempt.c.create_date >= start, usage_attempt.c.create_date < end])
+    return conditions
+
+
+async def usage_trend(actor, session, days, currency, *, department_ids=None):
+    conditions = usage_conditions(actor, admin=True, department_ids=department_ids, days=days, currency=currency)
+    day = sa.func.date(sa.func.date_add(usage_attempt.c.create_date, sa.text("INTERVAL 8 HOUR")))
+    settled = usage_attempt.c.status.in_([2, 3])
+    rows = (await session.execute(sa.select(
+        day.label("day"), sa.func.count().label("calls"),
+        sa.func.sum(usage_attempt.c.prompt_tokens).label("input_tokens"),
+        sa.func.sum(usage_attempt.c.completion_tokens).label("output_tokens"),
+        sa.func.sum(sa.case((settled, usage_attempt.c.cost_amount), else_=0)).label("cost"),
+        sa.func.sum(sa.case((usage_attempt.c.status == 1, usage_attempt.c.reserved_amount), else_=0)).label("pending"),
+        sa.func.sum(sa.case((usage_attempt.c.status == 1, 1), else_=0)).label("pending_calls"),
+    ).where(*conditions).group_by(day))).mappings().all()
+    by_day = {str(row["day"]): row for row in rows}
+    today = (now_utc() + timedelta(hours=8)).date()
+    points = []
+    cumulative = Decimal(0)
+    for offset in range(days):
+        date = str(today - timedelta(days=days - 1 - offset))
+        row = by_day.get(date, {})
+        cost = Decimal(row.get("cost", 0))
+        cumulative += cost
+        points.append(dict(date=date, calls=int(row.get("calls", 0)),
+            input_tokens=int(row.get("input_tokens", 0)), output_tokens=int(row.get("output_tokens", 0)),
+            cost=str(cost), cumulative_cost=str(cumulative), pending=str(row.get("pending", 0)),
+            pending_calls=int(row.get("pending_calls", 0))))
+    return dict(days=days, currency=currency, timezone="Asia/Shanghai", points=points)
+
+
+@router.get("/admin/model-usage/trend", summary="公司近7或30天按日统计，成本按币种分别汇总")
+async def company_usage_trend(actor: Administrator, session: Database,
+                              days: Literal["7", "30"] = "7", currency: Literal["CNY", "USD"] = "CNY"):
+    return await usage_trend(actor, session, int(days), currency)
+
+
+@router.get("/department/model-usage/trend", summary="管理部门近7或30天按日统计")
+async def department_usage_trend(actor: Employee, session: Database,
+                                 days: Literal["7", "30"] = "7", currency: Literal["CNY", "USD"] = "CNY"):
+    if 2 not in actor.role_ids or not actor.managed_department_ids:
+        raise AppError(403, "department_usage_forbidden", "仅部门负责人可查看管理部门员工用量")
+    return await usage_trend(actor, session, int(days), currency,
+                             department_ids=[int(value) for value in actor.managed_department_ids])
+
+
+async def usage_page(actor, session, page, *, admin, department_ids=None, days=None, currency=None):
+    conditions = usage_conditions(actor, admin=admin, department_ids=department_ids, days=days, currency=currency)
     total = await session.scalar(sa.select(sa.func.count()).select_from(usage_attempt).where(*conditions))
     rows = (await session.execute(sa.select(usage_attempt).where(*conditions).order_by(
         usage_attempt.c.create_date.desc(), usage_attempt.c.id.desc())
@@ -583,15 +638,17 @@ async def my_usage(actor: Employee, session: Database, page: Page = 1):
 
 
 @router.get("/admin/model-usage", summary="管理员查询公司用量与待核对调用")
-async def company_usage(actor: Administrator, session: Database, page: Page = 1):
-    return await usage_page(actor, session, page, admin=True)
+async def company_usage(actor: Administrator, session: Database, page: Page = 1,
+                        days: Literal["7", "30"] | None = None, currency: Literal["CNY", "USD"] | None = None):
+    return await usage_page(actor, session, page, admin=True, days=int(days) if days is not None else None, currency=currency)
 
 
 @router.get("/department/model-usage", summary="部门负责人查询明确管理部门的员工用量")
-async def department_usage(actor: Employee, session: Database, page: Page = 1):
+async def department_usage(actor: Employee, session: Database, page: Page = 1,
+                           days: Literal["7", "30"] | None = None, currency: Literal["CNY", "USD"] | None = None):
     if 2 not in actor.role_ids or not actor.managed_department_ids:
         raise AppError(403, "department_usage_forbidden", "仅部门负责人可查看管理部门员工用量")
-    return await usage_page(actor, session, page, admin=False,
+    return await usage_page(actor, session, page, admin=False, days=int(days) if days is not None else None, currency=currency,
                             department_ids=[int(value) for value in actor.managed_department_ids])
 
 

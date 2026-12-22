@@ -3,10 +3,13 @@ import { computed, defineComponent, ref, toRefs, watch } from 'vue';
 import { RouterLink } from 'vue-router';
 import { useAuth } from '../auth';
 import { api, type InvocationBudget, type InvocationPrice, type ModelCurrency } from '../lib/api';
+import { UsageTrends } from '../components/usage-trends';
 import { Button, ErrorNotice, Field, PageHeader, Panel, Modal } from '../components/ui';
 
 export const InvocationSettingsPage = defineComponent(() => {
     const { user } = toRefs(useAuth());
+    const days = ref<7 | 30>(7);
+    const currency = ref<ModelCurrency>('CNY');
     const tab = ref<'budgets' | 'prices'>('budgets');
     const budgets = ref<InvocationBudget[]>([]);
     const prices = ref<InvocationPrice[]>([]);
@@ -46,6 +49,8 @@ export const InvocationSettingsPage = defineComponent(() => {
         if (!user.value?.admin) return <Panel class="p-4">仅平台管理员可以配置预算与费率。</Panel>;
         return <>
         <PageHeader eyebrow="INVOCATION SETTINGS" title="预算费率" description="员工调用前须显式配置部门、个人预算及路由估算费率。不预设金额，不宣称已证明严格费用上界。" action={<RouterLink to="/model-publishing" class="ui-button ui-button--secondary">模型发布与公司预算</RouterLink>} />
+        <UsageTrends scope="company" mode="cost" days={days.value} currency={currency.value} revision={revision.value} onChange={(value, unit) => { days.value = value; currency.value = unit; }} />
+        <h2 class="mb-3 text-sm font-semibold">当前预算与费率配置</h2>
         <div class="mb-3 flex gap-2">{(['budgets', 'prices'] as const).map(value => <Button type="button" key={value} disabled={busy.value} variant={tab.value === value ? 'primary' : 'secondary'} onClick={() => { tab.value = value; page.value = 1; budget.value = null; price.value = null; success.value = ''; }}>{value === 'budgets' ? '部门与员工预算' : '发布版本费率'}</Button>)}</div>
         <ErrorNotice error={error.value} />{success.value && <p role="status" class="mb-3 p-3 text-sm text-brand">{success.value}</p>}
         <Panel class="mb-3"><div class="table-scroll"><table class="ui-table min-w-[850px]"><caption class="sr-only">调用配置</caption><thead><tr>{['序号', '主体 / 路由ID', '范围 / 每百万输入输出费率', '月度上限 / 单次预占', '币种', '状态', '操作'].map(title => <th key={title}>{title}</th>)}</tr></thead><tbody>

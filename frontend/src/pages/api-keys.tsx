@@ -66,7 +66,7 @@ export const ApiKeysPage = defineComponent(() => {
         {qrOpen.value && <Modal title="飞书扫码验证本人身份" busy={busy.value} onClose={() => qrOpen.value = false}><FeishuQrLogin returnTo="/api-keys" purpose="key_reveal" onVerified={proof => void reveal(proof)} /></Modal>}
         {operation.value === 'issue' && <Modal title={info.value?.key ? "轮换个人 Key" : "领取个人 Key"} busy={busy.value} error={error.value} onClose={() => operation.value = null}><form onSubmit={event => void issue(event)} class="space-y-4"><fieldset disabled={!info.value || busy.value} class="space-y-4">
             <h2 class="text-sm font-semibold">{info.value?.key ? '轮换个人 Key' : '首次领取'}</h2>
-            <Field label="有效期至（上海时区）" type="date" name="valid_until" required hint="有效期需晚于当前时间且不超过366天。轮换立即使旧 Key 失效，不清空当月用量。" />
+            <Field label="有效期至" type="date" name="valid_until" required hint="有效期需晚于当前时间且不超过366天。轮换立即使旧 Key 失效，不清空当月用量。" />
             <label class="flex items-center gap-2 text-sm"><input type="checkbox" required />我已了解轮换会立即替换旧 Key；新 Key 可经本人飞书扫码再次查看。</label>
             <div class="flex flex-wrap gap-2"><Button type="submit" busy={busy.value}>{info.value?.key ? '立即轮换' : '领取个人 Key'}</Button>
                 <Button type="button" variant="secondary" onClick={() => { command.value = null; secret.value = null; message.value = ''; error.value = null; void api.virtualKey().then((value => { info.value = value; })).catch((value => { error.value = value; })); }}>重新读取 / 开始新操作</Button></div>
