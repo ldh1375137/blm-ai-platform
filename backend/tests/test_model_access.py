@@ -34,6 +34,7 @@ from blm_ai_platform.shared.browser_auth import BrowserPrincipal
 from blm_ai_platform.shared.db.schema import EXPECTED_SCHEMA_REVISION
 from blm_ai_platform.shared.db.connection import create_mysql_engine
 from blm_ai_platform.shared.errors import AppError
+from blm_ai_platform.shared.clients import KeyOwnerInfo
 from blm_ai_platform.shared.settings import MySQLSettings, ServiceSettings
 
 
@@ -118,6 +119,14 @@ class FixtureIdentityClient:
         if user_id in self.disabled or user_id not in self.people:
             raise AppError(409, "applicant_unavailable", "申请人不可用")
         return self.people[user_id]
+
+    async def get_key_owners(self, cookie, user_ids):
+        person = await self.get_browser_principal(cookie)
+        if not person.admin:
+            raise AppError(403, "administrator_required", "需要管理员")
+        return [KeyOwnerInfo(user_id=str(user_id), username=self.people[user_id].username,
+            display_name=self.people[user_id].display_name, status=1, department_name="测试部门")
+            for user_id in user_ids if user_id in self.people]
 
 
 @unittest.skipUnless(os.environ.get("BLM_ACCESS_TEST_MYSQL"), "需显式提供隔离测试MySQL管理配置")

@@ -3,7 +3,7 @@
 import asyncio
 
 import httpx
-from pydantic import BaseModel, SecretStr, ValidationError
+from pydantic import BaseModel, SecretStr, TypeAdapter, ValidationError
 
 from blm_ai_platform.shared.context import request_context
 from blm_ai_platform.shared.browser_auth import BrowserPrincipal, session_cookie_name
@@ -17,6 +17,14 @@ class ServiceInfo(BaseModel):
 
     service: ServiceName
     version: str
+
+
+class KeyOwnerInfo(BaseModel):
+    user_id: str
+    username: str
+    display_name: str
+    status: int
+    department_name: str
 
 
 class InternalServiceClient:
@@ -111,3 +119,42 @@ class InternalServiceClient:
         if principal.id != str(user_id):
             raise AppError(502, "invalid_identity_response", "身份服务返回主体不一致")
         return principal
+
+    async def consume_key_reveal(self, session_cookie: SecretStr, proof: str, user_id: int) -> None:
+        """一次性消费飞书扫码凭证，认证服务同时复核浏览器会话与员工ID"""
+        target = "auth-service"
+        token = issue_service_token(self.settings, target, frozenset({"auth:session:inspect"}))
+        headers = {"Authorization": f"Bearer {token}",
+                   "Cookie": f"{session_cookie_name(self.settings.environment)}={session_cookie.get_secret_value()}"}
+        context = request_context.get()
+        if context:
+            headers.update({"X-Request-ID": context.request_id, "X-Trace-ID": context.trace_id})
+        url = str(self.settings.internal_targets[target].url).rstrip("/") + "/internal/v1/auth/session/key-reveal"
+        try:
+            async with asyncio.timeout(self.settings.internal_timeout_seconds):
+                response = await self.client.post(url, headers=headers, json={"proof": proof, "user_id": user_id},
+                                                  follow_redirects=False)
+        except (httpx.RequestError, TimeoutError):
+            raise AppError(503, "identity_service_unavailable", "身份服务暂时不可用") from None
+        if response.status_code != 204:
+            raise AppError(403, "key_reveal_verification_required", "飞书扫码验证已失效，请重新扫码")
+
+    async def get_key_owners(self, session_cookie: SecretStr, user_ids: list[int]) -> list[KeyOwnerInfo]:
+        """批量读取当前页员工信息，平台不直接访问认证表"""
+        target = "auth-service"
+        token = issue_service_token(self.settings, target, frozenset({"auth:session:inspect"}))
+        headers = {"Authorization": f"Bearer {token}",
+                   "Cookie": f"{session_cookie_name(self.settings.environment)}={session_cookie.get_secret_value()}"}
+        url = str(self.settings.internal_targets[target].url).rstrip("/") + "/internal/v1/auth/session/key-owners"
+        try:
+            async with asyncio.timeout(self.settings.internal_timeout_seconds):
+                response = await self.client.post(url, headers=headers, json={"user_ids": user_ids},
+                                                  follow_redirects=False)
+        except (httpx.RequestError, TimeoutError):
+            raise AppError(503, "identity_service_unavailable", "员工资料服务暂时不可用") from None
+        if response.status_code != 200:
+            raise AppError(503, "identity_service_unavailable", "无法读取员工密钥所属人资料")
+        try:
+            return TypeAdapter(list[KeyOwnerInfo]).validate_json(response.content)
+        except ValidationError:
+            raise AppError(502, "invalid_identity_response", "员工资料服务返回格式异常") from None

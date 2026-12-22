@@ -26,6 +26,7 @@ virtual_key = sa.Table(
     column("user_id", sa.BigInteger, "员工ID"),
     column("public_id", sa.String(300), "非秘密定位ID，32位小写十六进制", ""),
     column("secret_digest", sa.String(300), "完整个人Key的SHA256摘要，不存明文", ""),
+    sa.Column("secret_ciphertext", sa.Text, nullable=True, comment="加密个人Key；旧Key无密文须轮换后才能再次查看"),
     column("status", sa.Integer, "状态：1=有效/2=撤销", "1"),
     column("valid_until", sa.DateTime, "有效期UTC", sa.text("'1970-01-01 00:00:00'")),
     *audit_columns(), comment="个人模型调用凭据，仅允许models:invoke，不授予管理权限",

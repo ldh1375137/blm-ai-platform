@@ -5,13 +5,16 @@ import hashlib
 import json
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from starlette.requests import Request
 
 import httpx
 
 import test_feishu_auth
 from test_system_management import MemorySessions
 from blm_ai_platform.auth_service import feishu_qr
+from blm_ai_platform.auth_service import internal
 from blm_ai_platform.shared.errors import AppError
 
 
@@ -34,9 +37,12 @@ class FeishuQrTests(unittest.IsolatedAsyncioTestCase):
             "verification_uri_complete": "https://accounts.feishu.cn/oauth/verify?user_code=TEST-CODE",
             "expires_in": 600, "interval": 5}
 
-    async def begin(self):
-        with patch.object(feishu_qr, "device_request", new=AsyncMock(return_value=self.device)):
-            response = await self.client.post("/api/v1/auth/feishu/qr/start", json={"return_to": "/organization"}, headers=self.headers)
+    async def begin(self, purpose="login"):
+        if purpose == "key_reveal":
+            self.client.cookies.set("blm_session", "s" * 43)
+        with patch.object(feishu_qr, "device_request", new=AsyncMock(return_value=self.device)), \
+             patch.object(feishu_qr, "current_account", new=AsyncMock(return_value=self.account)):
+            response = await self.client.post("/api/v1/auth/feishu/qr/start", json={"return_to": "/organization", "purpose": purpose}, headers=self.headers)
         self.assertEqual(response.status_code, 200, response.text)
         self.challenge = response.json()["challenge_id"]
         self.key = "fixture:feishu-qr:" + hashlib.sha256((self.client.cookies["blm_feishu_qr"] + ":" + self.challenge).encode()).hexdigest()
@@ -44,6 +50,44 @@ class FeishuQrTests(unittest.IsolatedAsyncioTestCase):
 
     async def poll(self):
         return await self.client.post("/api/v1/auth/feishu/qr/poll", json={"challenge_id": self.challenge}, headers=self.headers)
+
+    async def test_key_reveal_same_employee_proof_is_bound_to_session_and_consumed_once(self):
+        await self.begin("key_reveal")
+        self.session.scalar.return_value = self.account.id
+        identity = SimpleNamespace(tenant_key="fixture", open_id="ou_fixture")
+        profile = SimpleNamespace(status=SimpleNamespace(is_activated=True, is_frozen=False, is_resigned=False, is_exited=False))
+        with patch.object(feishu_qr, "current_account", new=AsyncMock(return_value=self.account)), \
+             patch.object(feishu_qr, "device_request", new=AsyncMock(return_value={"access_token": "fixture-token"})), \
+             patch.object(feishu_qr, "profile_from_token", new=AsyncMock(return_value=(identity, profile, []))), \
+             patch.object(feishu_qr, "establish_session", new=AsyncMock()) as establish:
+            response = await self.poll()
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["status"], "verified")
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        establish.assert_not_awaited()
+        proof = response.json()["proof"]
+        request = Request({"type": "http", "headers": [(b"cookie", ("blm_session=" + "s" * 43).encode())], "app": self.app})
+        body = internal.KeyRevealProof(proof=proof, user_id=self.account.id)
+        await internal.consume_key_reveal(body, self.account, request, self.redis)
+        with self.assertRaises(AppError):
+            await internal.consume_key_reveal(body, self.account, request, self.redis)
+
+    async def test_key_reveal_rejects_another_employee_and_changed_browser_session(self):
+        for changed_session in (False, True):
+            await self.begin("key_reveal")
+            self.session.scalar.return_value = self.account.id + 1
+            identity = SimpleNamespace(tenant_key="fixture", open_id="ou_other")
+            profile = SimpleNamespace(status=SimpleNamespace(is_activated=True, is_frozen=False, is_resigned=False, is_exited=False))
+            if changed_session:
+                self.client.cookies.set("blm_session", "t" * 43)
+            with patch.object(feishu_qr, "current_account", new=AsyncMock(return_value=self.account)), \
+                 patch.object(feishu_qr, "device_request", new=AsyncMock(return_value={"access_token": "fixture-token"})) as remote, \
+                 patch.object(feishu_qr, "profile_from_token", new=AsyncMock(return_value=(identity, profile, []))):
+                response = await self.poll()
+            self.assertEqual(response.status_code, 403, response.text)
+            self.assertNotIn("proof", response.json())
+            if changed_session:
+                remote.assert_not_awaited()
 
     async def test_start_keeps_device_code_server_side_and_sets_http_only_cookie(self):
         response = await self.begin()

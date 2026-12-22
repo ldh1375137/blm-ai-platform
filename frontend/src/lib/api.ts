@@ -9,6 +9,13 @@ export interface User {
     managed_department_ids: string[];
 }
 
+export interface PersonalProfile {
+    id: string; username: string; display_name: string; status: number;
+    departments: { id: string; name: string; status: number; primary: boolean }[];
+    roles: { id: number; name: string }[];
+    login_methods: string[];
+}
+
 export interface ManagedUser {
     id: string;
     username: string;
@@ -106,7 +113,12 @@ export interface ModelDecisionInput {
 
 export interface VirtualKeyInfo {
     version: number;
-    key: { id: string; public_id: string; status: 'active' | 'revoked' | 'expired'; valid_until: string; scope: string } | null;
+    key: { id: string; public_id: string; status: 'active' | 'revoked' | 'expired'; valid_until: string; scope: string; retrievable: boolean } | null;
+}
+export interface EmployeeKey {
+    user_id: string; version: number; key: NonNullable<VirtualKeyInfo['key']>;
+    employee: { username: string; display_name: string; status: number; department_name: string } | null;
+    created_at: string; last_used_at: string | null;
 }
 export interface UsageAttempt {
     id: string; user_id: string; department_id: string; product_id: string; route_id: string; request_key: string;
@@ -120,6 +132,15 @@ export interface InvocationBudget {
 export interface InvocationPrice {
     id: string; route_id: string; currency: ModelCurrency; input_per_million: string; output_per_million: string;
     reserve_per_call: string; max_output_tokens: number; status: number; source: string; version: number;
+}
+
+export interface KeyTestContext {
+    remaining_amount: string; reserve_per_call: string; currency: ModelCurrency; max_tokens: number;
+}
+export interface KeyTestResult {
+    id: string; model: string; choices: { message: { content: string }; finish_reason: string }[];
+    usage: { prompt_tokens: number; completion_tokens: number; total_tokens: number };
+    estimated_cost: string | null; currency: string | null;
 }
 
 export class ApiError extends Error {
@@ -170,30 +191,56 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
 }
 
 export const api = {
+    keyTestContext: (model: string, signal?: AbortSignal) => request<KeyTestContext>(`/api/v1/virtual-key/test-context?model=${encodeURIComponent(model)}`, { signal }),
+    async testVirtualKey(secret: string, model: string, maxTokens: number, idempotencyKey: string, signal: AbortSignal): Promise<KeyTestResult> {
+        let response: Response;
+        try {
+            response = await fetch('/v1/chat/completions', {
+                method: 'POST', credentials: 'omit', cache: 'no-store',
+                signal: AbortSignal.any([signal, AbortSignal.timeout(120000)]),
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${secret}`, 'Idempotency-Key': idempotencyKey },
+                body: JSON.stringify({ model, messages: [{ role: 'user', content: '请回复 OK' }], max_tokens: maxTokens, stream: false }),
+            });
+        } catch {
+            throw new ApiError(0, 'invocation_uncertain', '请求中断或超时，可能已产生费用。请先核对用量记录，不要直接重复测试。');
+        }
+        const body = await response.json().catch(() => null);
+        if (!response.ok) throw new ApiError(response.status, body?.error?.code ?? 'request_failed', body?.error?.message ?? '调用失败，请查看用量记录', response.headers.get('X-Request-ID') ?? undefined);
+        if (!body?.choices?.[0]?.message || !body?.usage) throw new ApiError(502, 'invalid_test_response', '调用结果格式异常，可能已产生费用，请查看用量记录。');
+        return { ...body, estimated_cost: response.headers.get('X-BLM-Estimated-Cost'), currency: response.headers.get('X-BLM-Currency') };
+    },
     virtualKey: (signal?: AbortSignal) => request<VirtualKeyInfo>('/api/v1/virtual-key', { signal }),
     issueVirtualKey: (body: { action: 'issue' | 'rotate'; version: number; valid_until: string; request_key: string }) =>
         request<{ secret: string | null; replayed: boolean; key_id: string }>('/api/v1/virtual-key', { method: 'POST', body: JSON.stringify(body) }),
+    revealVirtualKey: (proof: string, signal?: AbortSignal) => request<{ secret: string }>('/api/v1/virtual-key/reveal', {
+        method: 'POST', body: JSON.stringify({ proof }), signal,
+    }),
     revokeVirtualKey: (version: number) => request<void>('/api/v1/virtual-key/revoke', { method: 'POST', body: JSON.stringify({ version }) }),
-    companyVirtualKeys: (page: number, signal?: AbortSignal) => request<Paged<{ user_id: string; version: number; key: NonNullable<VirtualKeyInfo['key']> }>>(`/api/v1/admin/virtual-keys?page=${page}`, { signal }),
+    companyVirtualKeys: (page: number, filters: { user_id: string; public_id: string; status: string }, signal?: AbortSignal) => {
+        const params = new URLSearchParams({ page: String(page), status: filters.status, public_id: filters.public_id });
+        if (filters.user_id) params.set('user_id', filters.user_id);
+        return request<Paged<EmployeeKey>>(`/api/v1/admin/virtual-keys?${params}`, { signal });
+    },
     adminRevokeVirtualKey: (id: string, body: { version: number; reason: string }) => request<void>(`/api/v1/admin/virtual-keys/${encodeURIComponent(id)}/revoke`, { method: 'POST', body: JSON.stringify(body) }),
-    modelUsage: (admin: boolean, page: number, signal?: AbortSignal) => request<Paged<UsageAttempt>>(`/api/v1/${admin ? 'admin/' : ''}model-usage?page=${page}`, { signal }),
+    modelUsage: (scope: 'self' | 'company' | 'department', page: number, signal?: AbortSignal) => request<Paged<UsageAttempt>>(`/api/v1/${scope === 'company' ? 'admin/' : scope === 'department' ? 'department/' : ''}model-usage?page=${page}`, { signal }),
     reconcileUsage: (id: string, body: { version: number; cost_amount: string; reason: string }) => request<void>(`/api/v1/admin/model-usage/${encodeURIComponent(id)}/reconcile`, { method: 'POST', body: JSON.stringify(body) }),
     invocationBudgets: (page: number, signal?: AbortSignal) => request<{ items: InvocationBudget[] }>('/api/v1/admin/invocation-budgets?page=' + page, { signal }),
     saveInvocationBudget: (body: Omit<InvocationBudget, 'id'> & { reason: string }) => request<void>('/api/v1/admin/invocation-budgets', { method: 'PUT', body: JSON.stringify(body) }),
     invocationPrices: (page: number, signal?: AbortSignal) => request<{ items: InvocationPrice[] }>('/api/v1/admin/invocation-prices?page=' + page, { signal }),
     saveInvocationPrice: (routeId: string, body: Omit<InvocationPrice, 'id' | 'route_id'>) => request<void>(`/api/v1/admin/invocation-prices/${encodeURIComponent(routeId)}`, { method: 'PUT', body: JSON.stringify(body) }),
     me: (signal?: AbortSignal) => request<User>('/api/v1/me', { signal }),
+    profile: (signal?: AbortSignal) => request<PersonalProfile>('/api/v1/me/profile', { signal }),
     login: (username: string, password: string) => request<User>('/api/v1/auth/local/login', {
         method: 'POST', body: JSON.stringify({ username, password }),
     }),
     feishuAuthorize: (return_to: string, signal?: AbortSignal) => request<{ url: string }>('/api/v1/auth/feishu/authorize', {
         method: 'POST', body: JSON.stringify({ return_to }), signal,
     }),
-    feishuQrStart: (return_to: string, signal?: AbortSignal) => request<{
+    feishuQrStart: (return_to: string, signal?: AbortSignal, purpose: 'login' | 'key_reveal' = 'login') => request<{
         challenge_id: string; verification_url: string; user_code: string; expires_in: number; interval: number;
-    }>('/api/v1/auth/feishu/qr/start', { method: 'POST', body: JSON.stringify({ return_to }), signal }),
+    }>('/api/v1/auth/feishu/qr/start', { method: 'POST', body: JSON.stringify({ return_to, purpose }), signal }),
     feishuQrPoll: (challenge_id: string, signal?: AbortSignal) => request<{
-        status: 'pending' | 'complete'; interval?: number; return_to?: string;
+        status: 'pending' | 'complete' | 'verified'; interval?: number; return_to?: string; proof?: string;
     }>('/api/v1/auth/feishu/qr/poll', { method: 'POST', body: JSON.stringify({ challenge_id }), signal }),
     feishuQrCancel: (challenge_id: string) => request('/api/v1/auth/feishu/qr/cancel', {
         method: 'POST', body: JSON.stringify({ challenge_id }), keepalive: true,

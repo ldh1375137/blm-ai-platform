@@ -14,7 +14,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from blm_ai_platform.auth_service.models import feishu_identity, local_credential, platform_user
+from blm_ai_platform.auth_service.models import auth_department, auth_role, auth_user_department, feishu_identity, local_credential, platform_user
 from blm_ai_platform.auth_service.passwords import hash_password, verify_password
 from blm_ai_platform.auth_service.schemas import LoginInput
 from blm_ai_platform.auth_service.permissions import load_access
@@ -159,6 +159,38 @@ async def limit_login(request: Request, redis: Redis, username: str | None = Non
 @router.get("/me", summary="读取当前有效登录员工")
 async def me(account: CurrentAccount) -> UserResponse:
     return UserResponse.from_account(account)
+
+
+@router.get("/me/profile", summary="读取本人员工资料、所属部门及有效角色")
+async def profile(account: CurrentAccount, session: Database, request: Request):
+    membership = sa.select(auth_user_department.c.department_id).where(
+        auth_user_department.c.user_id == account.id, auth_user_department.c.tenant_id == 0,
+        auth_user_department.c.is_deleted == 0,
+    )
+    departments = (await session.execute(sa.select(auth_department.c.id, auth_department.c.name, auth_department.c.status).where(
+        auth_department.c.tenant_id == 0, auth_department.c.is_deleted == 0,
+        sa.or_(auth_department.c.id.in_(membership), auth_department.c.id == account.department_id),
+        auth_department.c.id != 0,
+    ).order_by(auth_department.c.id))).mappings().all()
+    roles = (await session.execute(sa.select(auth_role.c.id, auth_role.c.name).where(
+        auth_role.c.tenant_id == 0, auth_role.c.is_deleted == 0, auth_role.c.status == 1,
+        auth_role.c.id.in_(account.role_ids),
+    ).order_by(auth_role.c.id))).mappings().all()
+    settings = request.app.state.settings
+    feishu_enabled = await session.scalar(sa.select(feishu_identity.c.id).where(
+        feishu_identity.c.user_id == account.id, feishu_identity.c.tenant_id == 0,
+        feishu_identity.c.is_deleted == 0, feishu_identity.c.status == 1,
+        feishu_identity.c.app_id == settings.feishu_app_id,
+        feishu_identity.c.tenant_key == settings.feishu_tenant_key,
+    ))
+    return {
+        "id": str(account.id), "username": account.username, "display_name": account.display_name,
+        "status": account.status,
+        "departments": [{"id": str(row["id"]), "name": row["name"], "status": row["status"],
+                         "primary": row["id"] == account.department_id} for row in departments],
+        "roles": [{"id": row["id"], "name": row["name"]} for row in roles],
+        "login_methods": (["账号密码"] if account.local_status == 1 else []) + (["企业飞书"] if feishu_enabled else []),
+    }
 
 
 @router.post("/auth/logout", summary="退出当前会话", status_code=204)

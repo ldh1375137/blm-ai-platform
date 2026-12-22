@@ -27,7 +27,7 @@ export const CatalogPage = defineComponent((props: { kind: 'models' | 'tools' })
         </div>
             <div class="grid border-t border-line bg-surface/50 md:grid-cols-3">{details.value.map(item => <div key={item.title} class="border-b border-line p-4 last:border-0 md:border-r md:border-b-0"><item.icon size={20} strokeWidth={1.5} class="mb-4 text-muted" aria-hidden="true" /><h3 class="text-sm font-medium">{item.title}</h3><p class="mt-2 text-xs leading-6 text-muted">{item.text}</p></div>)}</div>
         </Panel>
-        <div class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded border border-line bg-white p-5 text-xs"><span class="flex items-center gap-2 text-muted"><Check size={15} class="text-brand" aria-hidden="true" />当前可使用员工账号与个人密码管理</span><RouterLink to="/security" class="flex items-center gap-2 font-medium text-brand">管理我的账号<ArrowRight size={14} aria-hidden="true" /></RouterLink></div>
+        <div class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded border border-line bg-white p-5 text-xs"><span class="flex items-center gap-2 text-muted"><Check size={15} class="text-brand" aria-hidden="true" />当前可查看员工身份、部门与角色信息</span><RouterLink to="/security" class="flex items-center gap-2 font-medium text-brand">查看个人资料<ArrowRight size={14} aria-hidden="true" /></RouterLink></div>
     </>;
     };
 }, { name: 'CatalogPage', inheritAttrs: false, props: ['kind'] });

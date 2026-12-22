@@ -21,6 +21,10 @@ from blm_ai_platform.auth_service.models import (
 )
 from blm_ai_platform.auth_service.passwords import hash_password
 from blm_ai_platform.auth_service.system_models import dict_item, dict_type, role_menu, role_permission, system_menu
+from blm_ai_platform.auth_service.system_catalog import DEFAULT_MENUS
+from blm_ai_platform.shared.clients import InternalServiceClient
+from blm_ai_platform.shared.settings import InternalTarget, ServiceCredential
+from pydantic import SecretStr
 from blm_ai_platform.shared.app_factory import create_service_app
 from blm_ai_platform.shared.db.connection import create_mysql_engine
 from blm_ai_platform.shared.settings import ServiceSettings
@@ -181,7 +185,7 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
 
     def role_body(self, **changes):
         return dict(name="字典维护员", code="dictionary_editor", status=1, remark="隔离配置", version=0,
-                    permissions=["system:dict:manage"], menu_ids=[101, 305], **changes)
+                    permissions=["system:dict:manage"], menu_ids=[102, 305], **changes)
 
     def menu_body(self, row, **changes):
         return {key: row[key] for key in ("name", "status", "version", "parent_id", "path", "icon", "kind", "sort_order", "visible")} | changes
@@ -218,10 +222,49 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
     async def test_employee_navigation_excludes_admin_pages(self):
         rows = self.accept(await self.request("GET", "/system/navigation", "employee"))
         paths = {row["path"] for row in rows}
-        self.assertIn("/", paths)
+        self.assertNotIn("/", paths)
+        self.assertIn("/model-catalog", paths)
         self.assertNotIn("/models", paths)
         self.assertNotIn("/menus", paths)
-        self.assertEqual(len(self.accept(await self.request("GET", "/system/navigation"))), 22)
+        admin_paths = {row["path"] for row in self.accept(await self.request("GET", "/system/navigation"))}
+        self.assertIn("/", admin_paths)
+        self.assertNotIn("/api-keys", admin_paths)
+
+    async def test_new_menu_visibility_enforces_roles_even_with_extra_grants(self):
+        async with self.root_engine.begin() as connection:
+            for i, parent, name, path, icon, kind, order in DEFAULT_MENUS:
+                if i in (206, 207):
+                    await connection.execute(system_menu.insert().values(id=i, parent_id=parent, name=name,
+                        path=path, icon=icon, kind=kind, sort_order=order))
+                    await connection.execute(role_menu.insert().values(id=900000+i, role_id=1, menu_id=i))
+        rows = self.accept(await self.request("GET", "/system/navigation", "employee"))
+        self.assertNotIn("/employee-keys", {row["path"] for row in rows})
+        self.assertNotIn("/team-usage", {row["path"] for row in rows})
+        rows = self.accept(await self.request("GET", "/system/navigation"))
+        self.assertTrue({"/employee-keys", "/team-usage"}.issubset({row["path"] for row in rows}))
+        self.assertEqual(next(row["name"] for row in rows if row["path"] == "/applications"), "我的授权")
+        async with self.root_engine.begin() as connection:
+            await connection.execute(auth_user_role.update().where(auth_user_role.c.user_id == self.employee).values(role_id=2))
+            await connection.execute(role_menu.insert().values(id=9002062, role_id=2, menu_id=206))
+        await self.login("employee")
+        rows = self.accept(await self.request("GET", "/system/navigation", "employee"))
+        self.assertIn("/team-usage", {row["path"] for row in rows})
+
+    async def test_internal_employee_key_owners_requires_admin_session_and_service_scope(self):
+        secret = SecretStr(secrets.token_urlsafe(32))
+        self.app.state.settings = self.app.state.settings.model_copy(update={"trusted_callers": {
+            "platform-gateway": ServiceCredential(secret=secret, scopes={"auth:session:inspect"})}})
+        self.app.include_router(internal.router)
+        settings = ServiceSettings(service_name="platform-gateway", environment="test", storage_required=False,
+            internal_targets={"auth-service": InternalTarget(url="http://test", secret=secret, scopes={"auth:session:inspect"})})
+        client = InternalServiceClient(settings, self.client)
+        owners = await client.get_key_owners(SecretStr(self.cookies["admin"]), [self.employee])
+        self.assertEqual(owners[0].user_id, str(self.employee))
+        self.assertTrue(owners[0].display_name)
+        with self.assertRaises(AppError):
+            await client.get_key_owners(SecretStr(self.cookies["employee"]), [self.admin])
+        response = await self.client.post("/internal/v1/auth/session/key-owners", json={"user_ids": [self.employee]})
+        self.accept(response, 401)
 
     async def test_role_create_assign_persists_and_revokes_old_session(self):
         role = await self.new_role()
@@ -232,7 +275,7 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         self.assertEqual(person["permissions"], ["system:dict:manage"])
         self.accept(await self.request("GET", "/me", "employee", headers={"Cookie": "blm_session=" + old}), 401)
         paths = {row["path"] for row in self.accept(await self.request("GET", "/system/navigation", "employee"))}
-        self.assertEqual(paths, {"", "/", "/dictionaries"})
+        self.assertEqual(paths, {"", "/model-catalog", "/dictionaries"})
         self.accept(await self.request("GET", "/system/dictionary-types", "employee"))
         self.accept(await self.request("GET", "/system/roles", "employee"), 403)
 
@@ -249,7 +292,7 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
     async def test_role_replacement_uses_upsert_without_delete_grant(self):
         role = await self.new_role()
         self.accept(await self.request("PUT", f"/system/roles/{role}", body=self.role_body() | {
-            "permissions": ["user:read"], "menu_ids": [101, 301]}))
+            "permissions": ["user:read"], "menu_ids": [102, 301]}))
         self.accept(await self.request("PUT", f"/system/roles/{role}", body=self.role_body() | {"version": 1}))
         async with self.root_engine.connect() as connection:
             rows = (await connection.execute(sa.select(role_permission.c.permission).where(

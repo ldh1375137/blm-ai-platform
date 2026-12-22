@@ -227,6 +227,56 @@ class InvocationMySQLTests(AccessMySQLFixture):
         self.assertEqual(len(await self.rows(key_command)), 1)
         self.assertIn("no-store", (await self.request("GET", "/virtual-key")).headers["cache-control"])
 
+    async def test_reveal_requires_proof_and_returns_only_current_encrypted_key(self):
+        self.identity.consume_key_reveal = AsyncMock()
+        response = await self.request("POST", "/virtual-key/reveal", body={"proof": "a" * 43})
+        self.assertEqual(self.accept(response)["secret"], self.secret)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.identity.consume_key_reveal.assert_awaited_once()
+        self.assertNotIn(self.secret, str(await self.rows(key_command)))
+        self.identity.consume_key_reveal.side_effect = AppError(403, "key_reveal_verification_required", "fixture")
+        self.accept(await self.request("POST", "/virtual-key/reveal", body={"proof": "a" * 43}), 403)
+
+    async def test_reveal_rejects_old_hash_only_and_revoked_keys(self):
+        self.identity.consume_key_reveal = AsyncMock()
+        await self.modify(virtual_key.update().values(secret_ciphertext=None))
+        response = await self.request("POST", "/virtual-key/reveal", body={"proof": "a" * 43})
+        self.assertEqual(self.accept(response, 409)["error"]["code"], "key_rotation_required")
+        self.accept(await self.request("POST", "/virtual-key/revoke", body={"version": 1}))
+        response = await self.request("POST", "/virtual-key/reveal", body={"proof": "b" * 43})
+        self.assertEqual(self.accept(response, 409)["error"]["code"], "key_unavailable")
+        self.assertTrue(all(row["secret_ciphertext"] is None for row in await self.rows(virtual_key)))
+
+    async def test_employee_key_filters_owner_last_call_and_stale_revocation(self):
+        self.accept(await self.invoke())
+        data = self.accept(await self.request("GET", "/admin/virtual-keys?status=active&user_id=201", 101))
+        self.assertEqual(data["total"], 1)
+        item = data["items"][0]
+        self.assertEqual(item["employee"]["display_name"], "测试员工201")
+        self.assertIsNotNone(item["last_used_at"])
+        self.assertNotIn("secret_ciphertext", str(item))
+        prefix = item["key"]["public_id"][:8]
+        self.assertEqual(self.accept(await self.request("GET", f"/admin/virtual-keys?public_id={prefix}", 101))["total"], 1)
+        for suffix in ("user_id=202", "status=expired", "status=revoked", "page=2"):
+            self.assertEqual(self.accept(await self.request("GET", "/admin/virtual-keys?" + suffix, 101))["items"], [])
+        for suffix in ("user_id=0", "public_id=invalid!", "status=invalid"):
+            self.accept(await self.request("GET", "/admin/virtual-keys?" + suffix, 101), 422)
+        self.accept(await self.request("POST", "/admin/virtual-keys/201/revoke", 101, {"version": 0, "reason": "fixture"}), 409)
+        self.accept(await self.request("POST", "/admin/virtual-keys/201/revoke", 101, {"version": item["version"], "reason": "fixture"}))
+        self.assertEqual(self.accept(await self.request("GET", "/admin/virtual-keys?status=revoked", 101))["total"], 1)
+        self.assertEqual(len(await self.rows(model_grant)), 1)
+
+    async def test_department_usage_enforces_explicit_departments_and_role(self):
+        self.accept(await self.invoke())
+        self.accept(await self.request("GET", "/department/model-usage", 201), 403)
+        self.accept(await self.request("GET", "/department/model-usage", 203), 403)
+        self.identity.people[203] = self.identity.people[203].model_copy(update={"managed_department_ids": ["10"]})
+        self.identity.tokens[self.cookies[203]] = self.identity.people[203]
+        self.assertEqual(self.accept(await self.request("GET", "/department/model-usage", 203))["total"], 1)
+        await self.modify(usage_attempt.update().values(department_id=20))
+        self.assertEqual(self.accept(await self.request("GET", "/department/model-usage", 203))["total"], 0)
+        self.assertEqual(self.accept(await self.request("GET", "/admin/model-usage", 101))["total"], 1)
+
     async def test_identical_key_command_does_not_reveal_secret_again(self):
         replay = self.accept(await self.request("POST", "/virtual-key", body=self.key_body))
         self.assertTrue(replay["replayed"])

@@ -1,10 +1,14 @@
 """为受限的平台网关复核当前浏览器会话，不签发员工授权"""
 
+import hashlib
+import sqlalchemy as sa
+
 from fastapi import APIRouter, Depends, Path, Request, Response
 from typing import Annotated
+from pydantic import BaseModel, Field
 
-from blm_ai_platform.auth_service.routes import CurrentAccount, Database, UserResponse, load_account
-from blm_ai_platform.auth_service.models import platform_user
+from blm_ai_platform.auth_service.routes import CurrentAccount, Database, SessionStore, UserResponse, load_account, session_key
+from blm_ai_platform.auth_service.models import auth_department, platform_user
 from blm_ai_platform.shared.errors import AppError
 from blm_ai_platform.shared.service_auth import require_service_scope
 
@@ -35,6 +39,41 @@ async def inspect_key_owner(
 async def inspect_browser_session(account: CurrentAccount, response: Response) -> UserResponse:
     response.headers["Cache-Control"] = "no-store"
     return UserResponse.from_account(account)
+
+
+class KeyRevealProof(BaseModel):
+    proof: str = Field(min_length=32, max_length=80, pattern=r"^[A-Za-z0-9_-]+$")
+    user_id: int = Field(gt=0, le=2**63 - 1)
+
+
+class KeyOwnersInput(BaseModel):
+    user_ids: list[Annotated[int, Field(gt=0, le=2**63 - 1)]] = Field(min_length=1, max_length=20)
+
+
+@router.post("/session/key-owners", summary="管理员会话及服务认证后读取当前页密钥所属员工资料")
+async def key_owners(body: KeyOwnersInput, account: CurrentAccount, session: Database, response: Response):
+    if not account.admin:
+        raise AppError(403, "administrator_required", "仅平台管理员可查看员工密钥资料")
+    response.headers["Cache-Control"] = "no-store"
+    rows = (await session.execute(sa.select(platform_user.c.id, platform_user.c.username,
+        platform_user.c.display_name, platform_user.c.status,
+        sa.func.coalesce(auth_department.c.name, "").label("department_name"))
+        .select_from(platform_user.outerjoin(auth_department,
+            (platform_user.c.department_id == auth_department.c.id) & (auth_department.c.tenant_id == 0)
+            & (auth_department.c.is_deleted == 0)))
+        .where(platform_user.c.tenant_id == 0, platform_user.c.is_deleted == 0,
+               platform_user.c.id.in_(body.user_ids)))).mappings().all()
+    return [dict(user_id=str(row["id"]), username=row["username"], display_name=row["display_name"],
+                 status=row["status"], department_name=row["department_name"]) for row in rows]
+
+
+@router.post("/session/key-reveal", summary="一次性消费当前会话和员工绑定的飞书扫码证明", status_code=204)
+async def consume_key_reveal(body: KeyRevealProof, account: CurrentAccount, request: Request,
+                             redis: SessionStore) -> None:
+    proof_key = request.app.state.storage.redis_key("key-reveal-proof:" + hashlib.sha256(body.proof.encode()).hexdigest())
+    expected = f"{account.id}:{session_key(request)}"
+    if body.user_id != account.id or await redis.getdel(proof_key) != expected:
+        raise AppError(403, "key_reveal_verification_required", "飞书扫码验证已失效，请重新扫码")
 
 
 @router.get("/session/users/{user_id}", summary="服务身份及管理员会话双重校验后复核申请人当前状态")

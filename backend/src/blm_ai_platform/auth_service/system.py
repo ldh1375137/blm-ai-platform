@@ -146,6 +146,18 @@ async def navigation(account: CurrentAccount, session: Database):
     by_id = {row["id"]: row for row in rows}
     included = set()
     for row in rows:
+        if not account.admin and row["path"] in {
+            "/accounts", "/organization", "/roles", "/menus", "/dictionaries", "/identity-audits", "/services",
+        }:
+            continue
+        if row["path"] == "/" and not account.admin:
+            continue
+        if row["path"] == "/api-keys" and account.admin:
+            continue
+        if row["path"] == "/employee-keys" and not account.admin:
+            continue
+        if row["path"] == "/team-usage" and not (account.admin or 2 in account.role_ids):
+            continue
         if row["kind"] != 2 or (not account.admin and row["id"] not in granted):
             continue
         permission = ROUTES.get(row["path"])
@@ -156,9 +168,10 @@ async def navigation(account: CurrentAccount, session: Database):
         while parent and parent in by_id and parent not in ancestors:
             ancestors.append(parent)
             parent = by_id[parent]["parent_id"]
-        if parent == 0:
+        if parent == 0 and (account.admin or 30 not in ancestors):
             included.update(ancestors)
-    return [record(row) for row in rows if row["id"] in included]
+    return [record(row) | ({"name": "我的授权"} if account.admin and row["path"] == "/applications" else {})
+            for row in rows if row["id"] in included]
 
 
 @router.get("/menus", summary="读取全部菜单配置")
@@ -236,8 +249,10 @@ async def save_role(body, account, session, object_id=None):
     available = set((await session.scalars(sa.select(system_menu.c.id).where(active(system_menu), system_menu.c.id.in_(menu_ids)))).all())
     if menu_ids != available:
         raise AppError(422, "invalid_menu", "菜单不存在")
-    if 101 not in menu_ids:
-        raise AppError(422, "required_home", "角色必须保留工作台菜单")
+    if object_id != 4 and 101 in menu_ids:
+        raise AppError(422, "administrator_home_only", "工作台菜单仅供平台管理员使用")
+    if (101 if object_id == 4 else 102) not in menu_ids:
+        raise AppError(422, "required_home", "平台管理员须保留工作台，其他角色须保留模型目录菜单")
     object_id = await write_record(session, auth_role, body, object_id, account, "system:role:save")
     for table, field, values in [(role_permission, "permission", body.permissions), (role_menu, "menu_id", list(menu_ids))]:
         await session.execute(table.update().where(table.c.role_id == object_id, table.c.tenant_id == 0).values(is_deleted=1, **modification(account)))

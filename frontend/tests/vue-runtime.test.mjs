@@ -28,6 +28,10 @@ let qrComplete = false;
 let qrReturnTo;
 let qrStarts = 0;
 let qrCancels = 0;
+let qrPurpose = 'login';
+let applicationFailure = false;
+const businessRequests = [];
+const fixtureKey = { id: '700', public_id: 'a'.repeat(32), status: 'active', valid_until: '2027-01-01T00:00:00Z', scope: 'models:invoke', retrievable: true };
 const unknownRequests = [];
 const runtimeErrors = [];
 let vite, browser, socket, profile, origin;
@@ -85,17 +89,20 @@ before(async () => {
                 for await (const chunk of request) chunks.push(chunk);
                 const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
                 let status = 200, data;
+                if (/model-|virtual-key/.test(path)) businessRequests.push({ path, method: request.method, search: new URL(request.url, 'http://fixture').search, body });
                 if (path === '/api/v1/me') { status = signedIn ? 200 : 401; data = signedIn ? user : { error: { code: 'login_required', message: '请登录' } }; }
                 else if (path === '/api/v1/auth/local/login') { signedIn = true; data = user; }
                 else if (path === '/api/v1/auth/feishu/qr/start') {
                     qrStarts++;
                     qrReturnTo = body.return_to;
+                    qrPurpose = body.purpose ?? 'login';
                     if (authorizeFailed) { status = 503; data = { error: { code: 'feishu_unavailable', message: '飞书授权暂不可用，请重试' } }; }
                     else data = { challenge_id: 'fixture-qr-' + qrStarts, verification_url: 'https://accounts.feishu.cn/oauth/verify?user_code=TEST-CODE',
                         user_code: 'TEST-CODE', expires_in: qrExpires, interval: 1 };
                 }
                 else if (path === '/api/v1/auth/feishu/qr/poll') {
-                    if (qrComplete) { signedIn = true; data = { status: 'complete', return_to: qrReturnTo }; }
+                    if (qrComplete && qrPurpose === 'key_reveal') data = { status: 'verified', proof: 'fixture-proof-'.padEnd(43, 'a') };
+                    else if (qrComplete) { signedIn = true; data = { status: 'complete', return_to: qrReturnTo }; }
                     else data = { status: 'pending', interval: 1 };
                 }
                 else if (path === '/api/v1/auth/feishu/qr/cancel') { qrCancels++; data = { status: 'cancelled' }; }
@@ -118,6 +125,16 @@ before(async () => {
                         disabled_users: 0, skipped_users: 1, missing_users: 1, missing_departments: 0, outside_parent_departments: 0 }; }
                 }
                 else if (path === '/api/v1/system/menus' && request.method === 'POST') { savedMenu = body; data = { id: '99' }; }
+                else if (path === '/api/v1/model-catalog') data = { items: [{ id: '501', code: 'fixture-chat', name: '隔离模型', available: true, route: { id: '601', version: 1, provider: 'fixture', model: 'fixture-chat', destination: 'https://fixture.invalid', data_policy: '合成文本', fallback: '无' } }], total: 1 };
+                else if (path === '/api/v1/model-applications' && request.method === 'POST') {
+                    status = applicationFailure ? 401 : 201;
+                    data = applicationFailure ? { error: { code: 'request_validation_failed', message: '合成申请校验错误' } } : { id: '701' };
+                }
+                else if (/^\/api\/v1\/(admin\/|department\/)?(model-applications|model-grants|model-usage)$/.test(path)) data = { items: [], total: 0 };
+                else if (path === '/api/v1/virtual-key') data = { version: 1, key: fixtureKey };
+                else if (path === '/api/v1/virtual-key/reveal') data = { secret: 'synthetic-revealed-key' };
+                else if (path === '/api/v1/admin/virtual-keys') data = { items: [{ user_id: '201', version: 1, key: fixtureKey, employee: { display_name: '合成员工', username: 'employee201', status: 1, department_name: '合成部门' }, created_at: '2026-12-22T01:00:00Z', last_used_at: null }], total: 1 };
+                else if (path === '/api/v1/admin/virtual-keys/201/revoke') { fixtureKey.status = 'revoked'; data = { status: 'revoked' }; }
                 else { unknownRequests.push(`${request.method} ${path}`); status = 501; data = { error: { code: 'unexpected_test_request', message: '未配置的测试接口' } }; }
                 response.writeHead(status, { 'Content-Type': 'application/json' });
                 response.end(status === 204 ? undefined : JSON.stringify(data));
@@ -339,6 +356,99 @@ test('Unactivated employee appears in the account directory with a clear status'
     assert.equal(await evaluate("document.querySelector('.ui-table tbody').innerText.includes('测试员工')"), true);
     assert.equal(await evaluate("document.querySelector('.ui-table tbody').innerText.includes('、测试下级部门')"), true);
     assert.equal(await evaluate("document.querySelector('label[for=department-filter]').innerText"), '部门（含下级）');
+});
+
+test('Administrator personal authorization excludes application records and application requests', async () => {
+    menus.push(...[['10', '0', '', '工作空间', 1], ['20', '0', '', '资源管理', 1], ['102', '10', '/model-catalog', '模型目录', 2], ['103', '10', '/applications', '我的授权', 2], ['206', '20', '/team-usage', '员工用量', 2], ['207', '20', '/employee-keys', '员工密钥', 2], ['401', '10', '/api-keys', '访问密钥', 2]].map(([id, parent_id, path, name, kind]) => ({ id, parent_id, path, name, kind, icon: 'menu', visible: 1, status: 1 })));
+    businessRequests.length = 0;
+    await navigate('/applications', '我的授权');
+    await waitFor("document.querySelector('table')?.innerText.includes('模型')");
+    assert.equal(await evaluate("document.body.innerText.includes('申请记录') || document.body.innerText.includes('申请模型')"), false);
+    assert.ok(businessRequests.some(item => item.path === '/api/v1/model-grants'));
+    assert.equal(businessRequests.some(item => item.path === '/api/v1/model-applications'), false);
+});
+
+test('Approval page defaults to all application statuses', async () => {
+    menus.push({ id: '203', parent_id: '20', path: '/approvals', name: '使用审批', kind: 2, icon: 'menu', visible: 1, status: 1 });
+    businessRequests.length = 0;
+    await navigate('/approvals', '使用审批');
+    await waitFor("!!document.querySelector('#application-status')");
+    assert.equal(await evaluate("document.querySelector('#application-status').value"), '');
+    assert.ok(businessRequests.some(item => item.path === '/api/v1/admin/model-applications' && new URLSearchParams(item.search).get('status') === ''));
+});
+
+test('Only the current menu group expands after navigation', async () => {
+    await navigate('/model-catalog', '隔离模型');
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('.app-menu-group-title')].filter(el => el.getAttribute('aria-expanded') === 'true').map(el => el.textContent.trim())"), ['工作空间']);
+});
+
+test('Administrator old personal Key URL redirects to employee management and revocation requires a reason', async () => {
+    await command('Page.navigate', { url: origin + '/api-keys' });
+    await waitFor("location.pathname === '/employee-keys' && document.body.innerText.includes('合成员工')");
+    assert.equal(await evaluate("document.body.innerText.includes('领取个人 Key')"), false);
+    await fill('input[name=user_id]', '201');
+    await fill('input[name=public_id]', 'aaa');
+    await click('查询');
+    await waitFor("!!document.querySelector('tbody button:not([disabled])')");
+    assert.ok(businessRequests.some(item => item.path === '/api/v1/admin/virtual-keys' && new URLSearchParams(item.search).get('user_id') === '201'));
+    await click('撤销');
+    assert.equal(await evaluate("document.querySelector('dialog input[name=reason]').required"), true);
+    await fill('dialog input[name=reason]', '合成泄露处置');
+    await evaluate("document.querySelector('dialog input[type=checkbox]').click()");
+    await click('确认撤销', "document.querySelector('dialog')");
+    await waitFor("document.body.innerText.includes('密钥已撤销')");
+    assert.ok(businessRequests.some(item => item.path.endsWith('/201/revoke') && item.body.reason === '合成泄露处置' && item.body.version === 1));
+    fixtureKey.status = 'active';
+});
+
+test('Employee application success and business errors retain the logged-in session', async () => {
+    user.admin = false; user.role_ids = [1];
+    try {
+        for (const fail of [true, false]) {
+            applicationFailure = fail;
+            await navigate('/model-catalog', '隔离模型');
+            await click('申请使用');
+            await fill('input[name=budget]', '1');
+            await fill('input[name=until]', '2026-12-31');
+            await fill('textarea[name=reason]', '合成申请用途');
+            await fill('input[name=usage]', '每天一次');
+            await evaluate("document.querySelector('dialog input[type=checkbox]').click()");
+            await click('提交使用申请', "document.querySelector('dialog')");
+            await waitFor(fail ? "document.body.innerText.includes('合成申请校验错误')" : "document.body.innerText.includes('使用申请已提交')");
+            assert.equal(await evaluate("location.pathname"), '/model-catalog');
+            const request = businessRequests.findLast(item => item.path === '/api/v1/model-applications' && item.method === 'POST');
+            assert.match(request.body.request_key, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+        }
+    } finally { applicationFailure = false; user.admin = true; user.role_ids = [4]; }
+});
+
+test('Employee home redirects to catalog and team usage selects company or department scope', async () => {
+    for (const [admin, roles, endpoint] of [[true, [4], '/api/v1/admin/model-usage'], [false, [2], '/api/v1/department/model-usage']]) {
+        user.admin = admin; user.role_ids = roles; user.managed_department_ids = ['10'];
+        businessRequests.length = 0;
+        await navigate('/team-usage', '员工用量');
+        await waitFor("document.body.innerText.includes('暂无调用记录')");
+        assert.ok(businessRequests.some(item => item.path === endpoint));
+    }
+    await command('Page.navigate', { url: origin + '/' });
+    await waitFor("location.pathname === '/model-catalog' && document.body.innerText.includes('隔离模型')");
+    user.admin = true; user.role_ids = [4]; user.managed_department_ids = [];
+});
+
+test('Employee Key re-view requires QR verification and clears plaintext when closed', async () => {
+    user.admin = false; user.role_ids = [1];
+    try {
+        await navigate('/api-keys', '访问密钥');
+        await waitFor("document.body.innerText.includes('扫码查看当前 Key')");
+        qrComplete = true;
+        await click('飞书扫码查看当前 Key');
+        await waitFor("!!document.querySelector('#one-time-key')");
+        assert.equal(qrPurpose, 'key_reveal');
+        assert.equal(await evaluate("document.querySelector('#one-time-key').value === 'synthetic-revealed-key'"), true);
+        await click('我已保存，隐藏明文');
+        assert.equal(await evaluate("!!document.querySelector('#one-time-key')"), false);
+        assert.equal(await evaluate("JSON.stringify(localStorage).includes('synthetic-revealed-key') || JSON.stringify(sessionStorage).includes('synthetic-revealed-key')"), false);
+    } finally { qrComplete = false; user.admin = true; user.role_ids = [4]; }
 });
 
 test('Browser run has no uncaught exceptions or requests outside the isolated fixtures', () => {

@@ -6,12 +6,13 @@ import { useAuth } from '../auth';
 import { AccessPagination, AccessStatus, accessStatusNames, endOfDay, inputDate, RouteDetails, shanghaiTime } from '../components/model-access';
 import { Button, ErrorNotice, Field, PageHeader, Panel, Modal } from '../components/ui';
 import { api } from '../lib/api';
+import { requestKey as newRequestKey } from '../lib/request-key';
 import type { ApplicationStatus, ModelApplication, ModelGrant, Paged } from '../lib/api';
 
 export const ApplicationsPage = defineComponent(() => {
-
+    const { user } = toRefs(useAuth());
     return () => {
-        return <ApplicationRecords admin={false} />;
+        return <ApplicationRecords admin={false} grantsOnly={!!user.value?.admin} />;
     };
 }, { name: 'ApplicationsPage', inheritAttrs: false });
 
@@ -22,12 +23,12 @@ export const ApprovalsPage = defineComponent(() => {
     };
 }, { name: 'ApprovalsPage', inheritAttrs: false });
 
-const ApplicationRecords = defineComponent((props: { admin: boolean }) => {
+const ApplicationRecords = defineComponent((props: { admin: boolean; grantsOnly?: boolean }) => {
     const { user } = toRefs(useAuth());
     const allowed = computed(() => !props.admin || !!user.value?.admin);
-    const tab = ref<'applications' | 'grants'>('applications');
+    const tab = ref<'applications' | 'grants'>(props.grantsOnly ? 'grants' : 'applications');
     const page = ref(1);
-    const status = ref<ApplicationStatus>(props.admin ? 'pending' : '');
+    const status = ref<ApplicationStatus>('');
     const applications = ref<Paged<ModelApplication> | null>(null);
     const grants = ref<Paged<ModelGrant> | null>(null);
     const selected = ref<ModelApplication | null>(null);
@@ -80,14 +81,14 @@ const ApplicationRecords = defineComponent((props: { admin: boolean }) => {
     return () => {
         if (!allowed.value) return <Panel class="p-8 text-center">仅平台管理员可处理使用申请与授权。</Panel>;
         return <>
-        <PageHeader eyebrow="MODEL ACCESS" title={props.admin ? '使用审批' : '我的申请与授权'} description={props.admin ? '平台管理员单级审批；禁止自批，批准金额与期限不得超过申请范围。' : '查看本人的申请、审批意见及独立使用授权；时间均按上海时区显示。'}
-            action={<div class="flex gap-2"><RouterLink to={props.admin ? '/model-publishing' : '/model-catalog'} class="ui-button ui-button--secondary">{props.admin ? '模型发布与预算' : '申请模型'}</RouterLink><Button variant="secondary" busy={loading.value} disabled={pending.value} onClick={() => void load()}><RefreshCw size={14} />刷新</Button></div>} />
-        <div class="mb-3 flex gap-2">{(['applications', 'grants'] as const).map(value => <Button key={value} disabled={pending.value || loading.value} variant={tab.value === value ? 'primary' : 'secondary'} onClick={() => { tab.value = value; page.value = 1; success.value = ''; }}>{value === 'applications' ? props.admin ? '申请审批' : '申请记录' : props.admin ? '公司授权' : '我的授权'}</Button>)}</div>
+        <PageHeader eyebrow="MODEL ACCESS" title={props.admin ? '使用审批' : props.grantsOnly ? '我的授权' : '我的申请与授权'} description={props.admin ? '平台管理员单级审批；禁止自批，批准金额与期限不得超过申请范围。' : props.grantsOnly ? '查看本人的模型使用授权；时间均按上海时区显示。' : '查看本人的申请、审批意见及独立使用授权；时间均按上海时区显示。'}
+            action={<div class="flex gap-2">{!props.grantsOnly && <RouterLink to={props.admin ? '/model-publishing' : '/model-catalog'} class="ui-button ui-button--secondary">{props.admin ? '模型发布与预算' : '申请模型'}</RouterLink>}<Button variant="secondary" busy={loading.value} disabled={pending.value} onClick={() => void load()}><RefreshCw size={14} />刷新</Button></div>} />
+        {!props.grantsOnly && <div class="mb-3 flex gap-2">{(['applications', 'grants'] as const).map(value => <Button key={value} disabled={pending.value || loading.value} variant={tab.value === value ? 'primary' : 'secondary'} onClick={() => { tab.value = value; page.value = 1; success.value = ''; }}>{value === 'applications' ? props.admin ? '申请审批' : '申请记录' : props.admin ? '公司授权' : '我的授权'}</Button>)}</div>}
         <ErrorNotice error={error.value} />{success.value && <p role="status" class="mb-3 rounded bg-brand-soft p-3 text-sm text-brand">{success.value}</p>}
         <Panel class="pt-4">
             {tab.value === 'applications' && <div class="mb-4 flex items-center gap-3 px-4"><label for="application-status" class="text-sm">申请状态</label><select id="application-status" class="ui-select ui-select--compact" value={status.value} disabled={pending.value || loading.value} onChange={event => { status.value = (event.target as HTMLSelectElement).value as ApplicationStatus; page.value = 1; }}><option value="">全部状态</option>{(['pending', 'approved', 'rejected', 'cancelled'] as const).map(value => <option key={value} value={value}>{accessStatusNames[value]}</option>)}</select></div>}
             <div class="table-scroll">{tab.value === 'applications' ? <table class="ui-table min-w-[1000px]"><caption class="sr-only">模型使用申请</caption><thead><tr>{['序号', ...(props.admin ? ['申请人'] : []), '模型', '申请月度金额', '有效期至', '申请时间', '状态', '操作'].map(title => <th key={title} class={title === '状态' || title === '操作' ? 'table-action' : undefined}>{title}</th>)}</tr></thead>
-                <tbody>{applications.value?.items.map((item, index) => <tr key={item.id}><td class="table-index">{(page.value - 1) * 20 + index + 1}</td>{props.admin && <td>{item.applicant_name}</td>}<td>{item.product_name} · v{item.route.version}</td><td>{item.requested_monthly_budget} {item.currency}</td><td>{shanghaiTime(item.valid_until)}</td><td>{shanghaiTime(item.created_at)}</td><td class="table-action"><AccessStatus status={item.status} /></td><td class="table-action"><Button variant="ghost" disabled={pending.value || loading.value} onClick={() => { selected.value = item; selectedGrant.value = null; choice.value = 'approve'; requestKey.value = crypto.randomUUID(); }}>详情{props.admin && item.status === 'pending' ? ' / 审批' : ''}</Button>{!props.admin && item.status === 'pending' && <Button variant="ghost" disabled={pending.value || loading.value} onClick={() => { error.value = null; cancelTarget.value = item; }}>撤回</Button>}</td></tr>)}</tbody>
+                <tbody>{applications.value?.items.map((item, index) => <tr key={item.id}><td class="table-index">{(page.value - 1) * 20 + index + 1}</td>{props.admin && <td>{item.applicant_name}</td>}<td>{item.product_name} · v{item.route.version}</td><td>{item.requested_monthly_budget} {item.currency}</td><td>{shanghaiTime(item.valid_until)}</td><td>{shanghaiTime(item.created_at)}</td><td class="table-action"><AccessStatus status={item.status} /></td><td class="table-action"><Button variant="ghost" disabled={pending.value || loading.value} onClick={() => { selected.value = item; selectedGrant.value = null; choice.value = 'approve'; requestKey.value = newRequestKey(); }}>详情{props.admin && item.status === 'pending' ? ' / 审批' : ''}</Button>{!props.admin && item.status === 'pending' && <Button variant="ghost" disabled={pending.value || loading.value} onClick={() => { error.value = null; cancelTarget.value = item; }}>撤回</Button>}</td></tr>)}</tbody>
             </table> : <table class="ui-table min-w-[1000px]"><caption class="sr-only">模型使用授权</caption><thead><tr>{['序号', ...(props.admin ? ['员工'] : []), '逻辑模型', '批准月度金额', '有效期至', '状态', '操作'].map(title => <th key={title} class={title === '状态' || title === '操作' ? 'table-action' : undefined}>{title}</th>)}</tr></thead><tbody>{grants.value?.items.map((item, index) => <tr key={item.id}><td class="table-index">{(page.value - 1) * 20 + index + 1}</td>{props.admin && <td>{item.applicant_name}</td>}<td>{item.product_name} · v{item.route.version}</td><td>{item.monthly_budget} {item.currency}</td><td>{shanghaiTime(item.valid_until)}</td><td class="table-action"><AccessStatus status={item.status} /></td><td class="table-action"><Button variant="ghost" disabled={pending.value || loading.value} onClick={() => { selectedGrant.value = item; selected.value = null; }}>详情{props.admin && item.status !== 'revoked' ? ' / 撤权' : ''}</Button></td></tr>)}</tbody></table>}</div>
             {empty.value && <p role="status" class="p-10 text-center text-sm text-muted">{loading.value ? '正在读取记录…' : error.value ? '读取失败，请刷新重试' : '当前条件暂无记录'}</p>}
             <AccessPagination page={page.value} total={total.value ?? 0} loading={loading.value || pending.value || !ready.value} onPage={(value => { page.value = value; })} />
@@ -111,4 +112,4 @@ const ApplicationRecords = defineComponent((props: { admin: boolean }) => {
         </Modal>}
     </>;
     };
-}, { name: 'ApplicationRecords', inheritAttrs: false, props: ['admin'] });
+}, { name: 'ApplicationRecords', inheritAttrs: false, props: ['admin', 'grantsOnly'] });

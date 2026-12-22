@@ -9,7 +9,7 @@
   "scripts": {
     "styles:sync:wms": "node scripts/sync-wms-styles.mjs",
     "dev": "vite",
-    "test": "node --test --test-concurrency=1 tests/proxy.test.mjs tests/vue-runtime.test.mjs",
+    "test": "node --test --test-concurrency=1 tests/proxy.test.mjs tests/vue-runtime.test.mjs tests/request-key.test.mjs",
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 127.0.0.1"

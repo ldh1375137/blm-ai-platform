@@ -28,7 +28,8 @@ export const Layout = defineComponent(() => {
     const menuError = ref<unknown>(null);
     const menuLoading = ref(true);
     const menuRevision = ref(0);
-    const tabs = ref<string[]>(pathname.value === '/' ? ['/'] : ['/', pathname.value]);
+    const homePath = computed(() => user.value?.admin ? '/' : '/model-catalog');
+    const tabs = ref<string[]>(pathname.value === homePath.value ? [homePath.value] : [homePath.value, pathname.value]);
     const toggleRef = shallowRef<HTMLButtonElement | null>(null);
     const tabMenu = ref<{ path: string; left: number; top: number } | null>(null);
     const navigation = computed(() => menuData.value.filter(item => item.kind === 2).map(item => ({
@@ -78,6 +79,13 @@ export const Layout = defineComponent(() => {
         });
     }
     watch(() => [pathname.value, menuData.value], (_value, _previous) => {
+        const activeGroups: string[] = [];
+        let parentId = current.value?.parent_id;
+        while (parentId && parentId !== '0') {
+            activeGroups.push(parentId);
+            parentId = menuData.value.find(item => item.id === parentId)?.parent_id;
+        }
+        closedGroups.value = menuData.value.filter(item => item.kind !== 2 && !activeGroups.includes(item.id)).map(item => item.id);
         if (items.value.some(item => item.path === pathname.value)) {
             tabs.value = tabs.value.includes(pathname.value) ? tabs.value : [...tabs.value, pathname.value];
         }
@@ -95,19 +103,19 @@ export const Layout = defineComponent(() => {
     function closeTab(path: string) {
         const remaining = visibleTabs.value.filter(tab => tab !== path);
         tabs.value = tabs.value.filter(tab => tab !== path);
-        if (path === pathname.value) void router.push(remaining.at(-1) ?? '/');
+        if (path === pathname.value) void router.push(remaining.at(-1) ?? homePath.value);
     }
     function openTabMenu(path: string, element: HTMLElement) {
         const bounds = element.getBoundingClientRect();
         tabMenu.value = { path, left: Math.max(8, Math.min(bounds.left, window.innerWidth - 192)), top: bounds.bottom };
     }
     function closeTabs(action: 'current' | 'others' | 'all', path: string) {
-        if (action === 'current' && path !== '/') closeTab(path);
+        if (action === 'current' && path !== homePath.value) closeTab(path);
         if (action === 'others') {
-            tabs.value = path === '/' ? ['/'] : ['/', path];
+            tabs.value = path === homePath.value ? [homePath.value] : [homePath.value, path];
             if (pathname.value !== path) void router.push(path);
         }
-        if (action === 'all') { tabs.value = ['/']; void router.push('/'); }
+        if (action === 'all') { tabs.value = [homePath.value]; void router.push(homePath.value); }
         tabMenu.value = null;
     }
     async function logout() {
@@ -118,11 +126,11 @@ export const Layout = defineComponent(() => {
         return <div class={`app-shell${collapsed.value ? ' is-collapsed' : ''}${mobileOpen.value ? ' is-menu-open' : ''}`}>
         <a href="#main-content" class="skip-link">跳至页面内容</a>
         <header class="app-navbar">
-            <RouterLink to="/" class="app-brand-link" aria-label="BLM AI 中台工作台"><Brand /></RouterLink>
+            <RouterLink to={homePath.value} class="app-brand-link" aria-label="BLM AI 中台首页"><Brand /></RouterLink>
             <button ref={toggleRef} type="button" class="app-icon-button app-menu-toggle" aria-label="展开或收起菜单" aria-expanded={mobile.value ? mobileOpen.value : !collapsed.value} aria-controls="app-sidebar" onClick={toggleMenu}><Menu size={18} aria-hidden="true" /></button>
-            <nav class="app-breadcrumb" aria-label="当前位置"><RouterLink to="/"><ArrowLeft size={14} aria-hidden="true" />返回</RouterLink><span>/</span><span>{current.value?.group ?? '工作空间'}</span><span>/</span><span aria-current="page">{current.value?.title ?? '页面未找到'}</span></nav>
+            <nav class="app-breadcrumb" aria-label="当前位置"><RouterLink to={homePath.value}><ArrowLeft size={14} aria-hidden="true" />返回</RouterLink><span>/</span><span>{current.value?.group ?? '工作空间'}</span><span>/</span><span aria-current="page">{current.value?.title ?? '页面未找到'}</span></nav>
             <div class="app-navbar-right"><span class="app-timezone">上海时区(GMT+0800)</span>
-                <RouterLink to="/security" class="app-user" aria-label="查看账号与安全"><span class="app-avatar">{user.value?.display_name.slice(0, 1)}</span><span>{user.value?.display_name}</span></RouterLink>
+                <RouterLink to="/security" class="app-user" aria-label="查看个人资料"><span class="app-avatar">{user.value?.display_name.slice(0, 1)}</span><span>{user.value?.display_name}</span></RouterLink>
                 <Button variant="ghost" busy={leaving.value} onClick={() => void logout()} class="app-logout"><LogOut size={15} aria-hidden="true" /><span>退出</span></Button>
             </div>
         </header>
@@ -145,15 +153,15 @@ export const Layout = defineComponent(() => {
                 onContextmenu={event => { event.preventDefault(); openTabMenu(path, (event.currentTarget as HTMLSpanElement)); }}
                 onKeydown={event => { if (event.key === 'Escape') { event.preventDefault(); tabMenu.value = null; } }}>
                 <RouterLink to={path} title={item?.title} aria-current={pathname.value === path ? 'page' : undefined}>{item?.title}</RouterLink>
-                {path !== '/' && <button type="button" onClick={() => { closeTab(path); tabMenu.value = null; }} aria-label={`关闭${item?.title}页签`}><X size={12} aria-hidden="true" /></button>}
+                {path !== homePath.value && <button type="button" onClick={() => { closeTab(path); tabMenu.value = null; }} aria-label={`关闭${item?.title}页签`}><X size={12} aria-hidden="true" /></button>}
                 {tabMenu.value?.path === path && <span class="app-tab-actions-panel" style={{ left: `${tabMenu.value.left}px`, top: `${tabMenu.value.top}px` }}>
-                    <button type="button" disabled={path === '/'} onClick={() => closeTabs('current', path)}><X size={15} aria-hidden="true" />关闭当前标签页</button>
-                    <button type="button" disabled={!visibleTabs.value.some(tab => tab !== '/' && tab !== path)} onClick={() => closeTabs('others', path)}><ArrowLeftRight size={15} aria-hidden="true" />关闭其他标签页</button>
-                    <button type="button" disabled={!visibleTabs.value.some(tab => tab !== '/')} onClick={() => closeTabs('all', path)}><PanelsTopLeft size={15} aria-hidden="true" />关闭全部标签页</button>
+                    <button type="button" disabled={path === homePath.value} onClick={() => closeTabs('current', path)}><X size={15} aria-hidden="true" />关闭当前标签页</button>
+                    <button type="button" disabled={!visibleTabs.value.some(tab => tab !== homePath.value && tab !== path)} onClick={() => closeTabs('others', path)}><ArrowLeftRight size={15} aria-hidden="true" />关闭其他标签页</button>
+                    <button type="button" disabled={!visibleTabs.value.some(tab => tab !== homePath.value)} onClick={() => closeTabs('all', path)}><PanelsTopLeft size={15} aria-hidden="true" />关闭全部标签页</button>
                 </span>}
             </span>;
         })}</div></nav>
-            <main id="main-content" tabindex={-1} class="app-main"><ErrorNotice error={error.value} />{menuLoading.value ? <p role="status" class="p-4">正在加载工作空间…</p> : menuError.value ? <ErrorNotice error={menuError.value} /> : current.value ? <RouterView /> : <div class="ui-panel p-6"><p class="mb-3">当前角色未配置此页面菜单，或菜单已隐藏、停用。</p><RouterLink to="/" class="ui-button ui-button--secondary">返回工作台</RouterLink></div>}</main>
+            <main id="main-content" tabindex={-1} class="app-main"><ErrorNotice error={error.value} />{menuLoading.value ? <p role="status" class="p-4">正在加载工作空间…</p> : menuError.value ? <ErrorNotice error={menuError.value} /> : current.value ? <RouterView /> : <div class="ui-panel p-6"><p class="mb-3">当前角色未配置此页面菜单，或菜单已隐藏、停用。</p><RouterLink to={homePath.value} class="ui-button ui-button--secondary">返回首页</RouterLink></div>}</main>
         </div>
     </div>;
     };

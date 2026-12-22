@@ -9,12 +9,13 @@ import secrets
 import time
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_UP
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
 import anyio
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
+from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy.dialects.mysql import insert
 
 from blm_ai_platform.platform_gateway.access import (
@@ -23,7 +24,7 @@ from blm_ai_platform.platform_gateway.access import (
 )
 from blm_ai_platform.platform_gateway.access_models import company_budget, grant_budget, model_grant, model_product, model_route
 from blm_ai_platform.platform_gateway.access_schemas import RevokeInput, VersionInput
-from blm_ai_platform.platform_gateway.credentials import decrypt_credential
+from blm_ai_platform.platform_gateway.credentials import decrypt_credential, encrypt_credential
 from blm_ai_platform.platform_gateway.invocation_models import (
     key_account, key_command, price_rule, quota_bucket, subject_budget, usage_attempt, virtual_key,
 )
@@ -32,7 +33,7 @@ from blm_ai_platform.platform_gateway.invocation_schemas import (
 )
 from blm_ai_platform.platform_gateway.model_client import ProviderConnection
 from blm_ai_platform.platform_gateway.models import model_credential, model_provider, model_resource
-from blm_ai_platform.shared.browser_auth import protect_browser_request
+from blm_ai_platform.shared.browser_auth import protect_browser_request, session_cookie_name
 from blm_ai_platform.shared.context import get_request_context
 from blm_ai_platform.shared.errors import AppError
 
@@ -48,7 +49,12 @@ def identifier():
 def key_view(row):
     return dict(id=str(row["id"]), public_id=row["public_id"], status=(
         "revoked" if row["status"] != 1 else "expired" if row["valid_until"] <= now_utc() else "active"),
-        valid_until=iso_date(row["valid_until"]), scope="models:invoke")
+        valid_until=iso_date(row["valid_until"]), scope="models:invoke",
+        retrievable=bool(row.get("retrievable", row.get("secret_ciphertext"))))
+
+
+class RevealKeyInput(BaseModel):
+    proof: str = Field(min_length=32, max_length=80, pattern=r"^[A-Za-z0-9_-]+$")
 
 
 async def lock_key_account(session, actor):
@@ -96,12 +102,13 @@ async def issue_key(body: KeyInput, actor: Employee, session: Database, request:
         raise AppError(409, "key_not_issued", "请先领取Key")
     if account["primary_key_id"]:
         await session.execute(virtual_key.update().where(virtual_key.c.id == account["primary_key_id"]).values(
-            status=2, **modification(actor),
+            status=2, secret_ciphertext=None, **modification(actor),
         ))
     key_id, public_id = identifier(), uuid4().hex
     secret = "vk_blm_" + public_id + "." + secrets.token_urlsafe(32)
     await session.execute(virtual_key.insert().values(
         id=key_id, user_id=int(actor.id), public_id=public_id, secret_digest=hashlib.sha256(secret.encode()).hexdigest(),
+        secret_ciphertext=encrypt_credential(request.app.state.settings.model_credentials_master_key, SecretStr(secret)),
         status=1, valid_until=until, **author(actor),
     ))
     await session.execute(key_account.update().where(key_account.c.id == int(actor.id)).values(
@@ -115,13 +122,36 @@ async def issue_key(body: KeyInput, actor: Employee, session: Database, request:
     return dict(secret=secret, replayed=False, key_id=str(key_id))
 
 
+@router.post("/virtual-key/reveal", summary="飞书扫码确认本人后一次性读取当前个人Key")
+async def reveal_key(body: RevealKeyInput, actor: Employee, session: Database, request: Request, response: Response):
+    response.headers.update({"Cache-Control": "no-store", "Pragma": "no-cache"})
+    cookie = request.cookies.get(session_cookie_name(request.app.state.settings.environment), "")
+    await request.app.state.internal_client.consume_key_reveal(SecretStr(cookie), body.proof, int(actor.id))
+    account = (await session.execute(sa.select(key_account).where(
+        common_filter(key_account), key_account.c.id == int(actor.id)))).mappings().one_or_none()
+    row = (await session.execute(sa.select(virtual_key).where(
+        common_filter(virtual_key), virtual_key.c.id == account["primary_key_id"],
+        virtual_key.c.user_id == int(actor.id)))).mappings().one_or_none() if account else None
+    if not row or row["status"] != 1 or row["valid_until"] <= now_utc():
+        raise AppError(409, "key_unavailable", "当前没有有效的个人Key")
+    if not row["secret_ciphertext"]:
+        raise AppError(409, "key_rotation_required", "旧Key无法还原，请轮换后再扫码查看")
+    secret = decrypt_credential(request.app.state.settings.model_credentials_master_key,
+                                row["secret_ciphertext"], 1).get_secret_value()
+    if not hmac.compare_digest(hashlib.sha256(secret.encode()).hexdigest(), row["secret_digest"]):
+        raise AppError(503, "key_decryption_mismatch", "个人Key密文校验失败")
+    await audit(session, request, actor, "key:reveal", row["id"], {"public_id": row["public_id"]})
+    await session.commit()
+    return {"secret": secret}
+
+
 @router.post("/virtual-key/revoke", summary="本人撤销当前Key，不注销浏览器会话或清空预算")
 async def revoke_key(body: VersionInput, actor: Employee, session: Database, request: Request):
     account = await lock_key_account(session, actor)
     if account["lock_version"] != body.version or not account["primary_key_id"]:
         raise AppError(409, "key_changed", "个人Key已变化，请刷新")
     await session.execute(virtual_key.update().where(virtual_key.c.id == account["primary_key_id"]).values(
-        status=2, **modification(actor),
+        status=2, secret_ciphertext=None, **modification(actor),
     ))
     await session.execute(key_account.update().where(key_account.c.id == int(actor.id)).values(**modification(actor)))
     await audit(session, request, actor, "key:revoke", account["primary_key_id"], {})
@@ -154,15 +184,40 @@ KeyIdentity = Annotated[tuple, Depends(key_identity)]
 
 
 @router.get("/admin/virtual-keys", summary="管理员分页查询Key元数据，不读取或返回个人Key摘要及明文")
-async def company_keys(actor: Administrator, session: Database, page: Page = 1):
-    total = await session.scalar(sa.select(sa.func.count()).select_from(key_account).where(common_filter(key_account)))
+async def company_keys(actor: Administrator, session: Database, request: Request, page: Page = 1,
+                       user_id: Annotated[int | None, Query(gt=0, le=2**63 - 1)] = None,
+                       public_id: Annotated[str, Query(max_length=32, pattern=r"^[a-f0-9]*$")] = "",
+                       status: Literal["", "active", "expired", "revoked"] = ""):
+    conditions = [common_filter(key_account), common_filter(virtual_key)]
+    if user_id is not None:
+        conditions.append(key_account.c.id == user_id)
+    if public_id:
+        conditions.append(virtual_key.c.public_id.startswith(public_id, autoescape=True))
+    now = now_utc()
+    if status == "revoked":
+        conditions.append(virtual_key.c.status != 1)
+    elif status == "expired":
+        conditions.extend([virtual_key.c.status == 1, virtual_key.c.valid_until <= now])
+    elif status == "active":
+        conditions.extend([virtual_key.c.status == 1, virtual_key.c.valid_until > now])
+    source = key_account.join(virtual_key, key_account.c.primary_key_id == virtual_key.c.id)
+    total = await session.scalar(sa.select(sa.func.count()).select_from(source).where(*conditions))
+    last_used = sa.select(sa.func.max(usage_attempt.c.create_date)).where(
+        common_filter(usage_attempt), usage_attempt.c.key_id == virtual_key.c.id).scalar_subquery()
     rows = (await session.execute(sa.select(
         key_account.c.id.label("user_id"), key_account.c.lock_version.label("account_version"),
         virtual_key.c.id, virtual_key.c.public_id, virtual_key.c.status, virtual_key.c.valid_until,
-    ).select_from(key_account.join(virtual_key, key_account.c.primary_key_id == virtual_key.c.id)).where(
-        common_filter(key_account), common_filter(virtual_key),
-    ).order_by(key_account.c.id).offset((page - 1) * 20).limit(20))).mappings().all()
-    return dict(items=[dict(user_id=str(row["user_id"]), version=row["account_version"], key=key_view(row))
+        virtual_key.c.secret_ciphertext.is_not(None).label("retrievable"),
+        virtual_key.c.create_date, last_used.label("last_used_at"),
+    ).select_from(source).where(*conditions).order_by(virtual_key.c.create_date.desc(), virtual_key.c.id.desc())
+        .offset((page - 1) * 20).limit(20))).mappings().all()
+    cookie = request.cookies.get(session_cookie_name(request.app.state.settings.environment), "")
+    owners = await request.app.state.internal_client.get_key_owners(SecretStr(cookie),
+        [row["user_id"] for row in rows]) if rows else []
+    by_user = {owner.user_id: owner.model_dump(exclude={"user_id"}) for owner in owners}
+    return dict(items=[dict(user_id=str(row["user_id"]), version=row["account_version"], key=key_view(row),
+        employee=by_user.get(str(row["user_id"])), created_at=iso_date(row["create_date"]),
+        last_used_at=iso_date(row["last_used_at"]))
                        for row in rows], total=total, page=page, page_size=20)
 
 
@@ -175,7 +230,7 @@ async def admin_revoke_key(user_id: PathId, body: RevokeInput, actor: Administra
     if account["lock_version"] != body.version:
         raise AppError(409, "key_changed", "Key已变化，请刷新")
     await session.execute(virtual_key.update().where(virtual_key.c.id == account["primary_key_id"]).values(
-        status=2, **modification(actor)))
+        status=2, secret_ciphertext=None, **modification(actor)))
     await session.execute(key_account.update().where(key_account.c.id == user_id).values(**modification(actor)))
     await audit(session, request, actor, "key:admin-revoke", account["primary_key_id"], {"reason": body.reason})
     await session.commit()
@@ -287,6 +342,42 @@ async def budget_limits(session, actor, product, grant, *, locked=False):
         limits.append(row["monthly_limit"])
     limits.append(grant["monthly_limit"])
     return limits
+
+
+@router.get("/virtual-key/test-context", summary="本人模型测试的只读预算及费率快照，不预占或调用厂商")
+async def key_test_context(actor: Employee, session: Database, response: Response,
+                           model: str = Query(min_length=1, max_length=300)):
+    response.headers["Cache-Control"] = "no-store"
+    product = (await session.execute(sa.select(model_product).where(
+        common_filter(model_product), model_product.c.code == model,
+    ))).mappings().one_or_none()
+    if product is None:
+        raise AppError(403, "model_not_authorized", "模型不可用或未获授权")
+    grant, route = await resolve_grant(session, actor, product)
+    limits = await budget_limits(session, actor, product, grant)
+    price = (await session.execute(sa.select(price_rule).where(common_filter(price_rule),
+        price_rule.c.route_id == route["id"], price_rule.c.currency == grant["currency"],
+        price_rule.c.status == 1, price_rule.c.reserve_per_call > 0,
+    ))).mappings().one_or_none()
+    if price is None or price["max_output_tokens"] < 1:
+        raise AppError(403, "price_or_output_limit", "路由费率未配置、已停用或输出上限不可用")
+    mode = await session.scalar(sa.select(model_resource.c.thinking_mode).where(
+        common_filter(model_resource), model_resource.c.id == route["resource_id"]))
+    if mode != 2:
+        raise AppError(403, "unsupported_model_mode", "当前仅开放明确关闭思考的文本资源")
+    period = datetime.now(timezone(timedelta(hours=8))).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    period = period.astimezone(UTC).replace(tzinfo=None)
+    scopes = [(1, 0, 0), (2, int(actor.department_id), 0), (3, int(actor.id), 0), (4, int(actor.id), product["id"])]
+    remaining = []
+    for (scope, subject, product_id), limit in zip(scopes, limits):
+        bucket = (await session.execute(sa.select(quota_bucket).where(common_filter(quota_bucket),
+            quota_bucket.c.scope == scope, quota_bucket.c.subject_id == subject,
+            quota_bucket.c.product_id == product_id, quota_bucket.c.currency == grant["currency"],
+            quota_bucket.c.period_start == period,
+        ))).mappings().one_or_none()
+        remaining.append(max(Decimal(0), limit - bucket["used_amount"] - bucket["reserved_amount"]) if bucket else limit)
+    return dict(remaining_amount=str(min(remaining)), reserve_per_call=str(price["reserve_per_call"]),
+                currency={1: "CNY", 2: "USD"}[grant["currency"]], max_tokens=min(32, price["max_output_tokens"]))
 
 
 @compat_router.get("/models", summary="个人Key只列出已授权、部署有效且已配置预算及费率的逻辑模型")
@@ -455,6 +546,8 @@ async def completion(body: CompletionInput, identity: KeyIdentity, session: Data
                             {"attempt_id": str(attempt_id), "reason": "reservation_bound_exceeded"})
             await session.commit()
         raise
+    response.headers["X-BLM-Estimated-Cost"] = str(cost)
+    response.headers["X-BLM-Currency"] = {1: "CNY", 2: "USD"}[row["currency"]]
     return dict(id="chatcmpl-blm-" + str(attempt_id), object="chat.completion", created=int(time.time()), model=body.model,
         choices=[dict(index=0, message=dict(role="assistant", content=result.content), finish_reason=result.finish_reason)],
         usage=usage.model_dump())
@@ -465,9 +558,11 @@ async def unsupported_responses(identity: KeyIdentity):
     raise AppError(501, "responses_not_available", "当前仅支持非流式纯文本Chat Completions，尚未支持Responses")
 
 
-async def usage_page(actor, session, page, *, admin):
+async def usage_page(actor, session, page, *, admin, department_ids=None):
     conditions = [common_filter(usage_attempt)]
-    if not admin:
+    if department_ids is not None:
+        conditions.append(usage_attempt.c.department_id.in_(department_ids))
+    elif not admin:
         conditions.append(usage_attempt.c.user_id == int(actor.id))
     total = await session.scalar(sa.select(sa.func.count()).select_from(usage_attempt).where(*conditions))
     rows = (await session.execute(sa.select(usage_attempt).where(*conditions).order_by(
@@ -490,6 +585,14 @@ async def my_usage(actor: Employee, session: Database, page: Page = 1):
 @router.get("/admin/model-usage", summary="管理员查询公司用量与待核对调用")
 async def company_usage(actor: Administrator, session: Database, page: Page = 1):
     return await usage_page(actor, session, page, admin=True)
+
+
+@router.get("/department/model-usage", summary="部门负责人查询明确管理部门的员工用量")
+async def department_usage(actor: Employee, session: Database, page: Page = 1):
+    if 2 not in actor.role_ids or not actor.managed_department_ids:
+        raise AppError(403, "department_usage_forbidden", "仅部门负责人可查看管理部门员工用量")
+    return await usage_page(actor, session, page, admin=False,
+                            department_ids=[int(value) for value in actor.managed_department_ids])
 
 
 @router.post("/admin/model-usage/{attempt_id}/reconcile", summary="管理员依据厂商记录核对不确定用量，释放原预占并只结算一次")

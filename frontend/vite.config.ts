@@ -18,7 +18,7 @@ export default defineConfig(({ mode }) => {
             strictPort: true,
             proxy: {
                 '^/v1(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
-                '^/api/v1/(?:virtual-key|model-usage)(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
+                '^/api/v1/(?:virtual-key|model-usage|department/model-usage)(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
                 '^/api/v1/admin/(?:virtual-keys|invocation-budgets|invocation-prices|model-usage)(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
                 '^/api/v1/(?:model-catalog|model-applications|model-grants)(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
                 '^/api/v1/admin/(?:model-products|model-deployments|company-model-budgets|model-applications|model-grants)(?:[/?]|$)': { target: targets.platform, changeOrigin: false },

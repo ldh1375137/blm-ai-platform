@@ -5,6 +5,7 @@ import { RouterLink } from 'vue-router';
 import { AccessPagination, endOfDay, inputDate, RouteDetails } from '../components/model-access';
 import { Badge, Button, ErrorNotice, Field, PageHeader, Panel, Modal } from '../components/ui';
 import { api } from '../lib/api';
+import { requestKey as newRequestKey } from '../lib/request-key';
 import type { ModelCurrency, ModelProduct, Paged } from '../lib/api';
 
 export const ModelCatalogPage = defineComponent(() => {
@@ -49,7 +50,7 @@ export const ModelCatalogPage = defineComponent(() => {
         <ErrorNotice error={error.value} />{success.value && <p role="status" class="mb-3 rounded bg-brand-soft p-3 text-sm text-brand">{success.value}</p>}
         <Panel class="pt-4"><div class="table-scroll"><table class="ui-table min-w-[760px]"><caption class="sr-only">已发布逻辑模型</caption>
             <thead><tr>{['序号', '模型名称', '模型编码', '厂商 / 型号', '版本', '状态', '操作'].map(title => <th key={title} class={title === '状态' || title === '操作' ? 'table-action' : undefined}>{title}</th>)}</tr></thead>
-            <tbody>{data.value?.items.map((model, index) => <tr key={model.id}><td class="table-index">{(page.value - 1) * 20 + index + 1}</td><td>{model.name}</td><td>{model.code}</td><td>{model.route ? `${model.route.provider} / ${model.route.model}` : '未发布'}</td><td>{model.route ? `v${model.route.version}` : '—'}</td><td class="table-action"><Badge tone={model.available ? 'success' : 'warning'}>{model.available ? '可申请' : '暂不可申请'}</Badge></td><td class="table-action"><Button variant="ghost" disabled={pending.value || loading.value || !model.available} onClick={() => { selected.value = model; requestKey.value = crypto.randomUUID(); success.value = ''; }}><Plus size={13} />申请使用</Button></td></tr>)}</tbody>
+            <tbody>{data.value?.items.map((model, index) => <tr key={model.id}><td class="table-index">{(page.value - 1) * 20 + index + 1}</td><td>{model.name}</td><td>{model.code}</td><td>{model.route ? `${model.route.provider} / ${model.route.model}` : '未发布'}</td><td>{model.route ? `v${model.route.version}` : '—'}</td><td class="table-action"><Badge tone={model.available ? 'success' : 'warning'}>{model.available ? '可申请' : '暂不可申请'}</Badge></td><td class="table-action"><Button variant="ghost" disabled={pending.value || loading.value || !model.available} onClick={() => { selected.value = model; requestKey.value = newRequestKey(); success.value = ''; }}><Plus size={13} />申请使用</Button></td></tr>)}</tbody>
         </table></div>{!data.value?.items.length && <p role="status" class="p-10 text-center text-sm text-muted">{loading.value ? '正在读取模型…' : error.value ? '模型目录读取失败，请重试' : '暂无已发布模型，请联系平台管理员发布'}</p>}
             <AccessPagination page={page.value} total={data.value?.total ?? 0} loading={loading.value || pending.value || !data.value} onPage={value => { page.value = value; selected.value = null; }} />
         </Panel>

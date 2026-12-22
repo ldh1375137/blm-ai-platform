@@ -11,7 +11,7 @@ export const OverviewPage = defineComponent(() => {
     const entries = computed(() => [
         { title: '模型目录', text: '查看已发布模型、数据发送范围并提交使用申请。', icon: Boxes, path: '/model-catalog', status: '可使用' },
         { title: '工具技能', text: '业务工具目录与技能管理，后续开放。', icon: Plug, path: '/tools', status: '待开放' },
-        { title: user.value?.admin ? '用户管理' : '账号安全', text: user.value?.admin ? '查看员工目录，管理角色与数据范围。' : '查看个人身份与登录说明。',
+        { title: user.value?.admin ? '用户管理' : '个人资料', text: user.value?.admin ? '查看员工目录，管理角色与数据范围。' : '查看员工资料、所属部门与角色。',
             icon: user.value?.admin ? Users : ShieldCheck, path: user.value?.admin ? '/accounts' : '/security', status: '可使用' },
     ]);
     return () => {
@@ -20,7 +20,7 @@ export const OverviewPage = defineComponent(() => {
             action={<span class="text-xs text-muted">{date.value}</span>} />
         <section class="workspace-welcome">
             <div><h2>欢迎回来，{user.value?.display_name}</h2><p>选择下方入口，管理团队账号与 AI 资源。</p></div>
-            <RouterLink to="/security" class="ui-button ui-button--secondary">查看我的账号<ArrowUpRight size={14} aria-hidden="true" /></RouterLink>
+            <RouterLink to="/security" class="ui-button ui-button--secondary">查看个人资料<ArrowUpRight size={14} aria-hidden="true" /></RouterLink>
         </section>
         <div class="mb-3 grid gap-3 md:grid-cols-3">
             {entries.value.map(entry => <RouterLink key={entry.path} to={entry.path} class="workspace-entry">
@@ -37,7 +37,7 @@ export const OverviewPage = defineComponent(() => {
                     <div><p class="text-sm">{user.value?.display_name}</p><p class="mt-1 text-xs text-muted">{user.value?.username}</p></div></div>
                 <dl class="mt-4 space-y-3 border-t border-line pt-4 text-sm"><div class="flex justify-between"><dt class="text-muted">账号类型</dt><dd>{user.value?.admin ? '账号管理员' : '团队成员'}</dd></div>
                     <div class="flex justify-between"><dt class="text-muted">平台登录入口</dt><dd>账号密码 / 企业飞书</dd></div></dl>
-                <RouterLink to="/security" class="mt-4 flex items-center justify-between border-t border-line pt-4 text-sm text-brand">查看账号安全<ArrowUpRight size={14} aria-hidden="true" /></RouterLink>
+                <RouterLink to="/security" class="mt-4 flex items-center justify-between border-t border-line pt-4 text-sm text-brand">查看个人资料<ArrowUpRight size={14} aria-hidden="true" /></RouterLink>
             </Panel>
         </div>
     </>;

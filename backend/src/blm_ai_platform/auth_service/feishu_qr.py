@@ -4,16 +4,19 @@ import hashlib
 import json
 import secrets
 import time
+from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
+import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy.exc import IntegrityError
 from starlette.responses import JSONResponse
 
 from blm_ai_platform.auth_service.feishu import LoginStart, configured, profile_from_token, synchronize_employee
-from blm_ai_platform.auth_service.routes import Database, SessionStore, establish_session, limit_login
+from blm_ai_platform.auth_service.models import feishu_identity
+from blm_ai_platform.auth_service.routes import Database, SessionStore, current_account, establish_session, limit_login, session_key
 from blm_ai_platform.auth_service.system_catalog import ROUTES
 from blm_ai_platform.shared.browser_auth import protect_browser_request
 from blm_ai_platform.shared.errors import AppError
@@ -28,6 +31,10 @@ class QrChallenge(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     challenge_id: str = Field(min_length=32, max_length=80, pattern=r"^[A-Za-z0-9_-]+$")
+
+
+class QrStart(LoginStart):
+    purpose: Literal["login", "key_reveal"] = "login"
 
 
 def browser_cookie(request):
@@ -64,10 +71,11 @@ async def device_request(settings, path, data):
 
 
 @router.post("/start", summary="发起绑定当前浏览器的飞书设备授权，不返回设备码或令牌")
-async def start(body: LoginStart, request: Request, redis: SessionStore):
+async def start(body: QrStart, request: Request, redis: SessionStore, session: Database):
     settings = configured(request)
     if body.return_to not in ROUTES:
         raise AppError(422, "invalid_return_path", "登录返回地址不合法")
+    account = await current_account(request, session, redis) if body.purpose == "key_reveal" else None
     await limit_login(request, redis)
     result = await device_request(settings, "/oauth/v1/device_authorization", {"client_id": settings.feishu_app_id})
     url = result.get("verification_uri_complete", "")
@@ -89,6 +97,8 @@ async def start(body: LoginStart, request: Request, redis: SessionStore):
     challenge_id = secrets.token_urlsafe(32)
     key = request.app.state.storage.redis_key("feishu-qr:" + hashlib.sha256((browser + ":" + challenge_id).encode()).hexdigest())
     await redis.set(key, json.dumps({"device_code": device_code, "return_to": body.return_to,
+        "purpose": body.purpose, "user_id": account.id if account else None,
+        "session_key": session_key(request) if account else None,
         "interval": interval, "expires_at": time.time() + expires}), ex=expires)
     response = JSONResponse({"challenge_id": challenge_id, "verification_url": url, "user_code": user_code,
                              "expires_in": expires, "interval": interval}, headers={"Cache-Control": "no-store"})
@@ -103,7 +113,7 @@ async def cancel(body: QrChallenge, request: Request, redis: SessionStore):
     return JSONResponse({"status": "cancelled"}, headers={"Cache-Control": "no-store"})
 
 
-@router.post("/poll", summary="按飞书间隔等待授权，成功后复核员工并建立本浏览器会话")
+@router.post("/poll", summary="按飞书间隔等待授权，完成登录或同员工Key查看验证")
 async def poll(body: QrChallenge, request: Request, session: Database, redis: SessionStore):
     settings = configured(request)
     key = challenge_key(request, body.challenge_id)
@@ -111,6 +121,9 @@ async def poll(body: QrChallenge, request: Request, session: Database, redis: Se
     if not raw:
         raise AppError(400, "feishu_qr_expired", "二维码已失效，请刷新后重新扫码")
     saved = json.loads(raw)
+    current = await current_account(request, session, redis) if saved.get("purpose") == "key_reveal" else None
+    if current and (current.id != saved["user_id"] or session_key(request) != saved["session_key"]):
+        raise AppError(403, "key_reveal_session_changed", "当前登录会话已变化，请重新扫码")
     remaining = int(saved["expires_at"] - time.time())
     if remaining <= 0:
         await redis.delete(key)
@@ -143,6 +156,22 @@ async def poll(body: QrChallenge, request: Request, session: Database, redis: Se
             raise AppError(400, "feishu_qr_expired", "扫码请求已取消或失效，请重新发起")
         async with httpx.AsyncClient(timeout=10, trust_env=False) as client:
             identity, profile, departments = await profile_from_token(settings, client, result.get("access_token"))
+        if current:
+            status = profile.status
+            binding = await session.scalar(sa.select(feishu_identity.c.user_id).where(
+                feishu_identity.c.app_id == settings.feishu_app_id,
+                feishu_identity.c.tenant_key == identity.tenant_key,
+                feishu_identity.c.open_id == identity.open_id,
+                feishu_identity.c.tenant_id == 0, feishu_identity.c.is_deleted == 0,
+                feishu_identity.c.status == 1))
+            if (binding != current.id or not status.is_activated or status.is_frozen
+                    or status.is_resigned or status.is_exited):
+                raise AppError(403, "key_reveal_identity_mismatch", "扫码飞书身份与当前员工不一致，请使用本人飞书账号")
+            proof = secrets.token_urlsafe(32)
+            proof_key = request.app.state.storage.redis_key(
+                "key-reveal-proof:" + hashlib.sha256(proof.encode()).hexdigest())
+            await redis.set(proof_key, f"{current.id}:{session_key(request)}", ex=60)
+            return JSONResponse({"status": "verified", "proof": proof}, headers={"Cache-Control": "no-store"})
         account = await synchronize_employee(session, settings, identity, profile, departments)
         response = JSONResponse({"status": "complete", "return_to": saved["return_to"]}, headers={"Cache-Control": "no-store"})
         await establish_session(request, response, redis, account)

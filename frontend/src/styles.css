@@ -104,8 +104,13 @@
 .login-alternatives { display: flex; gap: 12px; margin-top: 16px; }
 .login-alternatives > button { flex: 1; font-size: 12px; }
 .login-footer { padding: 20px 16px; text-align: center; color: #86909c; font-size: 12px; }
-.feishu-qr-image { display: flex; align-items: center; justify-content: center; min-height: 256px; }
+.feishu-qr-image { display: flex; align-items: center; justify-content: center; width: 256px; max-width: 100%; min-height: 256px; margin-inline: auto; }
 .feishu-qr-image img { width: 256px; max-width: 100%; height: auto; }
+.feishu-qr-loading { position: fixed; inset: auto; box-sizing: border-box; margin: 0; padding: 16px; border: 0; background: transparent; color: #fff; max-width: none; max-height: none; text-align: center; }
+.feishu-qr-loading[open] { display: flex; align-items: center; justify-content: center; }
+.feishu-qr-loading--active { background: rgb(0 0 0 / 60%); }
+.feishu-qr-loading::backdrop { background: transparent; }
+body:has(.feishu-qr-loading[open]) { overflow: hidden; }
 .workspace-welcome { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 12px; border: 1px solid #e5e6eb; border-radius: 4px; background: white; padding: 20px; }
 .workspace-welcome h2 { margin-bottom: 8px; font-size: 18px; font-weight: 500; }
 .workspace-welcome p { color: #86909c; font-size: 14px; line-height: 24px; }

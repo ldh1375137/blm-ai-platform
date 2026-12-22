@@ -5,6 +5,7 @@ import { ServiceStatus } from './components/service-status';
 import { PageHeader, Panel } from './components/ui';
 import { AccountsPage } from './pages/accounts';
 import { ApiKeysPage } from './pages/api-keys';
+import { EmployeeKeysPage } from './pages/employee-keys';
 import { CatalogPage } from './pages/catalog';
 import { IdentityAuditsPage } from './pages/identity-audits';
 import { InvocationSettingsPage } from './pages/invocation-settings';
@@ -28,7 +29,9 @@ export const router = createRouter({
                 { path: '', component: OverviewPage },
                 { path: 'models', component: ModelsPage },
                 { path: 'api-keys', component: ApiKeysPage },
+                { path: 'employee-keys', component: EmployeeKeysPage },
                 { path: 'usage', component: ModelUsagePage },
+                { path: 'team-usage', component: ModelUsagePage, props: { team: true } },
                 { path: 'invocation-settings', component: InvocationSettingsPage },
                 { path: 'model-catalog', component: ModelCatalogPage },
                 { path: 'applications', component: ApplicationsPage },

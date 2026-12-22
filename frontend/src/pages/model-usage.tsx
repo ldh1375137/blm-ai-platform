@@ -5,9 +5,9 @@ import { api, type Paged, type UsageAttempt } from '../lib/api';
 import { Badge, Button, ErrorNotice, Field, PageHeader, Panel, Modal } from '../components/ui';
 import { AccessPagination, shanghaiTime } from '../components/model-access';
 
-export const ModelUsagePage = defineComponent(() => {
+export const ModelUsagePage = defineComponent((props: { team?: boolean }) => {
     const { user } = toRefs(useAuth());
-    const admin = ref(false);
+    const admin = ref(!!props.team && !!user.value?.admin);
     const page = ref(1);
     const data = ref<Paged<UsageAttempt> | null>(null);
     const selected = ref<UsageAttempt | null>(null);
@@ -20,7 +20,7 @@ export const ModelUsagePage = defineComponent(() => {
         loading.value = true;
         error.value = null;
         data.value = null;
-        api.modelUsage(admin.value, page.value, controller.signal).then((value => { data.value = value; })).catch(failure => { if (!controller.signal.aborted) error.value = failure; }).finally(() => { if (!controller.signal.aborted) loading.value = false; });
+        api.modelUsage(props.team ? (user.value?.admin ? 'company' : 'department') : admin.value ? 'company' : 'self', page.value, controller.signal).then((value => { if (!controller.signal.aborted) data.value = value; })).catch(failure => { if (!controller.signal.aborted) error.value = failure; }).finally(() => { if (!controller.signal.aborted) loading.value = false; });
         onCleanup(() => controller.abort());
     }, { immediate: true, flush: 'post' });
     async function reconcile(event: SubmitEvent) {
@@ -31,13 +31,13 @@ export const ModelUsagePage = defineComponent(() => {
     }
     return () => {
         return <>
-        <PageHeader eyebrow="MODEL USAGE" title="用量记录" description="展示调用元数据与估算成本，不保存提示词或回答。未确认消耗保留预占，需依据厂商记录核对。" action={<Button type="button" variant="secondary" disabled={busy.value} busy={loading.value} onClick={() => revision.value = revision.value + 1}>刷新</Button>} />
-        {user.value?.admin && <div class="mb-3 flex gap-2"><Button type="button" variant={admin.value ? 'secondary' : 'primary'} disabled={busy.value} onClick={() => { admin.value = false; page.value = 1; selected.value = null; }}>我的用量</Button><Button type="button" variant={admin.value ? 'primary' : 'secondary'} disabled={busy.value} onClick={() => { admin.value = true; page.value = 1; selected.value = null; }}>公司用量与核对</Button></div>}
+        <PageHeader eyebrow="MODEL USAGE" title={props.team ? '员工用量' : '用量记录'} description={props.team && !user.value?.admin ? '展示明确管理部门的员工调用元数据与估算成本。' : '展示调用元数据与估算成本，不保存提示词或回答。未确认消耗保留预占，需依据厂商记录核对。'} action={<Button type="button" variant="secondary" disabled={busy.value} busy={loading.value} onClick={() => revision.value = revision.value + 1}>刷新</Button>} />
+        {!props.team && user.value?.admin && <div class="mb-3 flex gap-2"><Button type="button" variant={admin.value ? 'secondary' : 'primary'} disabled={busy.value} onClick={() => { admin.value = false; page.value = 1; selected.value = null; }}>我的用量</Button><Button type="button" variant={admin.value ? 'primary' : 'secondary'} disabled={busy.value} onClick={() => { admin.value = true; page.value = 1; selected.value = null; }}>公司用量与核对</Button></div>}
         <ErrorNotice error={error.value} /><Panel><div class="table-scroll"><table class="ui-table min-w-[1100px]"><caption class="sr-only">模型调用用量</caption><thead><tr>{['序号', '调用编号', '员工ID', '模型ID', '输入 / 输出Token', '原始预占', '估算成本', '时间', '状态', '操作'].map(title => <th key={title}>{title}</th>)}</tr></thead><tbody>
-            {data.value?.items.map((item, index) => <tr key={item.id}><td>{(page.value - 1) * 20 + index + 1}</td><td title={item.error_code}>{item.id}</td><td>{item.user_id}</td><td>{item.product_id}</td><td>{item.prompt_tokens} / {item.completion_tokens}</td><td>{item.reserved_amount} {item.currency}</td><td>{item.status === 'pending_reconciliation' ? '待确认' : `${item.cost_amount} ${item.currency}`}</td><td>{shanghaiTime(item.created_at)}</td><td><Badge tone={item.status === 'pending_reconciliation' ? 'warning' : 'success'}>{{ pending_reconciliation: '进行中 / 待核对', settled: '已结算', reconciled: '已核对' }[item.status]}</Badge></td><td>{admin.value && item.status === 'pending_reconciliation' && <Button type="button" variant="ghost" disabled={busy.value} onClick={() => selected.value = item}>核对</Button>}</td></tr>)}
+            {data.value?.items.map((item, index) => <tr key={item.id}><td>{(page.value - 1) * 20 + index + 1}</td><td title={item.error_code}>{item.id}</td><td>{item.user_id}</td><td>{item.product_id}</td><td>{item.prompt_tokens} / {item.completion_tokens}</td><td>{item.reserved_amount} {item.currency}</td><td>{item.status === 'pending_reconciliation' ? '待确认' : `${item.cost_amount} ${item.currency}`}</td><td>{shanghaiTime(item.created_at)}</td><td><Badge tone={item.status === 'pending_reconciliation' ? 'warning' : 'success'}>{{ pending_reconciliation: '进行中 / 待核对', settled: '已结算', reconciled: '已核对' }[item.status]}</Badge></td><td>{user.value?.admin && (props.team || admin.value) && item.status === 'pending_reconciliation' && <Button type="button" variant="ghost" disabled={busy.value} onClick={() => selected.value = item}>核对</Button>}</td></tr>)}
             {!data.value?.items.length && <tr><td colspan={10} class="text-center">{loading.value ? '正在加载…' : error.value ? '读取失败，请重试' : '暂无调用记录'}</td></tr>}
         </tbody></table></div><AccessPagination page={page.value} total={data.value?.total ?? 0} loading={loading.value || busy.value} onPage={(value => { page.value = value; })} /></Panel>
         {selected.value && <Modal title="核对模型调用" busy={busy.value} error={error.value} onClose={() => selected.value = null}><form onSubmit={event => void reconcile(event)}><fieldset disabled={busy.value} class="space-y-4"><h2 class="text-sm font-semibold">核对调用 {selected.value.id}</h2><p class="text-sm">请先核对厂商账单或请求记录。未明确失败的调用可能已经产生费用；不能仅因超时填零。</p><Field label={`确认估算成本（${selected.value.currency}）`} name="cost" required pattern="[0-9]+(\.[0-9]{1,6})?" /><Field label="核对依据与原因" name="reason" required maxlength={2000} /><label class="flex items-center gap-2 text-sm"><input type="checkbox" required />我已核对厂商记录并确认金额。</label><div class="flex gap-2"><Button type="submit" busy={busy.value}>确认并释放原预占</Button><Button type="button" variant="secondary" disabled={busy.value} onClick={() => selected.value = null}>取消</Button></div></fieldset></form></Modal>}
     </>;
     };
-}, { name: 'ModelUsagePage', inheritAttrs: false });
+}, { name: 'ModelUsagePage', inheritAttrs: false, props: ['team'] });

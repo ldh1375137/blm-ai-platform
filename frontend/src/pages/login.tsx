@@ -13,8 +13,8 @@ export const LoginPage = defineComponent(() => {
     const route = useRoute();
     const pending = ref(false);
     const qrOpen = ref(false);
-    const username = ref('');
-    const password = ref('');
+    const username = ref(import.meta.env.DEV ? import.meta.env.VITE_DEV_LOGIN_USERNAME ?? '' : '');
+    const password = ref(import.meta.env.DEV ? import.meta.env.VITE_DEV_LOGIN_PASSWORD ?? '' : '');
     const error = ref<unknown>(null);
     const destination = computed(() => {
         const from = router.options.history.state?.from;

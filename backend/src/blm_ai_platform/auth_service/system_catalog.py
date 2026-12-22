@@ -8,8 +8,8 @@ PERMISSIONS = {
 }
 ADMIN_ONLY = {"role:assign", "model:manage", "system:role:manage", "system:menu:manage"}
 ROUTES = {
-    "/": "", "/model-catalog": "", "/applications": "", "/usage": "", "/api-keys": "", "/security": "", "/tools": "",
-    "/models": "model:manage", "/approvals": "model:manage", "/model-publishing": "model:manage",
+    "/": "", "/model-catalog": "", "/applications": "", "/usage": "", "/team-usage": "", "/api-keys": "", "/security": "", "/tools": "",
+    "/models": "model:manage", "/approvals": "model:manage", "/model-publishing": "model:manage", "/employee-keys": "model:manage",
     "/invocation-settings": "model:manage", "/accounts": "user:read", "/organization": "department:read",
     "/roles": "system:role:manage", "/menus": "system:menu:manage", "/dictionaries": "system:dict:manage",
     "/identity-audits": "audit:read", "/services": "model:manage",
@@ -29,6 +29,8 @@ DEFAULT_MENUS = [
     (203, 20, "使用审批", "/approvals", "clipboard", 2, 30),
     (204, 20, "预算费率", "/invocation-settings", "settings", 2, 40),
     (205, 20, "工具技能", "/tools", "settings", 2, 50),
+    (206, 20, "员工用量", "/team-usage", "activity", 2, 60),
+    (207, 20, "员工密钥", "/employee-keys", "key", 2, 70),
     (301, 30, "用户管理", "/accounts", "users", 2, 10),
     (302, 30, "部门管理", "/organization", "building", 2, 20),
     (303, 30, "角色管理", "/roles", "shield", 2, 30),
@@ -37,5 +39,5 @@ DEFAULT_MENUS = [
     (306, 30, "操作审计", "/identity-audits", "audit", 2, 60),
     (307, 30, "服务监控", "/services", "activity", 2, 70),
     (401, 40, "访问密钥", "/api-keys", "key", 2, 10),
-    (402, 40, "账号安全", "/security", "shield", 2, 20),
+    (402, 40, "个人资料", "/security", "shield", 2, 20),
 ]
