@@ -10,16 +10,24 @@ import { createServer } from 'vite';
 
 const user = { id: '101', username: 'vue_fixture', display_name: '测试员工', admin: true,
     department_id: '10', role_ids: [4], managed_department_ids: [],
-    permissions: ['department:manage', 'system:role:manage', 'system:menu:manage', 'system:dict:manage'] };
+    permissions: ['department:read', 'role:assign', 'system:role:manage', 'system:menu:manage', 'system:dict:manage'] };
 const menus = [['1', '/', '工作台'], ['2', '/organization', '部门管理'], ['3', '/roles', '角色管理'], ['4', '/menus', '菜单管理']]
     .map(([id, path, name]) => ({ id, parent_id: '0', path, name, kind: 2, icon: 'menu', sort_order: 0, visible: 1, status: 1, version: 1 }));
 const role = { id: 5, name: '测试角色', code: 'fixture', remark: '', status: 0, version: 1,
-    builtin: false, permissions: ['department:manage'], menu_ids: ['2'] };
+    builtin: false, permissions: ['department:read'], menu_ids: ['2'] };
 let signedIn = false;
-let department = { id: '10', name: '测试部门', status: 0, version: 3 };
+let department = { id: '10', name: '测试部门', status: 0, version: 3, parent_id: '0', parent_outside_scope: false };
+let directorySynced = false;
+let directorySyncFailed = false;
+let syncRequests = 0;
 let savedMenu;
-let savedDepartment;
-let rejectDepartment = false;
+let loginReturnTo;
+let authorizeFailed = false;
+let qrExpires = 30;
+let qrComplete = false;
+let qrReturnTo;
+let qrStarts = 0;
+let qrCancels = 0;
 const unknownRequests = [];
 const runtimeErrors = [];
 let vite, browser, socket, profile, origin;
@@ -79,15 +87,33 @@ before(async () => {
                 let status = 200, data;
                 if (path === '/api/v1/me') { status = signedIn ? 200 : 401; data = signedIn ? user : { error: { code: 'login_required', message: '请登录' } }; }
                 else if (path === '/api/v1/auth/local/login') { signedIn = true; data = user; }
+                else if (path === '/api/v1/auth/feishu/qr/start') {
+                    qrStarts++;
+                    qrReturnTo = body.return_to;
+                    if (authorizeFailed) { status = 503; data = { error: { code: 'feishu_unavailable', message: '飞书授权暂不可用，请重试' } }; }
+                    else data = { challenge_id: 'fixture-qr-' + qrStarts, verification_url: 'https://accounts.feishu.cn/oauth/verify?user_code=TEST-CODE',
+                        user_code: 'TEST-CODE', expires_in: qrExpires, interval: 1 };
+                }
+                else if (path === '/api/v1/auth/feishu/qr/poll') {
+                    if (qrComplete) { signedIn = true; data = { status: 'complete', return_to: qrReturnTo }; }
+                    else data = { status: 'pending', interval: 1 };
+                }
+                else if (path === '/api/v1/auth/feishu/qr/cancel') { qrCancels++; data = { status: 'cancelled' }; }
+                else if (path === '/api/v1/auth/feishu/authorize') {
+                    if (authorizeFailed) { status = 503; data = { error: { code: 'feishu_unavailable', message: '飞书授权暂不可用，请重试' } }; }
+                    else { signedIn = true; loginReturnTo = body.return_to; data = { url: origin + body.return_to }; }
+                }
                 else if (path === '/api/v1/system/navigation' || path === '/api/v1/system/menus' && request.method === 'GET') data = menus;
-                else if (path === '/api/v1/system/catalog') data = { routes: Object.fromEntries(menus.map(menu => [menu.path, menu.name])), icons: ['menu'], permissions: [{ code: 'department:manage', name: '部门管理', admin_only: false }] };
+                else if (path === '/api/v1/system/catalog') data = { routes: Object.fromEntries(menus.map(menu => [menu.path, menu.name])), icons: ['menu'], permissions: [{ code: 'department:read', name: '部门管理', admin_only: false }] };
                 else if (path === '/api/v1/system/roles') data = [role];
-                else if (path === '/api/v1/departments') data = [department];
-                else if (path === '/api/v1/departments/10' && request.method === 'PUT') {
-                    savedDepartment = body;
-                    await new Promise(resolve => setTimeout(resolve, 250));
-                    if (rejectDepartment) { status = 409; data = { error: { code: 'fixture_conflict', message: '测试版本冲突' } }; }
-                    else { department = { ...department, ...body, version: department.version + 1 }; status = 204; }
+                else if (path === '/api/v1/departments') data = [department, ...(directorySynced ? [
+                    { id: '11', name: '测试下级部门', status: 1, version: 1, parent_id: '10', parent_outside_scope: false },
+                ] : [])];
+                else if (path === '/api/v1/auth/feishu/directory/sync' && request.method === 'POST') {
+                    syncRequests++;
+                    if (directorySyncFailed) { status = 502; data = { error: { code: 'feishu_department_permission_denied', message: '请开通部门组织架构读取权限' } }; }
+                    else { directorySynced = true; data = { departments: 2, users: 3, created_users: 1, updated_users: 1,
+                        disabled_users: 0, skipped_users: 1, missing_users: 1, missing_departments: 0, outside_parent_departments: 0 }; }
                 }
                 else if (path === '/api/v1/system/menus' && request.method === 'POST') { savedMenu = body; data = { id: '99' }; }
                 else { unknownRequests.push(`${request.method} ${path}`); status = 501; data = { error: { code: 'unexpected_test_request', message: '未配置的测试接口' } }; }
@@ -139,35 +165,108 @@ after(async () => {
     if (profile?.startsWith(join(tmpdir(), 'blm-vue-test-'))) await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
+test('Feishu permission errors explain the action and unknown errors stay sanitized', async () => {
+    await command('Page.navigate', { url: origin + '/login?feishu_error=feishu_permission_denied' });
+    await waitFor("document.body.innerText.includes('飞书应用尚未开通通讯录读取权限')");
+    assert.equal(await evaluate('document.querySelectorAll("input[type=password], input[name=username]").length'), 2);
+    await command('Page.navigate', { url: origin + '/login?feishu_error=synthetic-private-body' });
+    await waitFor("document.body.innerText.includes('飞书登录未完成')");
+    assert.equal(await evaluate("document.body.innerText.includes('synthetic-private-body')"), false);
+    await command('Page.navigate', { url: origin + '/login?feishu_error=__proto__' });
+    await waitFor("document.body.innerText.includes('飞书登录未完成')");
+});
+
+test('Inline Feishu QR is rendered locally and switching to password cancels the challenge', async () => {
+    await navigate('/login', '飞书扫码登录');
+    const cancelled = qrCancels;
+    await click('飞书扫码登录');
+    await waitFor("!!document.querySelector('img[alt=\"飞书登录二维码\"]')");
+    assert.equal(await evaluate("location.pathname === '/login' && document.querySelector('img[alt=\"飞书登录二维码\"]').src.startsWith('data:image/png')"), true);
+    assert.equal(await evaluate("document.body.innerText.includes('TEST-CODE')"), true);
+    assert.equal(await evaluate("document.querySelectorAll('iframe').length"), 0);
+    await click('返回账号密码登录');
+    await waitFor("!!document.querySelector('input[type=password]') && !document.querySelector('img[alt=\"飞书登录二维码\"]')");
+    const deadline = Date.now() + 5000;
+    while (qrCancels === cancelled && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 20));
+    assert.ok(qrCancels > cancelled, 'Switching login mode must cancel the server challenge');
+});
+
+test('Expired inline QR stops displaying the code and supports manual refresh', async () => {
+    qrExpires = 1;
+    const starts = qrStarts;
+    try {
+        await click('飞书扫码登录');
+        await waitFor("document.body.innerText.includes('二维码已过期')");
+        assert.equal(await evaluate("!!document.querySelector('img[alt=\"飞书登录二维码\"]')"), false);
+        qrExpires = 30;
+        await click('刷新二维码');
+        await waitFor("!!document.querySelector('img[alt=\"飞书登录二维码\"]')");
+        assert.equal(qrStarts, starts + 2);
+        await click('返回账号密码登录');
+    } finally { qrExpires = 30; }
+});
+
+test('Failed Feishu authorization allows retry and keeps local password login available', async () => {
+    await navigate('/login', '飞书扫码登录');
+    authorizeFailed = true;
+    try {
+        assert.equal(await evaluate("document.querySelector('[aria-label=\"选择登录方式\"]') === null"), true);
+        await click('飞书扫码登录');
+        await waitFor("document.querySelector('[role=alert]')?.textContent.includes('飞书授权暂不可用')");
+        await click('返回账号密码登录');
+        assert.equal(await evaluate("location.pathname === '/login' && !document.querySelector('input[name=username]').disabled && !document.querySelector('input[type=password]').disabled"), true);
+        assert.equal(await evaluate("[...document.querySelectorAll('button')].filter(button => ['飞书扫码登录', '账号密码登录'].includes(button.textContent.trim())).every(button => !button.disabled)"), true);
+        assert.equal(signedIn, false);
+    } finally { authorizeFailed = false; }
+});
+
 test('Vue login preserves the protected destination and mounts dynamic navigation', async () => {
     await command('Page.navigate', { url: origin + '/organization' });
-    await waitFor("location.pathname === '/login' && !!document.querySelector('input[name=username]:not(:disabled)')");
-    await fill('[name=username]', 'vue_fixture');
-    await fill('[name=password]', 'fixture-password');
-    await click('登录');
+    await waitFor("location.pathname === '/login' && document.body.innerText.includes('飞书扫码登录')");
+    assert.equal(await evaluate('document.querySelectorAll("input[type=password], input[name=username]").length'), 2);
+    qrComplete = true;
+    await click('飞书扫码登录');
     await waitFor("location.pathname === '/organization' && document.body.innerText.includes('测试部门') && !!document.querySelector('.app-menu a[href=\"/roles\"]')");
+    assert.equal(qrReturnTo, '/organization');
+    qrComplete = false;
     assert.equal(await evaluate("document.querySelector('.app-user').textContent.includes('测试员工')"), true);
 });
 
-test('Department modal initializes defaults, retains edits after an error and blocks close while busy', async () => {
-    await click('编辑');
-    await waitFor('!!document.querySelector("dialog[open]")');
-    assert.equal(await evaluate('document.querySelector("dialog [name=status]").value'), '0');
-    assert.equal(await evaluate('document.querySelector("dialog [name=name]").value'), '测试部门');
-    await fill('dialog [name=name]', '修改后的部门');
-    rejectDepartment = true;
-    await click('保存', 'document.querySelector("dialog")');
-    await waitFor('document.querySelector("dialog fieldset").disabled');
-    assert.equal(await evaluate('document.querySelector("dialog").dispatchEvent(new Event("cancel", { cancelable: true }))'), false);
-    await waitFor('document.querySelector("dialog").textContent.includes("测试版本冲突")');
-    assert.equal(await evaluate('document.querySelector("dialog [name=name]").value'), '修改后的部门');
-    assert.deepEqual(savedDepartment, { name: '修改后的部门', status: 0, version: 3 });
-    rejectDepartment = false;
-    await click('保存', 'document.querySelector("dialog")');
-    await waitFor('document.body.innerText.includes("部门已更新")');
-    await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
-    await command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape' });
-    await waitFor('!document.querySelector("dialog[open]")');
+test('Feishu departments are read only even for a platform administrator', async () => {
+    assert.equal(await evaluate('document.body.innerText.includes("部门资料请在飞书维护")'), true);
+    assert.equal(await evaluate('[...document.querySelectorAll("button")].some(el => /创建部门|编辑|保存/.test(el.textContent))'), false);
+    assert.equal(await evaluate('document.querySelectorAll("dialog, input[name=name]").length'), 0);
+});
+
+test('Administrator sync refreshes the hierarchy and reports retained missing users', async () => {
+    await click('同步飞书组织');
+    await waitFor("!!document.querySelector('dialog[open]')");
+    assert.equal(syncRequests, 0);
+    await click('确认同步', 'document.querySelector("dialog")');
+    await waitFor("document.body.innerText.includes('同步完成') && document.body.innerText.includes('测试下级部门')");
+    assert.equal(syncRequests, 1);
+    assert.equal(await evaluate("document.body.innerText.includes('已保留原记录')"), true);
+    assert.equal(await evaluate("[...document.querySelectorAll('span')].some(el => el.textContent === '└ 测试下级部门')"), true);
+});
+
+test('Sync failure is shown without replacing the existing directory', async () => {
+    directorySyncFailed = true;
+    await click('同步飞书组织');
+    await waitFor("!!document.querySelector('dialog[open]')");
+    await click('确认同步', 'document.querySelector("dialog")');
+    await waitFor("document.body.innerText.includes('请开通部门组织架构读取权限')");
+    assert.equal(await evaluate("document.body.innerText.includes('测试下级部门')"), true);
+    assert.equal(await evaluate("document.body.innerText.includes('同步完成')"), false);
+    await click('关闭', 'document.querySelector("dialog")');
+    directorySyncFailed = false;
+});
+
+test('Regular employee cannot see the organization sync action', async () => {
+    user.role_ids = [1];
+    await navigate('/organization', '部门目录');
+    assert.equal(await evaluate('[...document.querySelectorAll("button")].some(el => el.textContent.includes("同步飞书组织"))'), false);
+    user.role_ids = [4];
+    await navigate('/organization', '部门目录');
 });
 
 test('Vue Router navigation opens and closes a page tab', async () => {
@@ -208,8 +307,27 @@ test('Menu type reactivity serializes a number and removes the directory route f
 test('Expired session clears protected content and redirects to login', async () => {
     signedIn = false;
     await evaluate('window.dispatchEvent(new Event("blm:session-expired"))');
-    await waitFor('location.pathname === "/login" && !!document.querySelector("input[name=username]")');
+    await waitFor('location.pathname === "/login" && document.body.innerText.includes("飞书扫码登录")');
     assert.equal(await evaluate('!!document.querySelector(".app-sidebar")'), false);
+});
+
+test('Local password login remains available and returns to the protected page', async () => {
+    await evaluate(`const username = document.querySelector('input[name=username]'); username.value = 'local_fixture'; username.dispatchEvent(new Event('input', { bubbles: true })); const password = document.querySelector('input[type=password]'); password.value = 'synthetic-password'; password.dispatchEvent(new Event('input', { bubbles: true }));`);
+    await click('账号密码登录');
+    await waitFor(`location.pathname !== '/login' && !!document.querySelector('.app-user')`);
+    assert.equal(await evaluate(`document.querySelector('.app-user').textContent.includes('测试员工')`), true);
+});
+
+test('Confirmed inline QR establishes the browser session and restores the protected destination', async () => {
+    signedIn = false;
+    await command('Page.navigate', { url: origin + '/organization' });
+    await waitFor("location.pathname === '/login' && document.body.innerText.includes('飞书扫码')");
+    qrComplete = true;
+    try {
+        await click('飞书扫码登录');
+        await waitFor("location.pathname === '/organization' && !!document.querySelector('.app-user')");
+        assert.equal(qrReturnTo, '/organization');
+    } finally { qrComplete = false; }
 });
 
 test('Browser run has no uncaught exceptions or requests outside the isolated fixtures', () => {

@@ -2,11 +2,11 @@
 
 PERMISSIONS = {
     "user:read": "查看用户", "department:read": "查看部门", "audit:read": "查看审计",
-    "user:manage": "管理用户", "department:manage": "管理部门", "role:assign": "分配角色",
+    "role:assign": "分配角色",
     "model:manage": "管理模型", "system:role:manage": "管理角色", "system:menu:manage": "管理菜单",
     "system:dict:manage": "管理字典",
 }
-ADMIN_ONLY = {"user:manage", "department:manage", "role:assign", "model:manage", "system:role:manage", "system:menu:manage"}
+ADMIN_ONLY = {"role:assign", "model:manage", "system:role:manage", "system:menu:manage"}
 ROUTES = {
     "/": "", "/model-catalog": "", "/applications": "", "/usage": "", "/api-keys": "", "/security": "", "/tools": "",
     "/models": "model:manage", "/approvals": "model:manage", "/model-publishing": "model:manage",

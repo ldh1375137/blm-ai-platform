@@ -21,17 +21,15 @@ export interface ManagedUser {
 }
 
 export interface UserPage { items: ManagedUser[]; total: number; page: number; page_size: number }
-export interface Department { id: string; name: string; status: number; version: number }
+export interface Department { id: string; name: string; status: number; version: number; parent_id: string; parent_outside_scope: boolean }
+export interface DirectorySyncResult {
+    departments: number; users: number; created_users: number; updated_users: number; disabled_users: number;
+    skipped_users: number; missing_users: number; missing_departments: number; outside_parent_departments: number;
+}
 export interface Role { id: number; name: string; permissions: string[]; data_scope: string }
 export interface IdentityAudit {
     id: string; action: string; target_id: string; actor_id: string; actor_name: string;
     created_at: string; request_id: string; details: Record<string, unknown> | null;
-}
-
-export interface CreateAccount {
-    username: string;
-    display_name: string;
-    password: string;
 }
 
 export interface Health {
@@ -187,32 +185,30 @@ export const api = {
     login: (username: string, password: string) => request<User>('/api/v1/auth/local/login', {
         method: 'POST', body: JSON.stringify({ username, password }),
     }),
+    feishuAuthorize: (return_to: string, signal?: AbortSignal) => request<{ url: string }>('/api/v1/auth/feishu/authorize', {
+        method: 'POST', body: JSON.stringify({ return_to }), signal,
+    }),
+    feishuQrStart: (return_to: string, signal?: AbortSignal) => request<{
+        challenge_id: string; verification_url: string; user_code: string; expires_in: number; interval: number;
+    }>('/api/v1/auth/feishu/qr/start', { method: 'POST', body: JSON.stringify({ return_to }), signal }),
+    feishuQrPoll: (challenge_id: string, signal?: AbortSignal) => request<{
+        status: 'pending' | 'complete'; interval?: number; return_to?: string;
+    }>('/api/v1/auth/feishu/qr/poll', { method: 'POST', body: JSON.stringify({ challenge_id }), signal }),
+    feishuQrCancel: (challenge_id: string) => request('/api/v1/auth/feishu/qr/cancel', {
+        method: 'POST', body: JSON.stringify({ challenge_id }), keepalive: true,
+    }),
     logout: () => request<void>('/api/v1/auth/logout', { method: 'POST' }),
-    changePassword: (current_password: string, new_password: string) => request<void>('/api/v1/auth/local/password', {
-        method: 'POST', body: JSON.stringify({ current_password, new_password }),
-    }),
-    createAccount: (body: CreateAccount) => request<User>('/api/v1/users', {
-        method: 'POST', body: JSON.stringify(body),
-    }),
     users: (page: number, usernamePrefix: string, departmentId: string, signal?: AbortSignal) => {
         const params = new URLSearchParams({ page: String(page), username_prefix: usernamePrefix });
         if (departmentId) params.set('department_id', departmentId);
         return request<UserPage>(`/api/v1/users?${params}`, { signal });
     },
-    updateUser: (id: string, body: { display_name: string; department_id: string; status: number; version: number }) =>
-        request<void>(`/api/v1/users/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) }),
     assignRoles: (id: string, body: { role_ids: number[]; managed_department_ids: string[]; version: number }) =>
         request<void>(`/api/v1/users/${encodeURIComponent(id)}/roles`, { method: 'PUT', body: JSON.stringify(body) }),
-    resetPassword: (id: string, new_password: string, version: number) =>
-        request<void>(`/api/v1/users/${encodeURIComponent(id)}/password`, {
-            method: 'POST', body: JSON.stringify({ new_password, version }),
-        }),
     departments: (signal?: AbortSignal) => request<Department[]>('/api/v1/departments', { signal }),
-    createDepartment: (name: string) => request<Department>('/api/v1/departments', {
-        method: 'POST', body: JSON.stringify({ name }),
+    syncDirectory: () => request<DirectorySyncResult>('/api/v1/auth/feishu/directory/sync', {
+        method: 'POST', timeoutMs: 150000,
     }),
-    updateDepartment: (id: string, body: { name: string; status: number; version: number }) =>
-        request<void>(`/api/v1/departments/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) }),
     roles: (signal?: AbortSignal) => request<Role[]>('/api/v1/roles', { signal }),
     identityAudits: (page: number, signal?: AbortSignal) =>
         request<IdentityAudit[]>(`/api/v1/identity-audits?page=${page}`, { signal }),

@@ -64,6 +64,23 @@ foreach ($service in $serviceDefinitions) {
         $variables[$prefix + 'MODEL_CREDENTIALS_MASTER_KEY'] = $masterCredential.GetNetworkCredential().Password
         $masterCredential = $null
     }
+    if ($service.Name -eq 'auth-service') {
+        $feishuConfigFile = Join-Path $CredentialDirectory 'feishu.config.json'
+        $feishuSecretFile = Join-Path $CredentialDirectory 'feishu.app.credential.xml'
+        if (Test-Path -LiteralPath $feishuConfigFile) {
+            $feishuConfig = Get-Content -LiteralPath $feishuConfigFile -Raw | ConvertFrom-Json
+            foreach ($field in @('app_id', 'tenant_key', 'redirect_uri', 'bootstrap_admin_open_id')) {
+                if ($null -ne $feishuConfig.$field) {
+                    $variables[$prefix + 'FEISHU_' + $field.ToUpper()] = [string]$feishuConfig.$field
+                }
+            }
+        }
+        if (Test-Path -LiteralPath $feishuSecretFile) {
+            $feishuCredential = Import-Clixml -LiteralPath $feishuSecretFile
+            $variables[$prefix + 'FEISHU_APP_SECRET'] = $feishuCredential.GetNetworkCredential().Password
+            $feishuCredential = $null
+        }
+    }
     $preparedServices += @{ Service = $service; Variables = $variables }
 }
 $runDirectory = Join-Path $env:LOCALAPPDATA ('blm-ai-platform\runs\' + (Get-Date -Format 'yyyyMMdd-HHmmss'))

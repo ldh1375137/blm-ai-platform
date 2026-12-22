@@ -1,21 +1,18 @@
-"""员工、平级部门和内置角色维护，所有读取均按当前身份生成数据过滤条件"""
+"""历史本地账号与飞书目录只读查询及中台角色分配，所有读取均按当前身份生成数据过滤条件"""
 
 import secrets
-from typing import Annotated, Literal
+from typing import Annotated
 
-import anyio
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Path, Query
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
-from sqlalchemy.exc import IntegrityError
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from blm_ai_platform.auth_service.models import (
-    auth_audit, auth_department, auth_managed_department, auth_role, auth_user_role, local_credential, platform_user,
+    auth_audit, auth_department, auth_managed_department, auth_role, auth_user_role, feishu_department, platform_user,
 )
-from blm_ai_platform.auth_service.passwords import hash_password
 from blm_ai_platform.auth_service.permissions import audit_change, lock_admin, modification
-from blm_ai_platform.auth_service.routes import Account, CurrentAccount, Database, password_workers
+from blm_ai_platform.auth_service.routes import Account, CurrentAccount, Database
 from blm_ai_platform.shared.browser_auth import protect_browser_request
 from blm_ai_platform.shared.errors import AppError
 
@@ -28,19 +25,6 @@ PathId = Annotated[int, Path(gt=0, le=2**63 - 1)]
 class VersionInput(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     version: int = Field(ge=0)
-
-
-class UserUpdate(VersionInput):
-    display_name: str = Field(min_length=1, max_length=100)
-    department_id: int = Field(default=0, ge=0, le=2**63 - 1)
-    status: Literal[0, 1]
-
-    @field_validator("display_name")
-    @classmethod
-    def trim_name(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("姓名不能为空白")
-        return value.strip()
 
 
 class RoleAssignment(VersionInput):
@@ -56,26 +40,6 @@ class RoleAssignment(VersionInput):
         if (2 in self.role_ids) != bool(self.managed_department_ids):
             raise ValueError("部门负责人必须明确分配部门，其他角色不能携带部门管理范围")
         return self
-
-
-class ResetPassword(VersionInput):
-    new_password: SecretStr = Field(min_length=1, max_length=128, repr=False)
-
-
-class DepartmentInput(BaseModel):
-    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
-    name: str = Field(min_length=1, max_length=100)
-
-    @field_validator("name")
-    @classmethod
-    def trim_name(cls, value: str) -> str:
-        if not value.strip():
-            raise ValueError("部门名不能为空白")
-        return value.strip()
-
-
-class DepartmentUpdate(DepartmentInput, VersionInput):
-    status: Literal[0, 1]
 
 
 class UserRecord(BaseModel):
@@ -101,6 +65,8 @@ class DepartmentRecord(BaseModel):
     name: str
     status: int
     version: int
+    parent_id: str = "0"
+    parent_outside_scope: bool = False
 
 
 class RoleRecord(BaseModel):
@@ -139,7 +105,7 @@ def user_scope(account: Account):
 async def lock_target(session: AsyncSession, account: Account, user_id: int, version: int):
     await lock_admin(session, account)
     row = (await session.execute(sa.select(platform_user).where(
-        platform_user.c.id == user_id, platform_user.c.tenant_id == 0, platform_user.c.is_deleted == 0,
+        platform_user.c.id == user_id, user_scope(account),
     ).with_for_update())).mappings().one_or_none()
     if row is None:
         raise AppError(404, "user_not_found", "员工不存在")
@@ -149,10 +115,10 @@ async def lock_target(session: AsyncSession, account: Account, user_id: int, ver
 
 
 async def revoke_sessions(session: AsyncSession, account: Account, user_id: int) -> None:
-    await session.execute(local_credential.update().where(
-        local_credential.c.user_id == user_id, local_credential.c.tenant_id == 0, local_credential.c.is_deleted == 0,
-    ).values(session_version=local_credential.c.session_version + 1,
-             lock_version=local_credential.c.lock_version + 1, **modification(account)))
+    await session.execute(platform_user.update().where(
+        platform_user.c.id == user_id, platform_user.c.tenant_id == 0, platform_user.c.is_deleted == 0,
+    ).values(session_version=platform_user.c.session_version + 1,
+             **modification(account)))
 
 
 @router.get("/users", summary="按本人、明确管理部门或公司范围分页读取员工，不返回密码凭据")
@@ -193,33 +159,6 @@ async def list_users(
         department_id=str(row["department_id"]), status=row["status"], role_ids=roles[row["id"]],
         managed_department_ids=managed[row["id"]], version=row["lock_version"],
     ) for row in rows], total=total or 0, page=page, page_size=page_size)
-
-
-@router.put("/users/{user_id}", summary="管理员修改姓名、部门及状态；状态变化使旧会话失效", status_code=204)
-async def update_user(user_id: PathId, body: UserUpdate, account: CurrentAccount, session: Database) -> None:
-    require_permission(account, "user:manage")
-    row = await lock_target(session, account, user_id, body.version)
-    if user_id == account.id and body.status == 0:
-        raise AppError(409, "self_disable_forbidden", "不能停用当前登录管理员")
-    if body.department_id:
-        department = await session.scalar(sa.select(auth_department.c.id).where(
-            auth_department.c.id == body.department_id, auth_department.c.tenant_id == 0,
-            auth_department.c.is_deleted == 0, auth_department.c.status == 1,
-        ).with_for_update())
-        if department is None:
-            raise AppError(422, "department_unavailable", "请选择有效部门")
-    await session.execute(platform_user.update().where(platform_user.c.id == user_id).values(
-        display_name=body.display_name, department_id=body.department_id, status=body.status,
-        lock_version=platform_user.c.lock_version + 1, **modification(account),
-    ))
-    if row["status"] != body.status or row["department_id"] != body.department_id:
-        await revoke_sessions(session, account, user_id)
-    await audit_change(session, account, "user:update", user_id, {
-        "old_status": row["status"], "status": body.status,
-        "old_department_id": str(row["department_id"]), "department_id": str(body.department_id),
-        "display_name_changed": row["display_name"] != body.display_name,
-    })
-    await session.commit()
 
 
 @router.put("/users/{user_id}/roles", summary="分配已启用角色与明确部门范围；撤销旧会话", status_code=204)
@@ -272,93 +211,22 @@ async def assign_roles(user_id: PathId, body: RoleAssignment, account: CurrentAc
     await session.commit()
 
 
-@router.post("/users/{user_id}/password", summary="管理员重置其他员工密码并撤销全部旧会话", status_code=204)
-async def reset_password(user_id: PathId, body: ResetPassword, account: CurrentAccount, session: Database) -> None:
-    require_permission(account, "user:manage")
-    if user_id == account.id:
-        raise AppError(409, "self_reset_forbidden", "请在账号与安全页面验证当前密码后改密")
-    password_hash = await anyio.to_thread.run_sync(
-        hash_password, body.new_password.get_secret_value(), limiter=password_workers,
-    )
-    await lock_target(session, account, user_id, body.version)
-    result = await session.execute(local_credential.update().where(
-        local_credential.c.user_id == user_id, local_credential.c.tenant_id == 0,
-        local_credential.c.is_deleted == 0,
-    ).values(password_hash=password_hash, session_version=local_credential.c.session_version + 1,
-             password_changed_at=sa.func.utc_timestamp(), lock_version=local_credential.c.lock_version + 1,
-             **modification(account)))
-    if result.rowcount != 1:
-        raise AppError(409, "local_credential_missing", "该员工没有可重置的本地凭据")
-    await session.execute(platform_user.update().where(platform_user.c.id == user_id).values(
-        lock_version=platform_user.c.lock_version + 1, **modification(account),
-    ))
-    await audit_change(session, account, "user:password:reset", user_id, {})
-    await session.commit()
-
-
 @router.get("/departments", summary="按当前公司、本部门及明确管理范围读取部门")
 async def list_departments(account: CurrentAccount, session: Database) -> list[DepartmentRecord]:
     require_permission(account, "department:read")
-    condition = (auth_department.c.tenant_id == 0) & (auth_department.c.is_deleted == 0)
+    condition = (auth_department.c.tenant_id == 0) & (auth_department.c.is_deleted == 0) & auth_department.c.id.in_(
+        sa.select(feishu_department.c.department_id).where(feishu_department.c.tenant_id == 0, feishu_department.c.is_deleted == 0))
     if not account.admin:
         condition &= auth_department.c.id.in_({account.department_id, *account.managed_department_ids} - {0})
-    rows = (await session.execute(sa.select(auth_department).where(condition).order_by(auth_department.c.name))).mappings()
-    return [DepartmentRecord(id=str(row["id"]), name=row["name"], status=row["status"],
-                             version=row["lock_version"]) for row in rows]
-
-
-@router.post("/departments", summary="平台管理员创建平级部门", status_code=201)
-async def create_department(body: DepartmentInput, account: CurrentAccount, session: Database) -> DepartmentRecord:
-    require_permission(account, "department:manage")
-    await lock_admin(session, account)
-    department_id = secrets.randbelow(2**63 - 1) + 1
-    try:
-        await session.execute(auth_department.insert().values(
-            id=department_id, name=body.name, create_user_id=account.id, create_user_name=account.username,
-            **modification(account),
-        ))
-        await audit_change(session, account, "department:create", department_id, {})
-        await session.commit()
-    except IntegrityError:
-        await session.rollback()
-        raise AppError(409, "department_conflict", "部门名称已存在") from None
-    return DepartmentRecord(id=str(department_id), name=body.name, status=1, version=0)
-
-
-@router.put("/departments/{department_id}", summary="修改部门名称或状态，停用前必须移出员工和负责人范围", status_code=204)
-async def update_department(
-    department_id: PathId, body: DepartmentUpdate, account: CurrentAccount, session: Database,
-) -> None:
-    require_permission(account, "department:manage")
-    await lock_admin(session, account)
-    row = (await session.execute(sa.select(auth_department).where(
-        auth_department.c.id == department_id, auth_department.c.tenant_id == 0, auth_department.c.is_deleted == 0,
-    ).with_for_update())).mappings().one_or_none()
-    if row is None:
-        raise AppError(404, "department_not_found", "部门不存在")
-    if row["lock_version"] != body.version:
-        raise AppError(409, "department_changed", "部门已变更，请刷新后再操作")
-    if body.status == 0:
-        member = await session.scalar(sa.select(platform_user.c.id).where(
-            platform_user.c.department_id == department_id, platform_user.c.tenant_id == 0,
-            platform_user.c.is_deleted == 0,
-        ).limit(1).with_for_update())
-        manager = await session.scalar(sa.select(auth_managed_department.c.id).where(
-            auth_managed_department.c.department_id == department_id, auth_managed_department.c.tenant_id == 0,
-            auth_managed_department.c.is_deleted == 0,
-        ).limit(1).with_for_update())
-        if member is not None or manager is not None:
-            raise AppError(409, "department_in_use", "请先移出部门员工并解除负责人管理范围，再停用部门")
-    try:
-        await session.execute(auth_department.update().where(auth_department.c.id == department_id).values(
-            name=body.name, status=body.status, lock_version=auth_department.c.lock_version + 1, **modification(account),
-        ))
-        await audit_change(session, account, "department:update", department_id,
-                           {"old_status": row["status"], "status": body.status, "name_changed": row["name"] != body.name})
-        await session.commit()
-    except IntegrityError:
-        await session.rollback()
-        raise AppError(409, "department_conflict", "部门名称已存在") from None
+    rows = (await session.execute(sa.select(auth_department, feishu_department.c.parent_open_department_id)
+        .join(feishu_department, (feishu_department.c.department_id == auth_department.c.id)
+            & (feishu_department.c.tenant_id == 0) & (feishu_department.c.is_deleted == 0))
+        .where(condition).order_by(auth_department.c.name, auth_department.c.id))).mappings().all()
+    visible = {row["id"] for row in rows}
+    return [DepartmentRecord(id=str(row["id"]), name=row["name"], status=row["status"], version=row["lock_version"],
+        parent_id=str(row["parent_id"]) if row["parent_id"] in visible else "0",
+        parent_outside_scope=(row["parent_id"] not in visible and row["parent_open_department_id"] not in {"", "0"}))
+        for row in rows]
 
 
 @router.get("/roles", summary="读取启用角色，不授予模型使用资格")

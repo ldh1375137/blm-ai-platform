@@ -122,6 +122,8 @@ class FixtureIdentityClient:
 
 @unittest.skipUnless(os.environ.get("BLM_ACCESS_TEST_MYSQL"), "需显式提供隔离测试MySQL管理配置")
 class AccessMySQLFixture(unittest.IsolatedAsyncioTestCase):
+    migration_target = "head"
+
     @classmethod
     def setUpClass(cls):
         cls.root_settings = MySQLSettings.model_validate_json(os.environ["BLM_ACCESS_TEST_MYSQL"])
@@ -140,7 +142,7 @@ class AccessMySQLFixture(unittest.IsolatedAsyncioTestCase):
         migration = cls.root_settings.model_dump(mode="json")
         migration.update(database=cls.database, password=cls.root_settings.password.get_secret_value())
         with patch.dict(os.environ, {"BLM_MIGRATION_MYSQL": json.dumps(migration)}):
-            command.upgrade(config, "head")
+            command.upgrade(config, cls.migration_target)
         asyncio.run(cls.create_runtime_user())
 
     @classmethod

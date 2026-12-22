@@ -6,6 +6,8 @@ import { api } from '../lib/api';
 import type { IdentityAudit } from '../lib/api';
 const actions: Record<string, string> = {
     'user:create': '创建员工', 'user:update': '修改员工资料或状态', 'user:roles': '分配角色与部门范围',
+    'feishu:provision': '飞书员工首次加入', 'feishu:login': '飞书登录与资料同步',
+    'feishu:directory:sync': '飞书组织架构同步',
     'user:password:reset': '重置本地密码', 'department:create': '创建部门', 'department:update': '修改部门',
     'system:role:save': '保存角色与授权', 'system:menu:save': '保存菜单配置',
     'system:dictionary:save': '保存字典类型', 'system:dictionary:item:save': '保存字典项',

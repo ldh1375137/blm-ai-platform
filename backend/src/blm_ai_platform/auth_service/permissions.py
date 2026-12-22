@@ -10,7 +10,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from blm_ai_platform.auth_service.models import (
-    auth_audit, auth_department, auth_managed_department, auth_role, auth_user_role, local_credential, platform_user,
+    auth_audit, auth_department, auth_managed_department, auth_role, auth_user_role, feishu_identity, local_credential, platform_user,
 )
 from blm_ai_platform.auth_service.system_models import role_permission
 from blm_ai_platform.shared.context import request_context
@@ -50,11 +50,13 @@ async def load_access(session: AsyncSession, user_id: int) -> RoleAccess:
 async def lock_admin(session: AsyncSession, account: Account) -> None:
     """身份管理串行复核当前管理员，防止并发互相撤权后仍使用旧身份写入"""
     await session.execute(sa.select(auth_role.c.id).where(auth_role.c.id == 4).with_for_update())
-    current = (await session.execute(sa.select(platform_user.c.status, local_credential.c.session_version,
-        local_credential.c.status.label("credential_status"))
-        .select_from(platform_user.join(local_credential, platform_user.c.id == local_credential.c.user_id))
-        .where(platform_user.c.id == account.id, platform_user.c.tenant_id == 0, platform_user.c.is_deleted == 0,
-               local_credential.c.tenant_id == 0, local_credential.c.is_deleted == 0).with_for_update())).mappings().one_or_none()
+    current = (await session.execute(sa.select(platform_user.c.status, platform_user.c.session_version,
+        sa.func.coalesce(feishu_identity.c.status, local_credential.c.status, 0).label("credential_status"))
+        .select_from(platform_user.outerjoin(feishu_identity,
+            (platform_user.c.id == feishu_identity.c.user_id) & (feishu_identity.c.tenant_id == 0) & (feishu_identity.c.is_deleted == 0))
+            .outerjoin(local_credential,
+                (platform_user.c.id == local_credential.c.user_id) & (local_credential.c.tenant_id == 0) & (local_credential.c.is_deleted == 0)))
+        .where(platform_user.c.id == account.id, platform_user.c.tenant_id == 0, platform_user.c.is_deleted == 0).with_for_update())).mappings().one_or_none()
     role = await session.scalar(sa.select(auth_user_role.c.id).where(
         auth_user_role.c.user_id == account.id, auth_user_role.c.role_id == 4,
         auth_user_role.c.tenant_id == 0, auth_user_role.c.is_deleted == 0,

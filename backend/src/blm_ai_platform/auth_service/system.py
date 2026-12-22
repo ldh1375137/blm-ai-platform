@@ -10,7 +10,7 @@ from sqlalchemy.dialects.mysql import insert
 from sqlalchemy.exc import IntegrityError
 
 from blm_ai_platform.auth_service.management import PathId, VersionInput, require_permission
-from blm_ai_platform.auth_service.models import auth_role, auth_user_role, local_credential, platform_user
+from blm_ai_platform.auth_service.models import auth_role, auth_user_role, feishu_identity, local_credential, platform_user
 from blm_ai_platform.auth_service.permissions import audit_change, lock_admin, modification
 from blm_ai_platform.auth_service.routes import CurrentAccount, Database
 from blm_ai_platform.auth_service.system_catalog import ADMIN_ONLY, ICONS, PERMISSIONS, ROUTES
@@ -116,9 +116,10 @@ async def write_record(session, table, body, object_id, account, action, extra=N
 async def dict_writer(session, account):
     require_permission(account, "system:dict:manage")
     await session.execute(sa.select(auth_role.c.id).where(auth_role.c.id == 4).with_for_update())
-    current = (await session.execute(sa.select(local_credential.c.session_version, local_credential.c.status,
-        platform_user.c.status.label("user_status")).join(platform_user, platform_user.c.id == local_credential.c.user_id)
-        .where(local_credential.c.user_id == account.id, active(local_credential), active(platform_user))
+    current = (await session.execute(sa.select(platform_user.c.session_version, sa.func.coalesce(feishu_identity.c.status, local_credential.c.status, 0).label("status"),
+        platform_user.c.status.label("user_status")).select_from(platform_user.outerjoin(feishu_identity, (platform_user.c.id == feishu_identity.c.user_id) & active(feishu_identity))
+            .outerjoin(local_credential, (platform_user.c.id == local_credential.c.user_id) & active(local_credential)))
+        .where(platform_user.c.id == account.id, active(platform_user))
         .with_for_update())).mappings().one_or_none()
     permission = await session.scalar(sa.select(role_permission.c.id).join(auth_role, auth_role.c.id == role_permission.c.role_id)
         .join(auth_user_role, auth_user_role.c.role_id == auth_role.c.id)
@@ -245,8 +246,8 @@ async def save_role(body, account, session, object_id=None):
                 create_user_id=account.id, create_user_name=account.username, **modification(account))
             await session.execute(statement.on_duplicate_key_update(is_deleted=0, **modification(account)))
     affected = sa.select(auth_user_role.c.user_id).where(active(auth_user_role), auth_user_role.c.role_id == object_id)
-    await session.execute(local_credential.update().where(active(local_credential), local_credential.c.user_id.in_(affected)).values(
-        session_version=local_credential.c.session_version+1, lock_version=local_credential.c.lock_version+1, **modification(account)))
+    await session.execute(platform_user.update().where(active(platform_user), platform_user.c.id.in_(affected)).values(
+        session_version=platform_user.c.session_version+1, lock_version=platform_user.c.lock_version+1, **modification(account)))
     await session.commit()
     return {"id": object_id}
 

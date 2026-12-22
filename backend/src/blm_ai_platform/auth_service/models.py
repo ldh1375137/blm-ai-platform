@@ -38,6 +38,7 @@ platform_user = sa.Table(
     sa.Column("status", sa.Integer, nullable=False, server_default="0", comment="账号状态：0=停用/1=启用"),
     sa.Column("admin", sa.Integer, nullable=False, server_default="0", comment="本地账号管理员：0=否/1=是，后续迁移至角色"),
     sa.Column("department_id", sa.BigInteger, nullable=False, server_default="0", comment="当前部门ID，0=未分配"),
+    sa.Column("session_version", sa.BigInteger, nullable=False, server_default="1", comment="统一会话版本，权限或部门变化后递增"),
     *audit_columns(),
     comment="平台员工共享身份，由认证服务维护，不按业务owner隔离",
 )
@@ -56,7 +57,6 @@ local_credential = sa.Table(
               server_default=sa.text("CURRENT_TIMESTAMP"), comment="密码修改时间UTC"),
     *audit_columns(),
     sa.UniqueConstraint("user_id", name="uq_local_credential_user"),
-    sa.ForeignKeyConstraint(["user_id"], ["platform_user.id"], name="fk_local_credential_user"),
     comment="本地登录凭据，由认证服务维护，与第三方身份绑定分离",
 )
 
@@ -87,11 +87,39 @@ auth_department = sa.Table(
     sa.Column("id", sa.BigInteger, primary_key=True, autoincrement=False, server_default="0", comment="部门ID"),
     sa.Column("name", sa.String(300), nullable=False, server_default="", comment="部门名称，最多100字符"),
     sa.Column("status", sa.Integer, nullable=False, server_default="1", comment="状态：0=停用/1=启用"),
+    sa.Column("parent_id", sa.BigInteger, nullable=False, server_default="0", comment="上级部门ID，0=顶层或上级不可见"),
     *audit_columns(),
     comment="认证服务共享部门目录，按tenant_id隔离，不按owner隔离",
 )
-sa.Index("uq_auth_department_name", auth_department.c.tenant_id, auth_department.c.name,
-         unique=True, mysql_length={"name": 100})
+
+feishu_identity = sa.Table(
+    "auth_feishu_identity", metadata,
+    sa.Column("id", sa.BigInteger, primary_key=True, autoincrement=False, server_default="0", comment="身份关联ID"),
+    sa.Column("user_id", sa.BigInteger, nullable=False, server_default="0", comment="中台稳定员工ID"),
+    sa.Column("app_id", sa.String(300), nullable=False, server_default="", comment="飞书应用ID"),
+    sa.Column("tenant_key", sa.String(300), nullable=False, server_default="", comment="飞书企业标识"),
+    sa.Column("open_id", sa.String(300), nullable=False, server_default="", comment="应用内员工标识，按原值区分大小写"),
+    sa.Column("status", sa.Integer, nullable=False, server_default="1", comment="关联状态：0=停用/1=启用"),
+    *audit_columns(),
+    comment="国内飞书员工与中台身份关联，不保存飞书令牌或密码",
+)
+sa.Index("uq_feishu_identity_subject", feishu_identity.c.app_id, feishu_identity.c.tenant_key,
+         feishu_identity.c.open_id, unique=True, mysql_length={"app_id": 80, "tenant_key": 80, "open_id": 80})
+sa.UniqueConstraint(feishu_identity.c.user_id, name="uq_feishu_identity_user")
+
+feishu_department = sa.Table(
+    "auth_feishu_department", metadata,
+    sa.Column("id", sa.BigInteger, primary_key=True, autoincrement=False, server_default="0", comment="部门关联ID"),
+    sa.Column("department_id", sa.BigInteger, nullable=False, server_default="0", comment="中台部门ID"),
+    sa.Column("tenant_key", sa.String(300), nullable=False, server_default="", comment="飞书企业标识"),
+    sa.Column("open_department_id", sa.String(300), nullable=False, server_default="", comment="飞书部门标识，按原值区分大小写"),
+    sa.Column("parent_open_department_id", sa.String(300), nullable=False, server_default="", comment="飞书上级部门标识，空值=尚未同步层级"),
+    *audit_columns(),
+    comment="飞书部门到中台部门映射，允许同名部门",
+)
+sa.Index("uq_feishu_department_subject", feishu_department.c.tenant_key, feishu_department.c.open_department_id,
+         unique=True, mysql_length={"tenant_key": 80, "open_department_id": 80})
+sa.UniqueConstraint(feishu_department.c.department_id, name="uq_feishu_department_local")
 
 auth_role = sa.Table(
     "auth_role", metadata,
@@ -113,8 +141,8 @@ auth_user_role = sa.Table(
     sa.Column("role_id", sa.BigInteger, nullable=False, server_default="0", comment="内置角色ID"),
     *audit_columns(),
     sa.UniqueConstraint("tenant_id", "user_id", "role_id", name="uq_auth_user_role"),
-    sa.ForeignKeyConstraint(["user_id"], ["platform_user.id"], name="fk_auth_user_role_user"),
-    sa.ForeignKeyConstraint(["role_id"], ["auth_role.id"], name="fk_auth_user_role_role"),
+    sa.Index("fk_auth_user_role_user", "user_id"),
+    sa.Index("fk_auth_user_role_role", "role_id"),
     comment="共享身份授权关系，变更历史记入auth_audit",
 )
 
@@ -125,8 +153,8 @@ auth_managed_department = sa.Table(
     sa.Column("department_id", sa.BigInteger, nullable=False, server_default="0", comment="明确授权的部门ID，不隐含下级部门"),
     *audit_columns(),
     sa.UniqueConstraint("tenant_id", "user_id", "department_id", name="uq_auth_managed_department"),
-    sa.ForeignKeyConstraint(["user_id"], ["platform_user.id"], name="fk_auth_managed_department_user"),
-    sa.ForeignKeyConstraint(["department_id"], ["auth_department.id"], name="fk_auth_managed_department_dept"),
+    sa.Index("fk_auth_managed_department_user", "user_id"),
+    sa.Index("fk_auth_managed_department_dept", "department_id"),
     comment="共享身份部门范围，不因负责人本人的部门归属自动扩大权限",
 )
 

@@ -95,6 +95,11 @@ class ServiceSettings(BaseSettings):
     storage_check_timeout_seconds: float = Field(default=3, gt=0, le=10)
     login_session_ttl_seconds: int = Field(default=28800, ge=300, le=86400)
     model_credentials_master_key: SecretStr | None = Field(default=None, repr=False)
+    feishu_app_id: str = Field(default="", max_length=80)
+    feishu_app_secret: SecretStr | None = Field(default=None, repr=False)
+    feishu_tenant_key: str = Field(default="", max_length=80)
+    feishu_redirect_uri: str = "http://192.168.2.58:5137/api/v1/auth/feishu/callback"
+    feishu_bootstrap_admin_open_id: str = Field(default="", max_length=80)
 
     @model_validator(mode="after")
     def validate_storage_requirement(self):

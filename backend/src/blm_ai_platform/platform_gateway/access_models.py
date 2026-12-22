@@ -32,7 +32,7 @@ model_route = sa.Table(
     sa.Column("data_policy", sa.Text, nullable=True, comment="数据发送范围说明，发布后不可修改"),
     *audit_columns(),
     sa.UniqueConstraint("tenant_id", "product_id", "version", name="uq_fd_model_route_version"),
-    sa.ForeignKeyConstraint(["product_id"], ["fd_model_product.id"], name="fk_fd_model_route_product"),
+    sa.Index("fk_fd_model_route_product", "product_id"),
     comment="公司共享单主部署路由快照，不保存厂商密钥",
 )
 
@@ -65,7 +65,7 @@ model_application = sa.Table(
     sa.Column("request_key", sa.String(300), nullable=False, server_default="", comment="提交幂等键，规范UUID"),
     *audit_columns(),
     sa.UniqueConstraint("tenant_id", "applicant_id", "product_id", "pending_slot", name="uq_od_model_application_pending"),
-    sa.ForeignKeyConstraint(["route_id"], ["fd_model_route.id"], name="fk_od_model_application_route"),
+    sa.Index("fk_od_model_application_route", "route_id"),
     comment="员工模型使用申请，终态后不修改审批事实",
 )
 sa.Index("uq_od_model_application_request", model_application.c.tenant_id, model_application.c.applicant_id,
@@ -85,7 +85,7 @@ model_decision = sa.Table(
     sa.Column("reason", sa.Text, nullable=True, comment="审批意见"),
     *audit_columns(),
     sa.UniqueConstraint("tenant_id", "application_id", name="uq_od_model_approval_application"),
-    sa.ForeignKeyConstraint(["application_id"], ["od_model_application.id"], name="fk_od_model_approval_application"),
+    sa.Index("fk_od_model_approval_application", "application_id"),
     comment="只追加的审批决定；授权撤销不覆盖审批事实",
 )
 sa.Index("uq_od_model_approval_request", model_decision.c.tenant_id, model_decision.c.create_user_id,
@@ -104,7 +104,7 @@ model_grant = sa.Table(
     sa.Column("revoke_reason", sa.Text, nullable=True, comment="撤权或续期替换原因"),
     *audit_columns(),
     sa.UniqueConstraint("tenant_id", "application_id", name="uq_fd_model_grant_application"),
-    sa.ForeignKeyConstraint(["application_id"], ["od_model_application.id"], name="fk_fd_model_grant_application"),
+    sa.Index("fk_fd_model_grant_application", "application_id"),
     comment="员工模型授权版本，续期原子替换旧版本并保留历史",
 )
 sa.Index("idx_fd_model_grant_user", model_grant.c.tenant_id, model_grant.c.user_id,
@@ -118,7 +118,7 @@ grant_budget = sa.Table(
     sa.Column("monthly_limit", sa.Numeric(24, 6), nullable=False, server_default="0.000000", comment="获批月度金额上限，不是可用余额"),
     *audit_columns(),
     sa.UniqueConstraint("tenant_id", "grant_id", name="uq_fn_model_grant_budget_grant"),
-    sa.ForeignKeyConstraint(["grant_id"], ["fd_model_grant.id"], name="fk_fn_model_grant_budget_grant"),
+    sa.Index("fk_fn_model_grant_budget_grant", "grant_id"),
     comment="审批同事务创建的个人授权预算规则，消耗账本后续接入",
 )
 

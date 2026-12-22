@@ -5,7 +5,7 @@ import { RouterLink } from 'vue-router';
 import type { Health } from '../lib/api';
 import { Badge, Button, Panel } from './ui';
 const services = [
-    { key: 'auth', title: '身份认证', name: 'auth-service', detail: '员工身份与本地登录', port: 9001 },
+    { key: 'auth', title: '身份认证', name: 'auth-service', detail: '本地与飞书身份及会话', port: 9001 },
     { key: 'platform', title: '平台网关', name: 'platform-gateway', detail: '平台资源与模型调用入口', port: 9000 },
     { key: 'mcp', title: '工具网关', name: 'mcp-gateway', detail: '工具与技能的独立服务', port: 9002 },
 ];

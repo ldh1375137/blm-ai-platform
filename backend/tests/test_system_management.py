@@ -3,23 +3,28 @@
 import asyncio
 from pathlib import Path
 import secrets
+import hashlib
 from types import SimpleNamespace
 import unittest
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from test_model_access import AccessMySQLFixture
-from blm_ai_platform.auth_service import management, routes, system
+from blm_ai_platform.auth_service import feishu_directory, management, routes, system
 from blm_ai_platform.auth_service.models import (
-    auth_audit, auth_role, auth_user_role, insert_local_account, local_credential, metadata, platform_user,
+    auth_audit, auth_department, auth_managed_department, auth_role, auth_user_role, insert_local_account,
+    local_credential, metadata, platform_user, feishu_identity,
 )
 from blm_ai_platform.auth_service.passwords import hash_password
 from blm_ai_platform.auth_service.system_models import dict_item, dict_type, role_menu, role_permission, system_menu
 from blm_ai_platform.shared.app_factory import create_service_app
 from blm_ai_platform.shared.db.connection import create_mysql_engine
 from blm_ai_platform.shared.settings import ServiceSettings
+from blm_ai_platform.shared.errors import AppError
+from test_feishu_directory import employee, department
 
 
 class MemorySessions:
@@ -30,6 +35,12 @@ class MemorySessions:
 
     async def get(self, key):
         return self.values.get(key)
+
+    async def set(self, key, value, **kwargs):
+        self.values[key] = value
+
+    async def getdel(self, key):
+        return self.values.pop(key, None)
 
     async def delete(self, key):
         self.values.pop(key, None)
@@ -85,7 +96,7 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         engine = create_mysql_engine(cls.root_settings.model_copy(update={"database": "mysql"}))
         try:
             async with engine.begin() as connection:
-                for name in ("20261220_0003_identity_grants.sql", "20261221_0007_system_grants.sql"):
+                for name in ("20261220_0003_identity_grants.sql", "20261221_0007_system_grants.sql", "20261221_0008_feishu_grants.sql"):
                     source = (Path(__file__).resolve().parents[1] / "sql" / name).read_text(encoding="utf-8")
                     for line in source.splitlines():
                         if line.startswith("GRANT "):
@@ -128,16 +139,21 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         async with factory() as session:
             self.admin = await insert_local_account(session, "test_admin", "测试管理员", self.password_hash, admin=True)
             self.employee = await insert_local_account(session, "test_employee", "测试员工", self.password_hash)
+            for user_id in (self.admin, self.employee):
+                await session.execute(feishu_identity.insert().values(id=user_id, user_id=user_id,
+                    app_id="cli_fixture", tenant_key="fixture", open_id="ou_" + str(user_id)))
             await session.commit()
         self.engine = create_mysql_engine(self.root_settings.model_copy(update={
             "database": self.database, "username": self.runtime_user, "password": self.runtime_password,
         }))
         self.addAsyncCleanup(self.engine.dispose)
         self.app = create_service_app("auth-service", description="isolated system management", settings=ServiceSettings(
-            service_name="auth-service", environment="test", storage_required=False, log_level="ERROR"))
+            service_name="auth-service", environment="test", storage_required=False, log_level="ERROR",
+            feishu_app_id="cli_fixture", feishu_tenant_key="fixture"))
         self.app.include_router(routes.router)
         self.app.include_router(management.router)
         self.app.include_router(system.router)
+        self.app.include_router(feishu_directory.router)
         self.app.state.storage = SimpleNamespace(session_factory=async_sessionmaker(self.engine, expire_on_commit=False),
             redis=MemorySessions(), redis_key=lambda value: "test:" + value)
         self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app, raise_app_exceptions=False), base_url="http://test")
@@ -147,11 +163,14 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         await self.login("employee")
 
     async def login(self, user):
-        response = await self.client.post("/api/v1/auth/local/login", json={"username": "test_" + user, "password": self.password},
-            headers={"Origin": "http://test", "X-Requested-With": "XMLHttpRequest", "Cookie": ""})
-        self.accept(response)
-        self.cookies[user] = response.cookies["blm_session"]
-        return response.json()
+        factory = async_sessionmaker(self.engine, expire_on_commit=False)
+        async with factory() as session:
+            account = await routes.load_account(session, platform_user.c.id == getattr(self, user))
+        token = secrets.token_urlsafe(32)
+        key = "test:session:" + hashlib.sha256(token.encode()).hexdigest()
+        await self.app.state.storage.redis.set(key, f"{account.id}:{account.session_version}")
+        self.cookies[user] = token
+        return routes.UserResponse.from_account(account).model_dump()
 
     async def request(self, method, path, user="admin", body=None, headers=None):
         return await self.client.request(method, "/api/v1" + path, json=body, headers={
@@ -186,7 +205,7 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         admin = self.accept(await self.request("GET", "/me"))
         self.assertIn("system:menu:manage", admin["permissions"])
 
-    async def test_invalid_password_is_rejected(self):
+    async def test_local_login_rejects_invalid_credentials(self):
         response = await self.request("POST", "/auth/local/login", body={"username": "test_employee", "password": "wrong"})
         self.accept(response, 401)
 
@@ -339,21 +358,136 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         await self.login("employee")
         self.accept(await self.request("POST", "/system/dictionary-types", "employee", body | {"code": "revoked"}), 403)
 
-    async def test_short_password_create_login_change_and_old_session_revocation(self):
-        response = self.accept(await self.request("POST", "/users", body={
-            "username": "short_password", "display_name": "短密码员工", "password": "x"}), 201)
-        self.assertFalse(response["admin"])
-        logged = await self.request("POST", "/auth/local/login", body={"username": "short_password", "password": "x"})
-        self.accept(logged)
-        token = logged.cookies["blm_session"]
-        self.accept(await self.request("POST", "/auth/local/password", body={"current_password": "x", "new_password": "y"},
-            headers={"Cookie": "blm_session=" + token}), 204)
-        self.accept(await self.request("GET", "/me", headers={"Cookie": "blm_session=" + token}), 401)
-        self.accept(await self.request("POST", "/auth/local/login", body={"username": "short_password", "password": "y"}))
+    async def test_manual_identity_and_password_mutations_are_removed(self):
+        for method, path in [("POST", "/users"), ("PUT", f"/users/{self.employee}"),
+            ("POST", f"/users/{self.employee}/password"), ("POST", "/auth/local/password"),
+            ("POST", "/departments"), ("PUT", "/departments/10")]:
+            response = await self.request(method, path, body={})
+            self.assertIn(response.status_code, {404, 405}, response.text)
 
     async def test_cross_origin_write_rejected(self):
         self.accept(await self.request("POST", "/system/roles", body=self.role_body(),
             headers={"Origin": "https://external.invalid"}), 403)
+
+    def directory_snapshot(self, users=None):
+        return feishu_directory.DirectorySnapshot.model_validate(dict(departments={
+            "od-parent": department("od-parent", "0"), "od-child": department(),
+        }, users=users if users is not None else {"ou_new": employee("ou_new")}))
+
+    async def sync_directory(self, snapshot=None, user="admin", headers=None):
+        self.app.state.settings = ServiceSettings.model_validate(
+            self.app.state.settings.model_dump() | {"feishu_app_secret": "synthetic-secret"})
+        with patch.object(feishu_directory, "fetch_directory", new=AsyncMock(
+                return_value=snapshot or self.directory_snapshot())):
+            return await self.request("POST", "/auth/feishu/directory/sync", user=user, headers=headers)
+
+    async def test_directory_sync_creates_hierarchy_and_employee_once_without_password(self):
+        first = self.accept(await self.sync_directory())
+        self.assertEqual(first["created_users"], 1)
+        second = self.accept(await self.sync_directory())
+        self.assertEqual((second["created_users"], second["updated_users"]), (0, 0))
+        depts = self.accept(await self.request("GET", "/departments"))
+        self.assertEqual(len(depts), 2)
+        self.assertEqual(len([row for row in depts if row["parent_id"] == "0"]), 1)
+        child = next(row for row in depts if row["parent_id"] != "0")
+        self.assertIn(child["parent_id"], {row["id"] for row in depts})
+        async with self.root_engine.connect() as connection:
+            user_id = await connection.scalar(sa.select(feishu_identity.c.user_id).where(feishu_identity.c.open_id == "ou_new"))
+            self.assertEqual(await connection.scalar(sa.select(sa.func.count()).select_from(local_credential)
+                .where(local_credential.c.user_id == user_id)), 0)
+            self.assertEqual(list((await connection.scalars(sa.select(auth_user_role.c.role_id)
+                .where(auth_user_role.c.user_id == user_id))).all()), [1])
+            self.assertEqual(await connection.scalar(sa.select(platform_user.c.admin).where(platform_user.c.id == self.admin)), 1)
+
+    async def test_directory_department_change_revokes_old_session_and_preserves_roles(self):
+        snapshot = self.directory_snapshot({"ou_" + str(self.employee): employee("ou_" + str(self.employee))})
+        self.assertEqual(self.accept(await self.sync_directory(snapshot))["updated_users"], 1)
+        self.accept(await self.request("GET", "/me", user="employee"), 401)
+        async with self.root_engine.connect() as connection:
+            self.assertEqual(list((await connection.scalars(sa.select(auth_user_role.c.role_id)
+                .where(auth_user_role.c.user_id == self.employee))).all()), [1])
+            self.assertNotEqual(await connection.scalar(sa.select(platform_user.c.department_id)
+                .where(platform_user.c.id == self.employee)), 0)
+
+    async def test_directory_freeze_disables_but_missing_employee_is_preserved(self):
+        snapshot = self.directory_snapshot({"ou_" + str(self.employee): employee("ou_" + str(self.employee), is_frozen=True)})
+        result = self.accept(await self.sync_directory(snapshot))
+        self.assertEqual((result["disabled_users"], result["missing_users"]), (1, 1))
+        self.accept(await self.request("GET", "/me", user="employee"), 401)
+        self.accept(await self.request("GET", "/me"))
+        repeated = self.accept(await self.sync_directory(snapshot))
+        self.assertEqual(repeated["disabled_users"], 0)
+
+    async def test_directory_reactivation_restores_status_without_new_role_assignment(self):
+        key = "ou_" + str(self.employee)
+        self.accept(await self.sync_directory(self.directory_snapshot({key: employee(key, is_resigned=True)})))
+        self.accept(await self.sync_directory(self.directory_snapshot({key: employee(key)})))
+        async with self.root_engine.connect() as connection:
+            self.assertEqual(await connection.scalar(sa.select(platform_user.c.status).where(platform_user.c.id == self.employee)), 1)
+            self.assertEqual(list((await connection.scalars(sa.select(auth_user_role.c.role_id)
+                .where(auth_user_role.c.user_id == self.employee))).all()), [1])
+
+    async def test_directory_read_failure_leaves_no_departments_or_sync_audit(self):
+        self.app.state.settings = ServiceSettings.model_validate(self.app.state.settings.model_dump() | {"feishu_app_secret": "synthetic-secret"})
+        with patch.object(feishu_directory, "fetch_directory", new=AsyncMock(side_effect=AppError(
+                502, "feishu_permission_denied", "合成权限不足"))):
+            self.accept(await self.request("POST", "/auth/feishu/directory/sync"), 502)
+        async with self.root_engine.connect() as connection:
+            self.assertEqual(await connection.scalar(sa.select(sa.func.count()).select_from(auth_department)), 0)
+            self.assertEqual(await connection.scalar(sa.select(sa.func.count()).select_from(auth_audit)
+                .where(auth_audit.c.action == "feishu:directory:sync")), 0)
+
+    async def test_directory_write_failure_rolls_back_whole_snapshot(self):
+        with patch.object(feishu_directory, "audit_change", new=AsyncMock(side_effect=AppError(
+                503, "synthetic_write_failure", "合成写入失败"))):
+            self.accept(await self.sync_directory(), 503)
+        async with self.root_engine.connect() as connection:
+            self.assertEqual(await connection.scalar(sa.select(sa.func.count()).select_from(auth_department)), 0)
+            self.assertEqual(await connection.scalar(sa.select(sa.func.count()).select_from(feishu_identity)
+                .where(feishu_identity.c.open_id == "ou_new")), 0)
+
+    async def test_directory_only_platform_admin_and_same_origin_can_sync(self):
+        with patch.object(feishu_directory, "fetch_directory", new=AsyncMock()) as fetch:
+            self.accept(await self.request("POST", "/auth/feishu/directory/sync", user="employee"), 403)
+            self.accept(await self.request("POST", "/auth/feishu/directory/sync",
+                headers={"Origin": "https://external.invalid"}), 403)
+        fetch.assert_not_awaited()
+
+    async def test_directory_disabled_identity_is_not_reenabled(self):
+        async with self.root_engine.begin() as connection:
+            await connection.execute(feishu_identity.update().where(feishu_identity.c.user_id == self.employee).values(status=0))
+        key = "ou_" + str(self.employee)
+        result = self.accept(await self.sync_directory(self.directory_snapshot({key: employee(key)})))
+        self.assertEqual((result["skipped_users"], result["updated_users"]), (1, 0))
+
+    async def test_directory_tree_masks_parent_outside_employee_scope(self):
+        self.accept(await self.sync_directory())
+        departments = self.accept(await self.request("GET", "/departments"))
+        child = int(next(row for row in departments if row["parent_id"] != "0")["id"])
+        async with self.root_engine.begin() as connection:
+            await connection.execute(auth_user_role.insert().values(id=secrets.randbelow(2**63 - 1) + 1,
+                user_id=self.employee, role_id=2))
+            await connection.execute(auth_managed_department.insert().values(id=secrets.randbelow(2**63 - 1) + 1,
+                user_id=self.employee, department_id=child))
+        await self.login("employee")
+        visible = self.accept(await self.request("GET", "/departments", user="employee"))
+        self.assertEqual(len(visible), 1)
+        self.assertEqual((visible[0]["parent_id"], visible[0]["parent_outside_scope"]), ("0", True))
+
+    async def test_directory_rechecks_administrator_after_fetch(self):
+        self.app.state.settings = ServiceSettings.model_validate(
+            self.app.state.settings.model_dump() | {"feishu_app_secret": "synthetic-secret"})
+
+        async def fetch(settings):
+            async with self.root_engine.begin() as connection:
+                await connection.execute(platform_user.update().where(platform_user.c.id == self.admin)
+                    .values(session_version=platform_user.c.session_version + 1))
+            return self.directory_snapshot()
+
+        with patch.object(feishu_directory, "fetch_directory", side_effect=fetch):
+            self.accept(await self.request("POST", "/auth/feishu/directory/sync"), 403)
+        async with self.root_engine.connect() as connection:
+            self.assertEqual(await connection.scalar(sa.select(sa.func.count()).select_from(auth_department)), 0)
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ export default defineConfig(({ mode }) => {
     return {
         plugins: [vueJsx(), tailwindcss()],
         server: {
-            host: '127.0.0.1',
+            host: '192.168.2.58',
             port: 5137,
             strictPort: true,
             proxy: {

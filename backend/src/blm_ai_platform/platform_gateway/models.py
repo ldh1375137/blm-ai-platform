@@ -52,7 +52,7 @@ model_credential = sa.Table(
     sa.Column("status", sa.Integer, nullable=False, server_default="1", comment="状态：0=停用/1=启用"),
     *audit_columns(),
     sa.UniqueConstraint("tenant_id", "provider_id", name="uq_fd_model_credential_provider"),
-    sa.ForeignKeyConstraint(["provider_id"], ["fd_model_provider.id"], name="fk_fd_model_credential_provider"),
+    sa.Index("fk_fd_model_credential_provider", "provider_id"),
     comment="平台服务拥有的公司共享厂商凭据，只有服务端解密",
 )
 
@@ -68,7 +68,7 @@ model_resource = sa.Table(
     sa.Column("thinking_mode", sa.Integer, nullable=False, server_default="2", comment="当前适配模式：2=关闭思考；不支持任意思考配置"),
     sa.Column("catalog_source", sa.Integer, nullable=False, server_default="0", comment="型号来源：0=未设置/1=官方目录/2=官方文档参考"),
     *audit_columns(),
-    sa.ForeignKeyConstraint(["provider_id"], ["fd_model_provider.id"], name="fk_fd_model_resource_provider"),
+    sa.Index("fk_fd_model_resource_provider", "provider_id"),
     comment="平台共享厂商模型资源，不等同已发布逻辑模型或员工使用授权",
 )
 sa.Index("uq_fd_model_resource_code", model_resource.c.tenant_id, model_resource.c.provider_id,
