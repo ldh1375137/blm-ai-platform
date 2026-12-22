@@ -9,7 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from blm_ai_platform.auth_service.models import (
-    auth_audit, auth_department, auth_managed_department, auth_role, auth_user_role, feishu_department, platform_user,
+    auth_audit, auth_department, auth_managed_department, auth_role, auth_user_department, auth_user_role,
+    feishu_department, platform_user,
 )
 from blm_ai_platform.auth_service.permissions import audit_change, lock_admin, modification
 from blm_ai_platform.auth_service.routes import Account, CurrentAccount, Database
@@ -51,6 +52,7 @@ class UserRecord(BaseModel):
     role_ids: list[int]
     managed_department_ids: list[str]
     version: int
+    department_ids: list[str] = Field(default_factory=list)
 
 
 class UserPage(BaseModel):
@@ -134,7 +136,25 @@ async def list_users(
     if username_prefix:
         condition &= platform_user.c.username.startswith(username_prefix.lower(), autoescape=True)
     if department_id is not None:
-        condition &= platform_user.c.department_id == department_id
+        if department_id == 0:
+            condition &= platform_user.c.department_id == 0
+        else:
+            children: dict[int, list[int]] = {}
+            for dept_id, parent_id in (await session.execute(sa.select(
+                auth_department.c.id, auth_department.c.parent_id).where(
+                    auth_department.c.tenant_id == 0, auth_department.c.is_deleted == 0))).all():
+                children.setdefault(parent_id, []).append(dept_id)
+            selected = set()
+            pending = [department_id]
+            while pending:
+                current = pending.pop()
+                if current not in selected:
+                    selected.add(current)
+                    pending.extend(children.get(current, []))
+            condition &= sa.or_(platform_user.c.department_id.in_(selected), sa.exists(
+                sa.select(1).where(auth_user_department.c.user_id == platform_user.c.id,
+                    auth_user_department.c.tenant_id == 0, auth_user_department.c.is_deleted == 0,
+                    auth_user_department.c.department_id.in_(selected))))
     total = await session.scalar(sa.select(sa.func.count()).select_from(platform_user).where(condition))
     rows = (await session.execute(sa.select(platform_user.c.id, platform_user.c.username, platform_user.c.display_name,
         platform_user.c.department_id, platform_user.c.status, platform_user.c.lock_version)
@@ -143,7 +163,16 @@ async def list_users(
     ids = [row["id"] for row in rows]
     roles: dict[int, list[int]] = {value: [] for value in ids}
     managed: dict[int, list[str]] = {value: [] for value in ids}
+    departments: dict[int, list[str]] = {
+        row["id"]: [str(row["department_id"])] if row["department_id"] else [] for row in rows
+    }
     if ids:
+        for user_id, dept_id in (await session.execute(sa.select(
+            auth_user_department.c.user_id, auth_user_department.c.department_id).where(
+                auth_user_department.c.user_id.in_(ids), auth_user_department.c.tenant_id == 0,
+                auth_user_department.c.is_deleted == 0).order_by(auth_user_department.c.department_id))).all():
+            if str(dept_id) not in departments[user_id]:
+                departments[user_id].append(str(dept_id))
         for user_id, role_id in (await session.execute(sa.select(auth_user_role.c.user_id, auth_user_role.c.role_id)
             .where(auth_user_role.c.user_id.in_(ids), auth_user_role.c.tenant_id == 0,
                    auth_user_role.c.is_deleted == 0).order_by(auth_user_role.c.role_id))).all():
@@ -158,6 +187,7 @@ async def list_users(
         id=str(row["id"]), username=row["username"], display_name=row["display_name"],
         department_id=str(row["department_id"]), status=row["status"], role_ids=roles[row["id"]],
         managed_department_ids=managed[row["id"]], version=row["lock_version"],
+        department_ids=departments[row["id"]],
     ) for row in rows], total=total or 0, page=page, page_size=page_size)
 
 

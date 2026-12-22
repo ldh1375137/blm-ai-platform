@@ -11,7 +11,7 @@ import { createServer } from 'vite';
 const user = { id: '101', username: 'vue_fixture', display_name: '测试员工', admin: true,
     department_id: '10', role_ids: [4], managed_department_ids: [],
     permissions: ['department:read', 'role:assign', 'system:role:manage', 'system:menu:manage', 'system:dict:manage'] };
-const menus = [['1', '/', '工作台'], ['2', '/organization', '部门管理'], ['3', '/roles', '角色管理'], ['4', '/menus', '菜单管理']]
+const menus = [['1', '/', '工作台'], ['2', '/organization', '部门管理'], ['3', '/roles', '角色管理'], ['4', '/menus', '菜单管理'], ['5', '/accounts', '用户管理']]
     .map(([id, path, name]) => ({ id, parent_id: '0', path, name, kind: 2, icon: 'menu', sort_order: 0, visible: 1, status: 1, version: 1 }));
 const role = { id: 5, name: '测试角色', code: 'fixture', remark: '', status: 0, version: 1,
     builtin: false, permissions: ['department:read'], menu_ids: ['2'] };
@@ -103,6 +103,8 @@ before(async () => {
                     if (authorizeFailed) { status = 503; data = { error: { code: 'feishu_unavailable', message: '飞书授权暂不可用，请重试' } }; }
                     else { signedIn = true; loginReturnTo = body.return_to; data = { url: origin + body.return_to }; }
                 }
+                else if (path === '/api/v1/users') data = { items: [{ ...user, status: 2, version: 0, department_ids: ['10', '11'] }], total: 1, page: 1, page_size: 20 };
+                else if (path === '/api/v1/roles') data = [{ ...role, data_scope: 'self' }];
                 else if (path === '/api/v1/system/navigation' || path === '/api/v1/system/menus' && request.method === 'GET') data = menus;
                 else if (path === '/api/v1/system/catalog') data = { routes: Object.fromEntries(menus.map(menu => [menu.path, menu.name])), icons: ['menu'], permissions: [{ code: 'department:read', name: '部门管理', admin_only: false }] };
                 else if (path === '/api/v1/system/roles') data = [role];
@@ -328,6 +330,15 @@ test('Confirmed inline QR establishes the browser session and restores the prote
         await waitFor("location.pathname === '/organization' && !!document.querySelector('.app-user')");
         assert.equal(qrReturnTo, '/organization');
     } finally { qrComplete = false; }
+});
+
+test('Unactivated employee appears in the account directory with a clear status', async () => {
+    directorySynced = true;
+    await navigate('/accounts', '用户管理');
+    await waitFor("document.querySelector('.ui-table tbody')?.innerText.includes('未激活')");
+    assert.equal(await evaluate("document.querySelector('.ui-table tbody').innerText.includes('测试员工')"), true);
+    assert.equal(await evaluate("document.querySelector('.ui-table tbody').innerText.includes('、测试下级部门')"), true);
+    assert.equal(await evaluate("document.querySelector('label[for=department-filter]').innerText"), '部门（含下级）');
 });
 
 test('Browser run has no uncaught exceptions or requests outside the isolated fixtures', () => {

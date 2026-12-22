@@ -18,6 +18,7 @@ export interface ManagedUser {
     role_ids: number[];
     managed_department_ids: string[];
     version: number;
+    department_ids?: string[];
 }
 
 export interface UserPage { items: ManagedUser[]; total: number; page: number; page_size: number }

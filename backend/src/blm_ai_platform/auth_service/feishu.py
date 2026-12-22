@@ -17,6 +17,7 @@ from starlette.responses import JSONResponse, RedirectResponse
 from blm_ai_platform.auth_service.models import (
     auth_department, auth_role, auth_user_role, feishu_department, feishu_identity, platform_user,
 )
+from blm_ai_platform.auth_service.department_membership import synchronize_departments
 from blm_ai_platform.auth_service.permissions import audit_change
 from blm_ai_platform.auth_service.routes import (
     Database, SessionStore, establish_session, limit_login, load_account,
@@ -159,7 +160,8 @@ async def synchronize_employee(session, settings, identity, profile, departments
     if not status.is_activated or status.is_frozen or status.is_resigned or status.is_exited:
         if binding:
             await session.execute(platform_user.update().where(platform_user.c.id == binding["user_id"]).values(
-                status=0, session_version=platform_user.c.session_version + 1,
+                status=0 if status.is_frozen or status.is_resigned or status.is_exited else 2,
+                session_version=platform_user.c.session_version + 1,
                 lock_version=platform_user.c.lock_version + 1, modify_date=sa.func.utc_timestamp()))
             await session.commit()
         raise AppError(403, "feishu_employee_unavailable", "飞书员工未激活、已冻结或已离职")
@@ -199,12 +201,15 @@ async def synchronize_employee(session, settings, identity, profile, departments
             platform_user.c.is_deleted == 0, platform_user.c.tenant_id == 0).with_for_update())).mappings().one_or_none()
         if row is None:
             raise AppError(403, "feishu_identity_disabled", "关联员工已删除")
+        if row["status"] == 2:
+            raise AppError(403, "feishu_employee_pending_sync", "该员工尚未启用，请激活飞书后由管理员重新同步组织架构")
         if row["display_name"] != profile.name or row["department_id"] != department_id or row["status"] != 1:
             values = dict(display_name=profile.name, department_id=department_id, status=1,
                           lock_version=platform_user.c.lock_version + 1, modify_date=sa.func.utc_timestamp())
             if row["department_id"] != department_id or row["status"] != 1:
                 values["session_version"] = platform_user.c.session_version + 1
             await session.execute(platform_user.update().where(platform_user.c.id == user_id).values(**values))
+    await synchronize_departments(session, user_id, department_ids)
     account = await load_account(session, platform_user.c.id == user_id, settings=settings)
     await audit_change(session, account, "feishu:provision" if created else "feishu:login", user_id,
                        {"department_id": str(department_id), "role_ids": account.role_ids})

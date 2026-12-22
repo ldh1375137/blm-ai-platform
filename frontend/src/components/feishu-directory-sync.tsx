@@ -29,7 +29,7 @@ export const FeishuDirectorySync = defineComponent((props: { onSynced: () => Pro
             </Button>
         </div>
         {open.value && <Modal title="同步飞书组织" busy={pending.value} error={error.value} onClose={() => open.value = false}>
-            <p class="mb-4 text-sm leading-7">将同步应用可见范围内的员工及部门层级。新员工默认普通员工；明确冻结、离职或退出的已有账号将停用，调岗或状态变化会使旧会话失效。未返回的历史记录保留并提示核对，原有本地账号与中台角色不变。</p>
+            <p class="mb-4 text-sm leading-7">将同步应用可见范围内的员工及部门层级。新员工默认普通员工；未激活员工也同步资料并显示“未激活”，禁止登录和模型调用，激活后再次同步才启用；明确冻结、离职或退出的已有账号将停用，调岗或状态变化会使旧会话失效。未返回的历史记录保留并提示核对，原有本地账号与中台角色不变。</p>
             <Button busy={pending.value} onClick={() => void synchronize()}>确认同步</Button>
         </Modal>}
         {result.value && <div role="status" class="space-y-2 text-sm">

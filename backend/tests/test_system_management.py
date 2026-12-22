@@ -10,12 +10,13 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 import sqlalchemy as sa
+from fastapi import Response
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from test_model_access import AccessMySQLFixture
-from blm_ai_platform.auth_service import feishu_directory, management, routes, system
+from blm_ai_platform.auth_service import feishu_directory, internal, management, routes, system
 from blm_ai_platform.auth_service.models import (
-    auth_audit, auth_department, auth_managed_department, auth_role, auth_user_role, insert_local_account,
+    auth_audit, auth_department, auth_managed_department, auth_role, auth_user_department, auth_user_role, insert_local_account,
     local_credential, metadata, platform_user, feishu_identity,
 )
 from blm_ai_platform.auth_service.passwords import hash_password
@@ -96,7 +97,7 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         engine = create_mysql_engine(cls.root_settings.model_copy(update={"database": "mysql"}))
         try:
             async with engine.begin() as connection:
-                for name in ("20261220_0003_identity_grants.sql", "20261221_0007_system_grants.sql", "20261221_0008_feishu_grants.sql"):
+                for name in ("20261220_0003_identity_grants.sql", "20261221_0007_system_grants.sql", "20261221_0008_feishu_grants.sql", "20261222_0011_department_membership_grants.sql"):
                     source = (Path(__file__).resolve().parents[1] / "sql" / name).read_text(encoding="utf-8")
                     for line in source.splitlines():
                         if line.startswith("GRANT "):
@@ -488,6 +489,115 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
             self.accept(await self.request("POST", "/auth/feishu/directory/sync"), 403)
         async with self.root_engine.connect() as connection:
             self.assertEqual(await connection.scalar(sa.select(sa.func.count()).select_from(auth_department)), 0)
+
+    async def test_directory_unactivated_employee_is_listed_updated_and_enabled_only_after_sync(self):
+        key = "ou_pending"
+        snapshot = self.directory_snapshot({key: employee(key, is_activated=False)})
+        result = self.accept(await self.sync_directory(snapshot))
+        self.assertEqual((result["created_users"], result["skipped_users"]), (1, 0))
+        people = self.accept(await self.request("GET", "/users"))["items"]
+        pending = next(row for row in people if row["status"] == 2)
+        self.assertNotEqual(pending["department_id"], "0")
+        self.assertEqual(pending["role_ids"], [1])
+        self.assertEqual(self.accept(await self.sync_directory(snapshot))["updated_users"], 0)
+        snapshot.users[key].name = "更新后的未激活员工"
+        self.assertEqual(self.accept(await self.sync_directory(snapshot))["updated_users"], 1)
+        factory = self.app.state.storage.session_factory
+        async with factory() as session:
+            with self.assertRaises(AppError) as failure:
+                await internal.inspect_key_owner(int(pending["id"]), session, Response(), SimpleNamespace(app=self.app))
+            self.assertEqual(failure.exception.code, "principal_unavailable")
+        self.accept(await self.sync_directory(self.directory_snapshot({key: employee(key)})))
+        async with factory() as session:
+            enabled = await internal.inspect_key_owner(int(pending["id"]), session, Response(), SimpleNamespace(app=self.app))
+            self.assertEqual(enabled.id, pending["id"])
+            self.assertEqual(list((await session.scalars(sa.select(auth_user_role.c.role_id)
+                .where(auth_user_role.c.user_id == int(pending["id"]))))), [1])
+        self.assertEqual(self.accept(await self.sync_directory(self.directory_snapshot({key: employee(key)})))["created_users"], 0)
+
+    async def test_directory_unactivated_existing_employee_revokes_web_password_and_key_access(self):
+        key = "ou_" + str(self.employee)
+        result = self.accept(await self.sync_directory(self.directory_snapshot({key: employee(key, is_activated=False)})))
+        self.assertEqual(result["updated_users"], 1)
+        self.accept(await self.request("GET", "/me", user="employee"), 401)
+        self.accept(await self.request("POST", "/auth/local/login", body={
+            "username": "test_employee", "password": self.password}), 401)
+        async with self.app.state.storage.session_factory() as session:
+            self.assertEqual(await session.scalar(sa.select(platform_user.c.status)
+                .where(platform_user.c.id == self.employee)), 2)
+            with self.assertRaises(AppError) as failure:
+                await internal.inspect_key_owner(self.employee, session, Response(), SimpleNamespace(app=self.app))
+            self.assertEqual(failure.exception.code, "principal_unavailable")
+
+    async def test_directory_frozen_unactivated_employee_stays_disabled(self):
+        key = "ou_" + str(self.employee)
+        result = self.accept(await self.sync_directory(self.directory_snapshot({
+            key: employee(key, is_activated=False, is_frozen=True),
+            "ou_frozen_new": employee("ou_frozen_new", is_activated=False, is_frozen=True)})))
+        self.assertEqual((result["disabled_users"], result["created_users"], result["skipped_users"]), (1, 0, 1))
+        async with self.root_engine.connect() as connection:
+            self.assertEqual(await connection.scalar(sa.select(platform_user.c.status)
+                .where(platform_user.c.id == self.employee)), 0)
+
+    async def test_multi_department_and_ancestor_filter_return_each_employee_once(self):
+        snapshot = self.directory_snapshot({
+            "ou_multi": employee("ou_multi", ["od-parent", "od-child", "od-child"]),
+            "ou_pending": employee("ou_pending", ["od-child"], is_activated=False),
+        })
+        self.assertEqual(self.accept(await self.sync_directory(snapshot))["created_users"], 2)
+        departments = self.accept(await self.request("GET", "/departments"))
+        parent = next(d for d in departments if d["parent_id"] == "0")
+        child = next(d for d in departments if d["parent_id"] != "0")
+        for dept in (parent, child):
+            data = self.accept(await self.request("GET", "/users?department_id=" + dept["id"]))
+            self.assertEqual(data["total"], 2)
+            multi = next(u for u in data["items"] if len(u["department_ids"]) == 2)
+            self.assertEqual(multi["department_id"], parent["id"])
+            self.assertEqual(set(multi["department_ids"]), {parent["id"], child["id"]})
+            self.assertEqual(sum(u["status"] == 2 for u in data["items"]), 1)
+        limited = self.accept(await self.request("GET", "/users?department_id=" + parent["id"], user="employee"))
+        self.assertEqual(limited["total"], 0)
+        self.accept(await self.request("PUT", f"/users/{self.employee}/roles", body={
+            "role_ids": [1, 2], "managed_department_ids": [parent["id"]], "version": 0}), 204)
+        await self.login("employee")
+        managed = self.accept(await self.request("GET", "/users?department_id=" + parent["id"], user="employee"))
+        self.assertEqual(managed["total"], 1)
+        self.assertEqual(managed["items"][0]["department_id"], parent["id"])
+        second = self.accept(await self.sync_directory(snapshot))
+        self.assertEqual((second["created_users"], second["updated_users"]), (0, 0))
+
+    async def test_secondary_department_removal_preserves_primary_scope_and_session(self):
+        snapshot = self.directory_snapshot({"ou_multi": employee("ou_multi", ["od-parent", "od-child"])})
+        self.accept(await self.sync_directory(snapshot))
+        departments = self.accept(await self.request("GET", "/departments"))
+        child = next(d for d in departments if d["parent_id"] != "0")
+        async with self.root_engine.connect() as connection:
+            before = (await connection.execute(sa.select(platform_user).where(
+                platform_user.c.username.startswith("fs_")))).mappings().one()
+        snapshot.users["ou_multi"].department_ids = ["od-parent"]
+        self.assertEqual(self.accept(await self.sync_directory(snapshot))["updated_users"], 1)
+        self.assertEqual(self.accept(await self.request("GET", "/users?department_id=" + child["id"]))["total"], 0)
+        async with self.root_engine.connect() as connection:
+            after = (await connection.execute(sa.select(platform_user).where(
+                platform_user.c.id == before["id"]))).mappings().one()
+            self.assertEqual(after["session_version"], before["session_version"])
+            self.assertEqual(after["department_id"], before["department_id"])
+            self.assertEqual(await connection.scalar(sa.select(sa.func.count()).select_from(auth_user_department)
+                .where(auth_user_department.c.user_id == before["id"])), 1)
+
+    async def test_feishu_login_preserves_all_department_memberships(self):
+        from blm_ai_platform.auth_service import feishu
+        snapshot = self.directory_snapshot({"ou_" + str(self.employee): employee(
+            "ou_" + str(self.employee), ["od-parent", "od-child"])})
+        self.accept(await self.sync_directory(snapshot))
+        profile = snapshot.users["ou_" + str(self.employee)]
+        identity = feishu.FeishuUser(open_id=profile.open_id, tenant_key="fixture", name=profile.name)
+        async with async_sessionmaker(self.engine, expire_on_commit=False)() as session:
+            await feishu.synchronize_employee(session, self.app.state.settings, identity, profile,
+                [(d, snapshot.departments[d].name) for d in profile.department_ids])
+        async with self.root_engine.connect() as connection:
+            self.assertEqual(await connection.scalar(sa.select(sa.func.count()).select_from(auth_user_department)
+                .where(auth_user_department.c.user_id == self.employee)), 2)
 
 
 if __name__ == "__main__":

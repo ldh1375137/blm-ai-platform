@@ -35,7 +35,7 @@ platform_user = sa.Table(
     sa.Column("id", sa.BigInteger, primary_key=True, autoincrement=False, server_default="0", comment="稳定员工ID"),
     sa.Column("username", sa.String(300), nullable=False, server_default="", comment="本地账号，小写ASCII，最多64字符"),
     sa.Column("display_name", sa.String(300), nullable=False, server_default="", comment="员工显示名称"),
-    sa.Column("status", sa.Integer, nullable=False, server_default="0", comment="账号状态：0=停用/1=启用"),
+    sa.Column("status", sa.Integer, nullable=False, server_default="0", comment="账号状态：0=停用/1=启用/2=飞书未激活"),
     sa.Column("admin", sa.Integer, nullable=False, server_default="0", comment="本地账号管理员：0=否/1=是，后续迁移至角色"),
     sa.Column("department_id", sa.BigInteger, nullable=False, server_default="0", comment="当前部门ID，0=未分配"),
     sa.Column("session_version", sa.BigInteger, nullable=False, server_default="1", comment="统一会话版本，权限或部门变化后递增"),
@@ -120,6 +120,18 @@ feishu_department = sa.Table(
 sa.Index("uq_feishu_department_subject", feishu_department.c.tenant_key, feishu_department.c.open_department_id,
          unique=True, mysql_length={"tenant_key": 80, "open_department_id": 80})
 sa.UniqueConstraint(feishu_department.c.department_id, name="uq_feishu_department_local")
+
+auth_user_department = sa.Table(
+    "auth_user_department", metadata,
+    sa.Column("id", sa.BigInteger, primary_key=True, autoincrement=False, server_default="0", comment="员工部门关系ID"),
+    sa.Column("user_id", sa.BigInteger, nullable=False, server_default="0", comment="中台稳定员工ID"),
+    sa.Column("department_id", sa.BigInteger, nullable=False, server_default="0", comment="所属部门ID"),
+    *audit_columns(),
+    sa.UniqueConstraint("tenant_id", "user_id", "department_id", name="uq_auth_user_department"),
+    comment="共享员工部门目录，不授予部门数据权限，无物理外键",
+)
+sa.Index("idx_auth_user_department_dept", auth_user_department.c.tenant_id,
+         auth_user_department.c.department_id, auth_user_department.c.is_deleted)
 
 auth_role = sa.Table(
     "auth_role", metadata,

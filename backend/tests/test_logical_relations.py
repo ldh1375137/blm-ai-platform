@@ -17,7 +17,6 @@ from blm_ai_platform.auth_service.system_models import metadata as system_metada
 from blm_ai_platform.platform_gateway import access_models as access, models as resources
 from blm_ai_platform.platform_gateway.invocation_models import metadata as invocation_metadata
 from blm_ai_platform.shared.db.connection import create_mysql_engine
-from blm_ai_platform.shared.db.schema import EXPECTED_SCHEMA_REVISION
 
 
 class LogicalRelationModelTests(unittest.TestCase):
@@ -87,7 +86,7 @@ class LogicalRelationMigrationTests(AccessMySQLFixture):
         migration = cls.root_settings.model_dump(mode="json")
         migration.update(database=cls.database, password=cls.root_settings.password.get_secret_value())
         with patch.dict(os.environ, {"BLM_MIGRATION_MYSQL": json.dumps(migration)}):
-            command.upgrade(config, "head")
+            command.upgrade(config, "20261221_0010")
         cls.after = asyncio.run(cls.snapshot())
 
     async def asyncSetUp(self):
@@ -97,7 +96,7 @@ class LogicalRelationMigrationTests(AccessMySQLFixture):
         self.assertEqual(sum(map(len, self.before[1].values())), 14)
         self.assertEqual(sum(map(len, self.after[1].values())), 0)
         self.assertEqual(self.before[3], "20261221_0009")
-        self.assertEqual(self.after[3], EXPECTED_SCHEMA_REVISION)
+        self.assertEqual(self.after[3], "20261221_0010")
 
     async def test_upgrade_preserves_every_index_and_business_row(self):
         self.assertEqual(self.before[0], self.after[0])

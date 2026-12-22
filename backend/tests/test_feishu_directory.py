@@ -137,3 +137,15 @@ class DirectoryFetchTests(unittest.IsolatedAsyncioTestCase):
             return httpx.Response(200, json={"code": 0, "data": data})
         with self.assertRaisesRegex(ValueError, "cyclic_departments"):
             await self.fetch(change)
+
+
+    async def test_individually_scoped_unactivated_employee_resolves_department(self):
+        def change(request, data):
+            if request.url.path.endswith("scopes"):
+                data = dict(department_ids=[], user_ids=["ou_one"], group_ids=[], has_more=False)
+            elif request.url.path.endswith("users/ou_one"):
+                data = dict(user=employee(is_activated=False))
+            return httpx.Response(200, json={"code": 0, "data": data})
+        snapshot = await self.fetch(change)
+        self.assertFalse(snapshot.users["ou_one"].status.is_activated)
+        self.assertIn("od-child", snapshot.departments)

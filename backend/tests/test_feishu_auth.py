@@ -280,7 +280,7 @@ class FeishuProvisioningTests(unittest.IsolatedAsyncioTestCase):
         session = AsyncMock()
         statements = []
 
-        async def execute(statement):
+        async def execute(statement, parameters=None):
             statements.append(statement)
             result = MagicMock()
             if statement.is_select:
@@ -290,6 +290,8 @@ class FeishuProvisioningTests(unittest.IsolatedAsyncioTestCase):
 
         session.execute.side_effect = execute
         session.scalar.return_value = 10
+        session.scalars.return_value = MagicMock()
+        session.scalars.return_value.all.return_value = []
         account = SimpleNamespace(id=101, role_ids=[1])
         with patch.object(feishu, "load_account", new=AsyncMock(return_value=account)), \
              patch.object(feishu, "audit_change", new=AsyncMock()):
@@ -342,3 +344,10 @@ class FeishuProvisioningTests(unittest.IsolatedAsyncioTestCase):
         changes = [statement for statement in statements if statement.is_update and statement.table.name == "platform_user"]
         self.assertEqual(changes[0].compile().params["status"], 0)
         session.commit.assert_awaited_once()
+
+    async def test_activated_profile_cannot_enable_pending_employee_before_directory_sync(self):
+        session, statements, failure = await self.provision(existing=dict(user_id=101, status=1, is_deleted=0),
+            employee=dict(display_name="合成", department_id=0, status=2))
+        self.assertEqual(failure.code, "feishu_employee_pending_sync")
+        self.assertFalse(any(statement.is_update and statement.table.name == "platform_user" for statement in statements))
+        session.commit.assert_not_awaited()

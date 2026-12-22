@@ -27,6 +27,7 @@ export const LoginPage = defineComponent(() => {
             invalid_oauth_state: '飞书登录状态已失效，请从当前登录页重新发起，并使用同一浏览器完成授权。',
             invalid_oauth_callback: '飞书授权已取消或登录已过期，请重新发起登录。',
             feishu_tenant_mismatch: '请使用指定企业的飞书员工账号登录。',
+            feishu_employee_pending_sync: '该员工尚未启用，请激活飞书后由管理员重新同步组织架构。',
             feishu_employee_unavailable: '飞书员工未激活、已冻结或已离职，请联系企业管理员。',
             feishu_identity_disabled: '飞书身份关联已停用，请联系平台管理员。',
             feishu_not_configured: '飞书登录尚未配置，请联系平台管理员。',

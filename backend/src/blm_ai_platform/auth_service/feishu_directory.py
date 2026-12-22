@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field, ValidationError
 
 from blm_ai_platform.auth_service.feishu import EmployeeProfile, configured, feishu_request
+from blm_ai_platform.auth_service.department_membership import synchronize_departments
 from blm_ai_platform.auth_service.models import (
     auth_department, auth_user_role, feishu_department, feishu_identity, platform_user,
 )
@@ -151,8 +152,8 @@ async def fetch_directory(settings) -> DirectorySnapshot:
         if len(users) > 100000:
             raise AppError(422, "feishu_directory_too_large", "员工数量超过单次同步上限100000，本次未同步")
         # 员工可被单独授权，其部门不一定在授权子树中；仍需明确读取，不能悄悄清空归属
-        required_departments = {value for user in users.values() if user.status.is_activated
-            and not (user.status.is_frozen or user.status.is_resigned or user.status.is_exited)
+        required_departments = {value for user in users.values()
+            if not (user.status.is_frozen or user.status.is_resigned or user.status.is_exited)
             for value in user.department_ids}
         for external_id in sorted(required_departments - departments.keys() - {"0"}):
             if not re.fullmatch(r"od-[A-Za-z0-9_-]{1,77}", external_id):
@@ -218,8 +219,7 @@ async def apply_directory(session, settings, actor, snapshot: DirectorySnapshot)
             result.skipped_users += 1
             continue
         state = profile.status
-        active = state.is_activated and not state.is_frozen and not state.is_resigned and not state.is_exited
-        if not active:
+        if state.is_frozen or state.is_resigned or state.is_exited:
             if row is not None and row["status"] != 0:
                 await session.execute(platform_user.update().where(platform_user.c.id == row["id"]).values(
                     status=0, session_version=platform_user.c.session_version + 1,
@@ -228,24 +228,28 @@ async def apply_directory(session, settings, actor, snapshot: DirectorySnapshot)
             else:
                 result.skipped_users += 1
             continue
+        status = 1 if state.is_activated else 2
         available = [local_ids[value] for value in profile.department_ids if value != "0"
                      and value in local_ids and (value not in snapshot.departments or not snapshot.departments[value].status.is_deleted)]
         department_id = available[0] if available else 0
+        membership_changed = await synchronize_departments(session, row["id"], available) if row else False
         if binding is None:
             user_id = secrets.randbelow(2**63 - 1) + 1
             administrator = external_id == settings.feishu_bootstrap_admin_open_id
             await session.execute(platform_user.insert().values(id=user_id, username="fs_" + str(user_id),
-                display_name=profile.name, status=1, department_id=department_id, admin=int(administrator)))
+                display_name=profile.name, status=status, department_id=department_id, admin=int(administrator)))
             await session.execute(feishu_identity.insert().values(id=secrets.randbelow(2**63 - 1) + 1,
                 user_id=user_id, app_id=settings.feishu_app_id, tenant_key=settings.feishu_tenant_key, open_id=external_id))
             for role_id in ([1, 4] if administrator else [1]):
                 await session.execute(auth_user_role.insert().values(id=secrets.randbelow(2**63 - 1) + 1,
                     user_id=user_id, role_id=role_id))
+            await synchronize_departments(session, user_id, available)
             result.created_users += 1
-        elif row["display_name"] != profile.name or row["department_id"] != department_id or row["status"] != 1:
-            changes = dict(display_name=profile.name, department_id=department_id, status=1,
+        elif (row["display_name"] != profile.name or row["department_id"] != department_id
+                or row["status"] != status or membership_changed):
+            changes = dict(display_name=profile.name, department_id=department_id, status=status,
                 lock_version=platform_user.c.lock_version + 1, **modification(actor))
-            if row["department_id"] != department_id or row["status"] != 1:
+            if row["department_id"] != department_id or row["status"] != status:
                 changes["session_version"] = platform_user.c.session_version + 1
             await session.execute(platform_user.update().where(platform_user.c.id == row["id"]).values(**changes))
             result.updated_users += 1
