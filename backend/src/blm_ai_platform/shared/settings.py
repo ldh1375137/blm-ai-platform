@@ -102,6 +102,7 @@ class ServiceSettings(BaseSettings):
     feishu_bootstrap_admin_open_id: str = Field(default="", max_length=80)
     mcp_allowed_origins: list[str] = Field(default_factory=list)
     mcp_server_tokens: dict[str, SecretStr] = Field(default_factory=dict, repr=False)
+    wms_test_properties_file: str = ""
 
     @model_validator(mode="after")
     def validate_storage_requirement(self):

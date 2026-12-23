@@ -278,6 +278,66 @@ class InvocationMySQLTests(AccessMySQLFixture):
         self.assertEqual(self.accept(await self.request("GET", "/department/model-usage", 203))["total"], 0)
         self.assertEqual(self.accept(await self.request("GET", "/admin/model-usage", 101))["total"], 1)
 
+    async def test_trend_query_accepts_url_days_and_rejects_invalid_filters(self):
+        for days in (7, 30):
+            for currency in ("CNY", "USD"):
+                data = self.accept(await self.request("GET", f"/admin/model-usage/trend?days={days}&currency={currency}", 101))
+                self.assertEqual((data["days"], data["currency"], len(data["points"])), (days, currency, days))
+                self.assertTrue(all(point["calls"] == 0 for point in data["points"]))
+                self.accept(await self.request("GET", f"/admin/model-usage?days={days}&currency={currency}", 101))
+        for suffix in ("days=8", "days=abc", "currency=EUR"):
+            for path in ("/admin/model-usage", "/admin/model-usage/trend"):
+                self.accept(await self.request("GET", path + "?" + suffix, 101), 422)
+        self.accept(await self.request("GET", "/admin/model-usage/trend", 201), 403)
+
+    async def test_usage_trend_aggregates_all_pages_and_keeps_currencies_separate(self):
+        today = (datetime.now(UTC) + timedelta(hours=8)).date()
+        stamp = datetime.combine(today, datetime.min.time()) - timedelta(hours=8)
+        rows = [dict(id=8000+i, user_id=201, department_id=10, request_key=str(uuid4()), currency=1,
+            status=2, prompt_tokens=10, completion_tokens=2, cost_amount=Decimal("0.125"), create_date=stamp)
+            for i in range(21)]
+        rows.extend([
+            dict(id=8100, user_id=201, department_id=10, request_key=str(uuid4()), currency=1,
+                 status=1, reserved_amount=Decimal("3"), cost_amount=Decimal("99"), create_date=stamp),
+            dict(id=8101, user_id=201, department_id=10, request_key=str(uuid4()), currency=2,
+                 status=3, cost_amount=Decimal("7"), create_date=stamp),
+            dict(id=8102, user_id=201, department_id=10, request_key=str(uuid4()), currency=1,
+                 status=2, cost_amount=Decimal("9"), create_date=stamp-timedelta(days=8)),
+        ])
+        async with self.root_engine.begin() as connection:
+            for row in rows:
+                await connection.execute(usage_attempt.insert().values(**row))
+        data = self.accept(await self.request("GET", "/admin/model-usage/trend?days=7&currency=CNY", 101))
+        point = data["points"][-1]
+        self.assertEqual((point["date"], point["calls"], point["input_tokens"], point["output_tokens"]), (str(today), 22, 210, 42))
+        self.assertEqual(Decimal(point["cost"]), Decimal("2.625"))
+        self.assertEqual(Decimal(point["cumulative_cost"]), Decimal("2.625"))
+        self.assertEqual((Decimal(point["pending"]), point["pending_calls"]), (Decimal("3"), 1))
+        self.assertTrue(all(point["calls"] == 0 for point in data["points"][:-1]))
+        page = self.accept(await self.request("GET", "/admin/model-usage?days=7&currency=CNY", 101))
+        self.assertEqual((page["total"], len(page["items"])), (22, 20))
+        usd = self.accept(await self.request("GET", "/admin/model-usage/trend?days=7&currency=USD", 101))
+        self.assertEqual((usd["points"][-1]["calls"], Decimal(usd["points"][-1]["cost"])), (1, Decimal("7")))
+        monthly = self.accept(await self.request("GET", "/admin/model-usage/trend?days=30&currency=CNY", 101))
+        self.assertEqual(Decimal(monthly["points"][-1]["cumulative_cost"]), Decimal("11.625"))
+
+    async def test_trend_day_boundary_and_explicit_department_scope(self):
+        today = (datetime.now(UTC) + timedelta(hours=8)).date()
+        stamp = datetime.combine(today, datetime.min.time()) - timedelta(hours=8)
+        for i, department_id, created in ((8200, 10, stamp-timedelta(seconds=1)), (8201, 10, stamp),
+                (8202, 20, stamp), (8203, 10, stamp+timedelta(days=1))):
+            await self.modify(usage_attempt.insert().values(id=i, user_id=201, department_id=department_id,
+                request_key=str(uuid4()), currency=1, status=2, cost_amount=Decimal("1"), create_date=created))
+        self.accept(await self.request("GET", "/department/model-usage/trend?days=7", 201), 403)
+        self.accept(await self.request("GET", "/department/model-usage/trend?days=7", 203), 403)
+        self.identity.people[203] = self.identity.people[203].model_copy(update={"managed_department_ids": ["10"]})
+        self.identity.tokens[self.cookies[203]] = self.identity.people[203]
+        data = self.accept(await self.request("GET", "/department/model-usage/trend?days=7&currency=CNY", 203))
+        self.assertEqual([point["calls"] for point in data["points"][-2:]], [1, 1])
+        self.assertEqual(self.accept(await self.request("GET", "/department/model-usage?days=7&currency=CNY", 203))["total"], 2)
+        self.assertEqual(self.accept(await self.request("GET", "/admin/model-usage?days=7&currency=CNY", 101))["total"], 3)
+        self.accept(await self.request("GET", "/department/model-usage/trend?days=8", 203), 422)
+
     async def test_identical_key_command_does_not_reveal_secret_again(self):
         replay = self.accept(await self.request("POST", "/virtual-key", body=self.key_body))
         self.assertTrue(replay["replayed"])

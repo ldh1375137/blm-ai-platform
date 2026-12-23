@@ -5,6 +5,7 @@ from contextlib import asynccontextmanager
 import httpx
 
 from blm_ai_platform.mcp_gateway.routes import router
+from blm_ai_platform.mcp_gateway.business import router as business_router
 from blm_ai_platform.shared.app_factory import create_service_app
 
 app = create_service_app(
@@ -26,3 +27,4 @@ async def lifespan(application):
 
 app.router.lifespan_context = lifespan
 app.include_router(router)
+app.include_router(business_router)

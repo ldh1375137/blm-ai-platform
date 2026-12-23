@@ -78,10 +78,11 @@ export const ErrorNotice = defineComponent((props: { error: unknown }) => () => 
 }, { name: 'ErrorNotice', props: ['error'] });
 
 export const PageHeader = defineComponent((props: {
-    eyebrow: string; title: string; description: string; action?: VNodeChild;
-}) => () => <div class="page-header">
-    <div><h1>{props.title}</h1><p>{props.description}</p></div>{props.action}
-</div>, { name: 'PageHeader', props: ['eyebrow', 'title', 'description', 'action'] });
+    eyebrow: string; title: string; description?: string; action?: VNodeChild;
+}) => () => <>
+    <h1 class="sr-only">{props.title}</h1>
+    {props.action && <div class="mb-3 flex flex-wrap items-center gap-3">{props.action}</div>}
+</>, { name: 'PageHeader', props: ['eyebrow', 'title', 'description', 'action'] });
 
 export const Panel = defineComponent((_props, { attrs, slots }) =>
     () => <section {...attrs} class={['ui-panel', attrs.class]}>{slots.default?.()}</section>,

@@ -57,3 +57,14 @@ audit = sa.Table("od_mcp_audit", metadata, identity(),
     column("request_id", sa.String(300), "请求追踪ID", ""),
     sa.Column("details", sa.JSON, nullable=True, comment="状态、版本等元数据，不含凭据或工具正文"),
     *audit_columns(), comment="MCP管理及拒绝审计")
+
+
+business_scope = sa.Table("fd_mcp_business_scope", metadata,
+    sa.Column("id", sa.BigInteger, primary_key=True, autoincrement=False, server_default="0", comment="中台用户ID"),
+    column("source_digest", sa.String(300), "业务库目标摘要，切换数据源后原授权不自动生效", ""),
+    sa.Column("owners", sa.JSON, nullable=True, comment="授权货主的业务租户ID及货主ID"),
+    sa.Column("warehouses", sa.JSON, nullable=True, comment="授权仓库的业务租户ID及仓库ID"),
+    column("business_user_id", sa.BigInteger, "绑定的WMS用户ID，0表示未绑定"),
+    column("business_tenant_id", sa.BigInteger, "绑定用户的业务租户ID"),
+    column("business_system", sa.String(300), "业务权限系统WMS或AMS", ""),
+    *audit_columns(), comment="中台用户业务数据授权；共享权限配置按中台租户隔离，不属于单个货主")

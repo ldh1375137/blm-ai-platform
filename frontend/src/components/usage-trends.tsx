@@ -50,8 +50,7 @@ export const UsageTrends = defineComponent((props: {
     const data = ref<UsageTrend | null>(null);
     const loading = ref(false);
     const error = ref<unknown>(null);
-    const refresh = ref(0);
-    watch(() => [props.scope, props.days, props.currency, props.revision, refresh.value], (_value, _previous, onCleanup) => {
+    watch(() => [props.scope, props.days, props.currency, props.revision], (_value, _previous, onCleanup) => {
         const controller = new AbortController();
         data.value = null; error.value = null; loading.value = true;
         Promise.all([api.usageTrend(props.scope, props.days, props.currency, controller.signal), api.budgetCurrency(controller.signal)])
@@ -77,16 +76,16 @@ export const UsageTrends = defineComponent((props: {
             <div class="usage-trends-toolbar"><div><h2>{props.mode === 'usage' ? '员工调用趋势' : '成本趋势'}</h2><p>{props.scope === 'company' ? '全公司' : '明确管理部门'} · 含今天，今日数据持续更新</p></div><div class="usage-trends-controls">
                 {([7, 30] as const).map(days => <Button key={days} type="button" variant={props.days === days ? 'primary' : 'secondary'} aria-pressed={props.days === days} onClick={() => props.onChange(days, props.currency)}>近 {days} 天</Button>)}
                 <select class="ui-select" aria-label="统计币种" value={props.currency} onChange={event => props.onChange(props.days, (event.target as HTMLSelectElement).value as ModelCurrency)}><SelectValue /><option value={props.currency}>{props.currency} · 预算币种</option></select>
-                <Button type="button" variant="secondary" busy={loading.value} onClick={() => refresh.value++}>刷新趋势</Button>
+
             </div></div>
             <ErrorNotice error={error.value} />
             {loading.value ? <p role="status" class="usage-trends-state">正在汇总近 {props.days} 天数据…</p> : data.value && <>
                 <div class="usage-stat-grid">{cards.map(([label, value]) => <div key={label}><span>{label}</span><strong>{value}</strong></div>)}</div>
-                {!calls && <p class="usage-empty" role="status">所选时间及币种暂无调用记录，趋势按零展示。</p>}
+                {!calls && <p class="usage-empty" role="status">当前条件暂无调用记录</p>}
                 <div class={props.mode === 'usage' ? 'usage-chart-grid' : ''}>
                     {props.mode === 'usage' ? <><LineChart title="每日调用次数" unit="次" points={points} series={[{ label: '调用次数（含待核对）', color: '#165DFF', value: point => point.calls }]} /><LineChart title="每日 Token 用量" unit="Token" points={points} series={[{ label: '输入 Token', color: '#165DFF', value: point => point.input_tokens }, { label: '输出 Token', color: '#722ED1', value: point => point.output_tokens }]} /></> : <LineChart title="每日与累计估算成本" unit={props.currency} points={points} series={[{ label: '每日估算成本', color: '#165DFF', value: point => Number(point.cost) }, { label: '区间累计成本', color: '#722ED1', value: point => Number(point.cumulative_cost) }]} />}
                 </div>
-                <p class="usage-trends-note">{points[0]?.date} 至 {points.at(-1)?.date} · 按预算币种汇总，跨币种成本采用调用时的汇率快照。成本包含已结算、已核对记录，未决预占不计入成本；Token 为已记录用量。{props.mode === 'cost' && '预算按自然月管理，区间累计成本不代表月度预算消耗。'}</p>
+                <p class="usage-trends-note">{points[0]?.date} 至 {points.at(-1)?.date} · 成本按调用时汇率折算，不含未决预占；Token 为已记录用量。{props.mode === 'cost' && '区间成本不等于月度预算消耗。'}</p>
                 <details class="usage-daily-table"><summary>查看每日汇总数据</summary><div class="table-scroll"><table class="ui-table"><thead><tr>{['日期', '调用次数', '输入 Token', '输出 Token', `估算成本（${props.currency}）`, '未决预占'].map(label => <th key={label}>{label}</th>)}</tr></thead><tbody>{points.map(point => <tr key={point.date}><td>{point.date}</td><td>{point.calls}</td><td>{point.input_tokens}</td><td>{point.output_tokens}</td><td>{formatMoney(point.cost)}</td><td>{formatMoney(point.pending)} {props.currency}</td></tr>)}</tbody></table></div></details>
             </>}
         </Panel>;

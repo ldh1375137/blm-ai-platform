@@ -44,8 +44,7 @@ export const SecurityPage = defineComponent(() => {
         onCleanup(() => controller.abort());
     }, { immediate: true });
     return () => <>
-        <PageHeader eyebrow="MY PROFILE" title="个人资料" description="查看本人的员工信息、所属部门与当前有效角色。"
-            action={<Button variant="secondary" busy={loading.value} disabled={loading.value} onClick={() => revision.value += 1}>刷新</Button>} />
+        <PageHeader eyebrow="MY PROFILE" title="个人资料" />
         <ErrorNotice error={error.value} />
         {passwordSuccess.value && <p role="status" class="mb-3 text-sm text-brand">{passwordSuccess.value}</p>}
         {loading.value && <Panel class="p-4"><p role="status">正在加载个人资料…</p></Panel>}
@@ -59,7 +58,7 @@ export const SecurityPage = defineComponent(() => {
                     <div class="flex justify-between gap-4"><dt class="shrink-0 text-muted">员工标识</dt><dd class="break-all font-mono">{profile.value.id}</dd></div>
                     <div class="flex justify-between gap-4"><dt class="shrink-0 text-muted">登录方式</dt><dd>{profile.value.login_methods.join(' / ') || '暂无可用登录方式'}</dd></div>
                 </dl>
-                {profile.value.login_methods.includes('账号密码') && <div class="mt-5 border-t border-line pt-4"><Button type="button" onClick={() => { passwordError.value = null; passwordSuccess.value = ''; changingPassword.value = true; }}>修改密码</Button><p class="mt-3 text-xs text-muted">飞书用户初始密码与中台账号相同；修改后请使用新密码登录。</p></div>}
+                {profile.value.login_methods.includes('账号密码') && <div class="mt-5 border-t border-line pt-4"><Button type="button" onClick={() => { passwordError.value = null; passwordSuccess.value = ''; changingPassword.value = true; }}>修改密码</Button><p class="mt-3 text-xs text-muted">初始密码与中台账号相同，请及时修改。</p></div>}
             </Panel>
             <Panel class="p-4">
                 <h2 class="mb-4 flex items-center gap-2 text-sm font-semibold"><Building2 size={18} class="text-brand" aria-hidden="true" />部门与角色</h2>
@@ -69,7 +68,7 @@ export const SecurityPage = defineComponent(() => {
                     <div><dt class="mb-2 text-muted">当前角色</dt><dd class="flex flex-wrap gap-2">{profile.value.roles.length ? profile.value.roles.map(role =>
                         <Badge key={role.id}>{role.name}</Badge>) : '暂无有效角色'}</dd></div>
                 </dl>
-                <p class="mt-5 border-t border-line pt-4 text-xs leading-6 text-muted">员工姓名、部门来自组织目录；角色由平台管理员配置。部门归属不代表管理权限，模型使用需单独获得授权。</p>
+
             </Panel>
         </div>}
         {changingPassword.value && <Modal title="修改登录密码" busy={savingPassword.value} error={passwordError.value} onClose={() => changingPassword.value = false}>
@@ -77,7 +76,7 @@ export const SecurityPage = defineComponent(() => {
                 <PasswordField label="原密码" name="current_password" required maxlength={128} autocomplete="current-password" />
                 <PasswordField label="新密码" name="new_password" required maxlength={128} autocomplete="new-password" />
                 <PasswordField label="确认新密码" name="confirm_password" required maxlength={128} autocomplete="new-password" />
-                <p class="text-xs text-muted">保存后当前登录保留，其他旧登录会话失效。</p>
+                <p class="text-xs text-muted">修改后其他设备需重新登录。</p>
                 <Button type="submit" busy={savingPassword.value}>保存新密码</Button>
             </fieldset></form>
         </Modal>}

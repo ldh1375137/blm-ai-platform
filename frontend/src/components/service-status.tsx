@@ -1,9 +1,9 @@
 import { defineComponent, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
-import { Activity, ArrowUpRight, RefreshCw, Server } from '@lucide/vue';
+import { ArrowUpRight, Server } from '@lucide/vue';
 
 import { RouterLink } from 'vue-router';
 import type { Health } from '../lib/api';
-import { Badge, Button, Panel } from './ui';
+import { Badge, Panel } from './ui';
 const services = [
     { key: 'auth', title: '身份认证', name: 'auth-service', detail: '本地与飞书身份及会话', port: 9001 },
     { key: 'platform', title: '平台网关', name: 'platform-gateway', detail: '平台资源与模型调用入口', port: 9000 },
@@ -64,10 +64,8 @@ export const ServiceStatus = defineComponent((props: { expanded?: boolean }) => 
     return () => {
         return <Panel>
         <div class="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3 sm:px-4">
-            <div><h2 class="text-sm font-semibold">基础服务</h2><p class="mt-1 text-xs text-muted">{checkedAt.value ? `最近检查 ${checkedAt.value}` : '正在读取服务状态'} · 手动刷新</p></div>
-            <div class="flex items-center gap-2"><Button variant="ghost" busy={loading.value} onClick={() => void refresh()}>
-                {!loading.value && <RefreshCw size={14} aria-hidden="true" />}刷新
-            </Button>{!(props.expanded ?? false) && <RouterLink to="/services" class="rounded-md p-2 text-muted hover:bg-surface" aria-label="查看完整服务状态"><ArrowUpRight size={16} aria-hidden="true" /></RouterLink>}</div>
+            <div><h2 class="text-sm font-semibold">基础服务</h2><p class="mt-1 text-xs text-muted">{checkedAt.value ? `最近检查 ${checkedAt.value}` : '正在读取服务状态'}</p></div>
+            <div class="flex items-center gap-2">{!(props.expanded ?? false) && <RouterLink to="/services" class="rounded-md p-2 text-muted hover:bg-surface" aria-label="查看完整服务状态"><ArrowUpRight size={16} aria-hidden="true" /></RouterLink>}</div>
         </div>
         <div aria-live="polite" aria-busy={loading.value}>
             {services.map(service => {
@@ -89,7 +87,6 @@ export const ServiceStatus = defineComponent((props: { expanded?: boolean }) => 
                 </div>;
             })}
         </div>
-        <div class="flex gap-2 rounded-b border-t border-line bg-surface/50 px-4 py-3 text-xs leading-5 text-muted sm:px-4"><Activity size={13} class="mt-1 shrink-0" aria-hidden="true" />服务就绪仅表示基础存储可用，模型与工具能力以实际开放情况为准。</div>
     </Panel>;
     };
 }, { name: 'ServiceStatus', inheritAttrs: false, props: ['expanded'] });

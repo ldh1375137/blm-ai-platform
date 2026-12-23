@@ -1,5 +1,6 @@
 ﻿param(
-    [string]$CredentialDirectory = (Join-Path $env:USERPROFILE '.config\blm-ai-platform\local')
+    [string]$CredentialDirectory = (Join-Path $env:USERPROFILE '.config\blm-ai-platform\local'),
+    [string]$WmsTestPropertiesFile = 'C:\IdeaProject\blm\wms-api\blm-wms\wms-run\src\main\resources\application-dev.properties'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -60,6 +61,9 @@ foreach ($service in $serviceDefinitions) {
     $variables[$prefix + 'REDIS'] = @{ host = '127.0.0.1'; port = 6379; database = 0; username = $redisCredential.UserName; password = $redisCredential.GetNetworkCredential().Password } | ConvertTo-Json -Compress
     $variables[$prefix + 'TRUSTED_CALLERS'] = $callers | ConvertTo-Json -Depth 4 -Compress
     $variables[$prefix + 'INTERNAL_TARGETS'] = $targets | ConvertTo-Json -Depth 4 -Compress
+    if ($service.Name -eq 'mcp-gateway' -and (Test-Path -LiteralPath $WmsTestPropertiesFile)) {
+        $variables[$prefix + 'WMS_TEST_PROPERTIES_FILE'] = $WmsTestPropertiesFile
+    }
     $masterCredentialFile = Join-Path $CredentialDirectory 'models.master.credential.xml'
     if ($service.Name -eq 'platform-gateway' -and (Test-Path -LiteralPath $masterCredentialFile)) {
         $masterCredential = Import-Clixml -LiteralPath $masterCredentialFile

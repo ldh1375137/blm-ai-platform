@@ -85,18 +85,17 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
     const json = (value: unknown) => JSON.stringify(value, null, 2);
 
     return () => <>
-        <PageHeader eyebrow="MCP 管理" title={{ tools: '工具目录', servers: '服务登记', audits: '管理审计', calls: '调用记录' }[tab.value]} description="登记远程服务、审核只读工具、按授权执行并追踪调用。当前仅允许公司公共资源。" />
+        <PageHeader eyebrow="MCP 管理" title={{ tools: '工具目录', servers: '服务登记', audits: '管理审计', calls: '调用记录' }[tab.value]} description="仅支持公司公共资源的只读工具。" />
         <Panel>
-            <div class="flex flex-wrap items-center gap-2 border-b border-line p-4">
-                <Button variant="secondary" busy={loading.value} onClick={() => void load()}>刷新</Button>
-                {tab.value === 'servers' && user.value?.admin && <Button onClick={() => open('register')}>登记服务</Button>}
-            </div>
+            {tab.value === 'servers' && user.value?.admin && <div class="flex flex-wrap items-center gap-2 border-b border-line p-4">
+                <Button onClick={() => open('register')}>登记服务</Button>
+            </div>}
             {error.value && <ErrorNotice error={error.value} />}
             {notice.value && <p role="status" class="p-3 text-sm">{notice.value}</p>}
             <div class="table-scroll"><table class="ui-table">
                 {tab.value === 'servers' ? <><thead><tr><th>序号</th><th>服务名称</th><th>负责人</th><th>环境</th><th>固定地址</th><th class="text-center">状态</th><th class="text-center">操作</th></tr></thead>
                     <tbody>{servers.value.map((item, index) => <tr key={item.id}><td>{index + 1}</td><td>{item.name}</td><td>{item.owner}</td><td>{item.environment === 1 ? '测试' : '生产'}</td><td class="break-all">{item.endpoint}</td><td class="text-center">{item.status ? '启用' : '停用'}</td><td class="text-center">
-                        <Button variant="ghost" onClick={() => confirm(item.status ? '停用服务' : '启用服务', `确认${item.status ? '停用' : '启用'}“${item.name}”？不会自动发布工具，已发出的请求不撤销。`, () => api.mcpServerAction(item.id, item.status ? 'disable' : 'enable', item.version))}>{item.status ? '停用' : '启用'}</Button>
+                        <Button variant="ghost" onClick={() => confirm(item.status ? '停用服务' : '启用服务', `确认${item.status ? '停用' : '启用'}“${item.name}”？已发出的请求不撤销。`, () => api.mcpServerAction(item.id, item.status ? 'disable' : 'enable', item.version))}>{item.status ? '停用' : '启用'}</Button>
                         <Button variant="ghost" disabled={!item.status} onClick={() => confirm('发现工具', `连接“${item.name}”执行initialize和tools/list。发现变化只创建待审核快照，不自动扩大授权。`, () => api.mcpServerAction(item.id, 'discover', item.version))}>发现工具</Button>
                     </td></tr>)}</tbody></> : tab.value === 'tools' ? <><thead><tr><th>序号</th><th>工具</th><th>服务</th><th>版本ID</th><th class="text-center">状态</th><th class="text-center">操作</th></tr></thead>
                     <tbody>{tools.value.map((item, index) => <tr key={item.id}><td>{index + 1}</td><td>{item.name}</td><td>{item.server_name}</td><td title={item.digest}>{item.id}</td><td class="text-center">{['待审核', '已发布', '停用'][item.status]}{!item.server_status ? ' / 服务停用' : ''}</td><td class="text-center">
@@ -115,9 +114,9 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
                 {dialog.value === 'register' ? <>
                     <Field label="名称" required maxlength={100} onInput={event => draft.value.name = (event.target as HTMLInputElement).value} />
                     <Field label="负责人" required maxlength={100} onInput={event => draft.value.owner = (event.target as HTMLInputElement).value} />
-                    <Field label="固定 MCP 地址" type="url" required hint="仅支持运维白名单中的Streamable HTTP地址，不允许URL携带凭据或查询参数。" onInput={event => draft.value.endpoint = (event.target as HTMLInputElement).value} />
+                    <Field label="固定 MCP 地址" type="url" required hint="使用白名单内的 Streamable HTTP 地址，不含凭据或查询参数" onInput={event => draft.value.endpoint = (event.target as HTMLInputElement).value} />
                     <label class="grid gap-1 text-sm">环境<select class="ui-select" value={draft.value.environment} onChange={event => draft.value.environment = Number((event.target as HTMLSelectElement).value) as 1 | 2}><option value="1">测试</option><option value="2">生产</option></select></label>
-                    <Field label="凭据引用（可选）" hint="填写MCP服务配置中的引用名称；不在页面输入令牌。" maxlength={100} onInput={event => draft.value.credential_ref = (event.target as HTMLInputElement).value} />
+                    <Field label="凭据引用（可选）" hint="填写服务端凭据引用名称，不填令牌" maxlength={100} onInput={event => draft.value.credential_ref = (event.target as HTMLInputElement).value} />
                 </> : dialog.value === 'publish' ? <>
                     <p class="text-sm">{selected.value?.name} · 版本 {selected.value?.id}。用户、角色、直属部门任意一项命中即可使用；不自动包含下级部门。</p>
                     <Field label="用户 ID" defaultValue={users.value} hint="多个ID使用逗号分隔。" onInput={event => users.value = (event.target as HTMLInputElement).value} />
@@ -126,10 +125,10 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
                     <Field label="核查依据" defaultValue={review.value} required minlength={5} maxlength={1000} onInput={event => review.value = (event.target as HTMLInputElement).value} />
                     <label class="flex items-start gap-2 text-sm"><input type="checkbox" required checked={confirmed.value} onChange={event => confirmed.value = (event.target as HTMLInputElement).checked} />已核查工具只访问公司公共资源且无写入副作用；不能只依据远端只读注解。</label>
                 </> : <>
-                    <p class="text-sm">{selected.value?.name} · 版本 {selected.value?.id}。调用将向已批准的服务发送参数，结果仅在当前弹窗显示，不写入调用日志。</p>
+                    <p class="text-sm">{selected.value?.name} · 版本 {selected.value?.id}。参数将发送至该服务，结果仅在本弹窗显示。</p>
                     <details class="text-sm"><summary>查看输入契约</summary><pre class="whitespace-pre-wrap break-all">{json(selected.value?.snapshot.inputSchema)}</pre></details>
                     <label class="grid gap-1 text-sm">参数（JSON对象）<textarea class="ui-textarea" rows={6} value={argumentsText.value} readonly={!!sentArguments.value} onInput={event => argumentsText.value = (event.target as HTMLTextAreaElement).value} /></label>
-                    <p class="text-sm text-muted">调用键：{commandKey.value}。请求结果不明时，保留同一调用键查询状态，不自动重新执行。请到调用记录核对。</p>
+                    <p class="text-sm text-muted">调用键：{commandKey.value}。结果未确认时请到调用记录核对，勿重复执行。</p>
                     {result.value && <pre class="whitespace-pre-wrap break-all text-sm">{json(result.value)}</pre>}
                 </>}
                 <Button type="submit" busy={pending.value} disabled={dialog.value === 'call' && submitted.value}>{dialog.value === 'register' ? '保存登记' : dialog.value === 'publish' ? '确认发布授权' : sentArguments.value ? '查询本次提交状态' : '确认调用'}</Button>

@@ -66,7 +66,7 @@ export const LoginPage = defineComponent(() => {
                         {qrOpen.value ? '返回账号密码登录' : '飞书扫码登录'}
                     </Button>
                 </div>
-                <p class="mt-5 text-center text-xs leading-6 text-muted">企业员工首次登录自动加入。模型使用权限需另行申请。</p>
+
                 <div class="mt-4 flex items-center justify-center gap-1.5 text-xs text-muted"><LockKeyhole size={12} aria-hidden="true" />请妥善保管登录信息</div>
             </main>
             <footer class="login-footer">BLM AI Platform · 企业 AI 中台</footer>

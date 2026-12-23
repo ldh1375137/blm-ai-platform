@@ -1,7 +1,7 @@
 import { formatMoney } from '../lib/money';
 import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
-import { Plus, RefreshCw, Send, Square, Pencil, Trash2, RotateCcw, PanelLeft, MessageSquare, Copy, Check, X, Sparkles } from '@lucide/vue';
+import { Plus, Send, Square, Pencil, Trash2, RotateCcw, PanelLeft, MessageSquare, Copy, Check, X, Sparkles } from '@lucide/vue';
 
 import { Button, ErrorNotice, Field, Modal } from '../components/ui';
 import { api, ApiError } from '../lib/api';
@@ -91,12 +91,12 @@ export const ChatPage = defineComponent(() => {
                     void loadDetail(data.conversation_id, detailController?.signal).catch(failure => { if (alive && selectedId.value === data.conversation_id) error.value = failure; });
                     void loadHistory();
                 }
-            } catch { closeStream(); error.value = '回答订阅格式异常，请刷新运行状态；刷新不会重新调用模型。'; }
+            } catch { closeStream(); error.value = '回答订阅格式异常，请重新打开会话；不会重新调用模型。'; }
         };
         for (const name of ['run.started', 'run.snapshot', 'model.selected', 'message.delta', 'usage.updated', 'run.completed', 'run.failed']) events.addEventListener(name, update);
         events.onerror = () => {
             if (source !== events) return;
-            if (events.readyState === EventSource.CLOSED) { closeStream(); error.value = '运行订阅已断开，请刷新状态；生成可能仍在继续。'; }
+            if (events.readyState === EventSource.CLOSED) { closeStream(); error.value = '运行订阅已断开，请重新打开会话；生成可能仍在继续。'; }
         };
     }
     watch(page, () => void loadHistory(), { immediate: true });
@@ -248,7 +248,7 @@ export const ChatPage = defineComponent(() => {
             <aside class="chat-history" aria-label="会话侧栏">
                 <div class="chat-history-heading"><h1>Chat 对话</h1><button type="button" class="chat-icon chat-mobile-history" aria-label="关闭历史会话" onClick={() => historyOpen.value = false}><X size={18} /></button></div>
                 <Button class="chat-new" variant="secondary" busy={modalBusy.value && !dialog.value} disabled={pending.value || modalBusy.value} onClick={() => void createConversation()}><Plus size={16} />新建对话</Button>
-                <div class="chat-history-label"><span>历史会话</span><button type="button" class="chat-icon" aria-label="刷新历史" disabled={listLoading.value} onClick={() => void loadHistory()}><RefreshCw size={14} class={listLoading.value ? 'animate-spin' : ''} /></button></div>
+                <div class="chat-history-label"><span>历史会话</span></div>
                 <ErrorNotice error={listError.value} />
                 <nav aria-label="历史会话" class="chat-history-list">
                     {history.value?.items.map(item => <div key={item.id} class={['chat-history-row', selectedId.value === item.id && 'is-active']}>
@@ -268,19 +268,19 @@ export const ChatPage = defineComponent(() => {
             </aside>
             <div class="chat-stage">
                 <header class="chat-stage-heading"><div class="chat-stage-title"><button type="button" class="chat-icon chat-mobile-history" aria-label="打开历史会话" aria-expanded={historyOpen.value} onClick={() => historyOpen.value = true}><PanelLeft size={19} /></button><h2 title={detail.value?.title}>{detail.value?.title || '新对话'}</h2></div><div class="chat-header-actions">
-                    {selectedId.value && <><button type="button" class="chat-icon" title="刷新会话状态" aria-label="刷新会话状态" disabled={loading.value || pending.value} onClick={() => void refresh()}><RefreshCw size={16} class={loading.value ? 'animate-spin' : ''} /></button>
+                    {selectedId.value && <>
                     <button type="button" class="chat-icon" title="重命名会话" aria-label="重命名会话" disabled={!detail.value || !!activeRun.value || pending.value} onClick={() => openDialog('rename')}><Pencil size={16} /></button>
                     <button type="button" class="chat-icon" title="删除会话" aria-label="删除会话" disabled={!detail.value || !!activeRun.value || pending.value} onClick={() => openDialog('delete')}><Trash2 size={16} /></button></>}
                 </div></header>
                 <div class="chat-notices"><ErrorNotice error={error.value} />
                     {uncertain.value && uncertain.value.conversationId !== selectedId.value && <p role="alert">有一轮提交结果尚未确认，请先 <RouterLink to={`/chat/${uncertain.value.conversationId}`} class="text-brand">返回原会话恢复提交</RouterLink>。</p>}
                 </div>
-                {!selectedId.value ? <div class="chat-empty"><div class="chat-empty-mark"><Sparkles size={28} /></div><h2>今天有什么可以帮你？</h2><p>选择一个历史会话，或开启新的工作对话。</p><Button busy={modalBusy.value} disabled={pending.value} onClick={() => void createConversation()}><Plus size={16} />新建对话</Button><small>{auth.user?.admin ? '超管可直接使用已发布模型，费用计入公司预算。' : '使用已获批模型，费用计入统一预算。'}</small></div>
-                : !detail.value ? <div class="chat-empty"><p>{loading.value ? '正在读取会话…' : '会话读取失败，请刷新或返回历史列表。'}</p>{!loading.value && <Button variant="secondary" onClick={() => void refresh()}>重试读取</Button>}</div> : <>
+                {!selectedId.value ? <div class="chat-empty"><div class="chat-empty-mark"><Sparkles size={28} /></div><h2>今天有什么可以帮你？</h2><p>开始新对话，或继续历史会话。</p><Button busy={modalBusy.value} disabled={pending.value} onClick={() => void createConversation()}><Plus size={16} />新建对话</Button></div>
+                : !detail.value ? <div class="chat-empty"><p>{loading.value ? '正在读取会话…' : '会话读取失败，请重新打开页面或返回历史列表。'}</p>{!loading.value && <Button variant="secondary" onClick={() => void refresh()}>重试读取</Button>}</div> : <>
                     <div ref={messagesBox} role="log" aria-label="对话消息" aria-live="off" class="chat-messages">
                         <div class="chat-reading-column">
                             {detail.value.has_more && <div class="chat-older"><Button variant="ghost" busy={moreLoading.value} onClick={() => void older()}>加载更早消息</Button></div>}
-                            {!detail.value.messages.length && <div class="chat-conversation-empty"><Sparkles size={26} /><h3>从一个问题开始</h3><p>梳理思路、起草内容，或解决工作中的问题。</p></div>}
+                            {!detail.value.messages.length && <div class="chat-conversation-empty"><Sparkles size={26} /><h3>从一个问题开始</h3></div>}
                             {detail.value.messages.map(item => <article key={item.id} aria-label={item.role === 'user' ? '我的问题' : '助手回答'} class={['chat-message', item.role === 'user' ? 'chat-message--user' : 'chat-message--assistant']}>
                                 {item.role === 'assistant' && <div class="chat-assistant-heading"><span class="chat-assistant-mark"><Sparkles size={16} aria-hidden="true" /></span><strong>BLM AI</strong><span>{item.actual_model || item.model}{item.fallback ? ' · 已切换备用' : ''}</span>
                                     {item.status !== 'succeeded' && <span class={['chat-message-status', !running(item.status) && 'is-warning']}>{stateName(item.status)}</span>}
@@ -301,7 +301,7 @@ export const ChatPage = defineComponent(() => {
                         {activeRun.value && <p role="status" class="chat-generation-state">{snapshot.value?.cancel_requested ? '已请求停止，正在保存回答及处理用量…' : '正在生成回答，离开页面后仍会继续。'}</p>}
                         {snapshot.value && !running(snapshot.value.status) && snapshot.value.error_message && <ErrorNotice error={snapshot.value.error_message} />}
                         {uncertain.value?.conversationId === selectedId.value && <div class="chat-recovery"><p>提交结果尚未确认。恢复会沿用原提交，不新增调用。</p><Button variant="secondary" busy={pending.value} onClick={() => void send(false, true)}>恢复本轮提交</Button></div>}
-                        {!models.value.length && <p class="chat-model-notice">{auth.user?.admin ? '暂无可用文本模型，请检查模型发布、资源启用及费率配置；超管无需申请。' : <>请先在 <RouterLink to="/model-catalog" class="text-brand">模型目录</RouterLink> 申请使用，由管理员配置费率及预算。</>}</p>}
+                        {!models.value.length && <p class="chat-model-notice">{auth.user?.admin ? '暂无可用模型，请检查发布、启用状态及费率。' : <>请先在 <RouterLink to="/model-catalog" class="text-brand">模型目录</RouterLink> 申请使用，由管理员配置费率及预算。</>}</p>}
                         <form class="chat-composer" onSubmit={event => { event.preventDefault(); if (!activeRun.value && !uncertain.value) void send(); }}>
                             <label for="chat-content" class="sr-only">发送给模型的文本</label><textarea id="chat-content" class="chat-textarea" rows={2} value={draft.value} maxlength={16000} required placeholder="向 BLM AI 提问…" disabled={!!activeRun.value || pending.value || !!uncertain.value} onInput={event => draft.value = (event.target as HTMLTextAreaElement).value}
                                 onKeydown={event => {

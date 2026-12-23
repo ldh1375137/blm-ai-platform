@@ -29,6 +29,21 @@ export interface ManagedUser {
 }
 
 export interface UserPage { items: ManagedUser[]; total: number; page: number; page_size: number }
+export interface BusinessResourceId { tenant_id: string; id: string }
+export interface BusinessResource extends BusinessResourceId { code: string; name: string; status: string }
+export interface BusinessBinding { id: string }
+export interface BusinessAccount extends BusinessBinding { username: string; display_name: string; status: number }
+export interface BusinessAccountSummary { user_id: string; account: BusinessAccount | null; unavailable: boolean }
+export interface BusinessAccountPage { items: BusinessAccount[]; total: number; page: number; page_size: number }
+export interface BusinessResolvedScope {
+    binding: BusinessBinding | null; business_user: (BusinessBinding & { username: string; display_name: string }) | null;
+    business_admin: boolean; all_resources: boolean; owners_all: boolean; warehouses_all: boolean;
+    source_digest: string; owners: BusinessResourceId[]; warehouses: BusinessResourceId[];
+}
+export interface BusinessScope extends BusinessResolvedScope {
+    user_id: string; source_changed: boolean; binding_error: string | null; version: number;
+}
+export interface BusinessResourcePage { items: BusinessResource[]; total: number; page: number; page_size: number }
 export interface Department { id: string; name: string; status: number; version: number; parent_id: string; parent_outside_scope: boolean }
 export interface DirectorySyncResult {
     departments: number; users: number; created_users: number; updated_users: number; disabled_users: number;
@@ -242,6 +257,12 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
 }
 
 export const api = {
+    businessScope: (id: string, signal?: AbortSignal) => request<BusinessScope>(`/api/v1/mcp/business/users/${encodeURIComponent(id)}/scope`, { signal, timeoutMs: 30000 }),
+    businessResources: (kind: 'owner' | 'warehouse', page: number, query: string, signal?: AbortSignal) => request<BusinessResourcePage>(`/api/v1/mcp/business/resources?${new URLSearchParams({ kind, page: String(page), query })}`, { signal, timeoutMs: 30000 }),
+    businessAccounts: (page: number, query: string, signal?: AbortSignal) => request<BusinessAccountPage>(`/api/v1/mcp/business/accounts?${new URLSearchParams({ page: String(page), query })}`, { signal, timeoutMs: 30000 }),
+    businessBindings: (ids: string[], signal?: AbortSignal) => request<{ items: BusinessAccountSummary[] }>(`/api/v1/mcp/business/bindings?${new URLSearchParams(ids.map(id => ['user_ids', id]))}`, { signal, timeoutMs: 30000 }),
+    businessAccountScope: (id: string, signal?: AbortSignal) => request<BusinessResolvedScope>(`/api/v1/mcp/business/accounts/${encodeURIComponent(id)}/scope`, { signal, timeoutMs: 30000 }),
+    saveBusinessScope: (id: string, body: { version: number; source_digest: string; binding: BusinessBinding | null; confirmed: true }) => request<{ version: number }>(`/api/v1/mcp/business/users/${encodeURIComponent(id)}/scope`, { method: 'POST', body: JSON.stringify(body), timeoutMs: 30000 }),
     mcpServers: (signal?: AbortSignal) => request<{ items: McpServer[] }>('/api/v1/mcp/servers', { signal }),
     mcpTools: (signal?: AbortSignal) => request<{ items: McpTool[] }>('/api/v1/mcp/tools', { signal }),
     mcpCalls: (page: number, signal?: AbortSignal) => request<Paged<McpCall>>(`/api/v1/mcp/calls?page=${page}`, { signal }),

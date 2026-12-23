@@ -1,5 +1,5 @@
 import { computed, defineComponent, ref, shallowRef, toRefs, watch } from 'vue';
-import { Plus, RefreshCw } from '@lucide/vue';
+import { Plus } from '@lucide/vue';
 
 import { RouterLink, useRoute } from 'vue-router';
 import { useAuth } from '../auth';
@@ -52,8 +52,8 @@ export const ModelCatalogPage = defineComponent(() => {
     }
     return () => {
         return <>
-        <PageHeader eyebrow="MODEL CATALOG" title="模型目录" description={user.value?.admin ? '超管无需申请，直接使用已发布模型；费用计入公司预算。' : '查看模型、申请状态和授权额度，申请记录与授权详情统一在这里管理。'}
-            action={<div class="flex gap-2">{!user.value?.admin && <RouterLink to={records.value ? '/model-catalog' : '/model-catalog?view=access'} class="ui-button ui-button--secondary">{records.value ? '返回模型目录' : '申请与授权记录'}</RouterLink>}<Button v-show={!records.value} variant="secondary" busy={loading.value} disabled={pending.value} onClick={() => { selected.value = null; void load(); }}><RefreshCw size={14} />刷新</Button></div>} />
+        <PageHeader eyebrow="MODEL CATALOG" title="模型目录" description={user.value?.admin ? '调用费用计入公司预算。' : undefined}
+            action={!user.value?.admin && <RouterLink to={records.value ? '/model-catalog' : '/model-catalog?view=access'} class="ui-button ui-button--secondary">{records.value ? '返回模型目录' : '申请与授权记录'}</RouterLink>} />
         <ErrorNotice error={error.value} />{success.value && <p role="status" class="mb-3 rounded bg-brand-soft p-3 text-sm text-brand">{success.value}</p>}
         {records.value ? <ApplicationRecords admin={false} embedded /> : <Panel class="pt-4"><div class="table-scroll"><table class={['ui-table', user.value?.admin ? 'min-w-[760px]' : 'min-w-[1100px]']}><caption class="sr-only">已发布逻辑模型</caption>
             <thead><tr>{['序号', '模型名称', '模型编码', '厂商 / 型号', '版本', ...(user.value?.admin ? ['使用状态'] : ['申请状态', '授权状态', '授权月度额度', '有效期至']), '操作'].map(title => <th key={title} class={title === '状态' || title === '操作' ? 'table-action' : undefined}>{title}</th>)}</tr></thead>
@@ -64,7 +64,7 @@ export const ModelCatalogPage = defineComponent(() => {
         {selected.value?.route && <Modal title={`申请使用 · ${selected.value.name}`} busy={pending.value} error={error.value} onClose={() => selected.value = null}>
             <RouteDetails route={selected.value.route} />
             <form onSubmit={event => void submit(event)} class="mt-4"><fieldset disabled={pending.value} class="grid gap-4 md:grid-cols-2">
-                <Field label="申请月度金额" name="budget" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" required maxlength={25} placeholder="请输入大于0的金额" hint="按月金额上限，最多2位小数；不是预充值余额" />
+                <Field label="申请月度金额" name="budget" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" required maxlength={25} placeholder="请输入大于0的金额" hint="月度上限，最多2位小数" />
                 <div><label for="apply-currency" class="ui-field-label">币种</label><select id="apply-currency" required name="currency" class="ui-select"><SelectValue /><option value={policy.value?.currency}>{policy.value?.currency} · 统一预算币种</option></select></div>
                 <Field label="有效期至（当日结束）" name="until" type="date" min={inputDate(new Date().toISOString())} required />
                 <Field label="预计使用量" name="usage" maxlength={1000} placeholder="例如：每天约20次文档或代码辅助" />

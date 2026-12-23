@@ -166,7 +166,7 @@ export const Layout = defineComponent(() => {
                 </span>}
             </span>;
         })}</div></nav>
-            <main id="main-content" tabindex={-1} class={['app-main', pathname.value === '/chat' && 'app-main--chat']}><ErrorNotice error={error.value} />{menuLoading.value ? <p role="status" class="p-4">正在加载工作空间…</p> : menuError.value ? <ErrorNotice error={menuError.value} /> : current.value ? <RouterView /> : <div class="ui-panel p-6"><p class="mb-3">当前角色未配置此页面菜单，或菜单已隐藏、停用。</p><RouterLink to={homePath.value} class="ui-button ui-button--secondary">返回首页</RouterLink></div>}</main>
+            <main id="main-content" tabindex={-1} class={['app-main', pathname.value === '/chat' && 'app-main--chat']}><ErrorNotice error={error.value} />{menuLoading.value ? <p role="status" class="p-4">正在加载工作空间…</p> : menuError.value ? <ErrorNotice error={menuError.value} /> : current.value ? <RouterView key={pathname.value} /> : <div class="ui-panel p-6"><p class="mb-3">当前角色未配置此页面菜单，或菜单已隐藏、停用。</p><RouterLink to={homePath.value} class="ui-button ui-button--secondary">返回首页</RouterLink></div>}</main>
         </div>
     </div>;
     };

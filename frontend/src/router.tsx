@@ -55,7 +55,7 @@ export const router = createRouter({
                 { path: 'organization', component: OrganizationPage },
                 { path: 'identity-audits', component: IdentityAuditsPage },
                 { path: 'security', component: SecurityPage },
-                { path: 'services', component: () => <><PageHeader eyebrow="SERVICE HEALTH" title="服务监控" description="查看身份、平台与工具服务的当前存活状态和基础就绪情况。" /><ServiceStatus expanded /></> },
+                { path: 'services', component: () => <><PageHeader eyebrow="SERVICE HEALTH" title="服务监控" /><ServiceStatus expanded /></> },
                 { path: ':pathMatch(.*)*', component: () => <Panel class="p-10 text-center"><p class="mb-3 font-mono text-sm text-muted">404</p><h1 class="text-xl font-semibold">这个页面暂时不在工作空间里</h1><RouterLink to="/" class="mt-5 inline-block text-sm text-brand">返回工作台 →</RouterLink></Panel> },
             ] },
         ] },

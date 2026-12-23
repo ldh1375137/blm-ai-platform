@@ -1,5 +1,5 @@
 import { computed, defineComponent, ref, shallowRef, toRefs, watch } from 'vue';
-import { RefreshCw } from '@lucide/vue';
+
 
 import { RouterLink } from 'vue-router';
 import { useAuth } from '../auth';
@@ -82,9 +82,9 @@ export const ApplicationRecords = defineComponent((props: { admin: boolean; gran
     return () => {
         if (!allowed.value) return <Panel class="p-8 text-center">仅平台管理员可处理使用申请与授权。</Panel>;
         return <>
-        {!props.embedded && <PageHeader eyebrow="MODEL ACCESS" title={props.admin ? '使用审批' : props.grantsOnly ? '我的授权' : '我的申请与授权'} description={props.admin ? '平台管理员单级审批；禁止自批，批准金额与期限不得超过申请范围。' : props.grantsOnly ? '查看本人的模型使用授权。' : '查看本人的申请、审批意见及独立使用授权。'}
-            action={<div class="flex gap-2">{!props.grantsOnly && <RouterLink to={props.admin ? '/model-publishing' : '/model-catalog'} class="ui-button ui-button--secondary">{props.admin ? '模型发布' : '申请模型'}</RouterLink>}<Button variant="secondary" busy={loading.value} disabled={pending.value} onClick={() => void load()}><RefreshCw size={14} />刷新</Button></div>} />}
-        {props.embedded && <div class="mb-3 flex justify-end"><Button variant="secondary" busy={loading.value} disabled={pending.value} onClick={() => void load()}><RefreshCw size={14} />刷新记录</Button></div>}
+        {!props.embedded && <PageHeader eyebrow="MODEL ACCESS" title={props.admin ? '使用审批' : props.grantsOnly ? '我的授权' : '我的申请与授权'}
+            action={!props.grantsOnly && <RouterLink to={props.admin ? '/model-publishing' : '/model-catalog'} class="ui-button ui-button--secondary">{props.admin ? '模型发布' : '申请模型'}</RouterLink>} />}
+
         {!props.grantsOnly && <div class="mb-3 flex gap-2">{(['applications', 'grants'] as const).map(value => <Button key={value} disabled={pending.value || loading.value} variant={tab.value === value ? 'primary' : 'secondary'} onClick={() => { tab.value = value; page.value = 1; success.value = ''; }}>{value === 'applications' ? props.admin ? '申请审批' : '申请记录' : props.admin ? '公司授权' : '我的授权'}</Button>)}</div>}
         <ErrorNotice error={error.value} />{success.value && <p role="status" class="mb-3 rounded bg-brand-soft p-3 text-sm text-brand">{success.value}</p>}
         <Panel class="pt-4">
@@ -92,7 +92,7 @@ export const ApplicationRecords = defineComponent((props: { admin: boolean; gran
             <div class="table-scroll">{tab.value === 'applications' ? <table class="ui-table min-w-[1000px]"><caption class="sr-only">模型使用申请</caption><thead><tr>{['序号', ...(props.admin ? ['申请人'] : []), '模型', '申请月度金额', '有效期至', '申请时间', '状态', '操作'].map(title => <th key={title} class={title === '状态' || title === '操作' ? 'table-action' : undefined}>{title}</th>)}</tr></thead>
                 <tbody>{applications.value?.items.map((item, index) => <tr key={item.id}><td class="table-index">{(page.value - 1) * 20 + index + 1}</td>{props.admin && <td>{item.applicant_name}</td>}<td>{item.product_name} · v{item.route.version}</td><td>{formatMoney(item.requested_monthly_budget)} {item.currency}</td><td>{shanghaiTime(item.valid_until)}</td><td>{shanghaiTime(item.created_at)}</td><td class="table-action"><AccessStatus status={item.status} /></td><td class="table-action"><Button variant="ghost" disabled={pending.value || loading.value} onClick={() => { selected.value = item; selectedGrant.value = null; choice.value = 'approve'; requestKey.value = newRequestKey(); }}>详情{props.admin && item.status === 'pending' ? ' / 审批' : ''}</Button>{!props.admin && item.status === 'pending' && <Button variant="ghost" disabled={pending.value || loading.value} onClick={() => { error.value = null; cancelTarget.value = item; }}>撤回</Button>}</td></tr>)}</tbody>
             </table> : <table class="ui-table min-w-[1000px]"><caption class="sr-only">模型使用授权</caption><thead><tr>{['序号', ...(props.admin ? ['员工'] : []), '逻辑模型', '批准月度金额', '有效期至', '状态', '操作'].map(title => <th key={title} class={title === '状态' || title === '操作' ? 'table-action' : undefined}>{title}</th>)}</tr></thead><tbody>{grants.value?.items.map((item, index) => <tr key={item.id}><td class="table-index">{(page.value - 1) * 20 + index + 1}</td>{props.admin && <td>{item.applicant_name}</td>}<td>{item.product_name} · v{item.route.version}</td><td>{formatMoney(item.monthly_budget)} {item.currency}</td><td>{shanghaiTime(item.valid_until)}</td><td class="table-action"><AccessStatus status={item.status} /></td><td class="table-action"><Button variant="ghost" disabled={pending.value || loading.value} onClick={() => { selectedGrant.value = item; selected.value = null; }}>详情{props.admin && item.status !== 'revoked' ? ' / 撤权' : ''}</Button></td></tr>)}</tbody></table>}</div>
-            {empty.value && <p role="status" class="p-10 text-center text-sm text-muted">{loading.value ? '正在读取记录…' : error.value ? '读取失败，请刷新重试' : '当前条件暂无记录'}</p>}
+            {empty.value && <p role="status" class="p-10 text-center text-sm text-muted">{loading.value ? '正在读取记录…' : error.value ? '读取失败，请重新打开页面' : '当前条件暂无记录'}</p>}
             <AccessPagination page={page.value} total={total.value ?? 0} loading={loading.value || pending.value || !ready.value} onPage={(value => { page.value = value; })} />
         </Panel>
         {cancelTarget.value && <Modal title="撤回使用申请" busy={pending.value} error={error.value} onClose={() => cancelTarget.value = null}><p class="mb-4 text-sm">确认撤回“{cancelTarget.value.product_name}”的使用申请？已有授权保持原状态。</p><Button busy={pending.value} onClick={() => { const target = cancelTarget.value; if (target) void mutate(() => api.cancelModelApplication(target.id, target.version), '申请已撤回，已有授权保持原状态。'); }}>确认撤回</Button></Modal>}
@@ -105,7 +105,7 @@ export const ApplicationRecords = defineComponent((props: { admin: boolean; gran
                 {choice.value === 'approve' && <><Field label={`批准月度金额（${selected.value.currency}）`} name="budget" defaultValue={Number(selected.value.requested_monthly_budget).toFixed(2)} required inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" maxlength={25} /><Field label="批准有效期至" name="until" type="date" defaultValue={inputDate(selected.value.valid_until)} min={inputDate(new Date().toISOString())} max={inputDate(selected.value.valid_until)} required /></>}
                 <div class="md:col-span-2"><label for="decision-reason" class="ui-field-label">审批意见</label><textarea id="decision-reason" class="ui-textarea" name="reason" maxlength={2000} placeholder="请输入审批理由" /></div>
                 <div><Button type="submit" busy={pending.value}>{choice.value === 'approve' ? '确认通过并生成授权' : '确认驳回'}</Button></div>
-            </fieldset>{selected.value.applicant_id === user.value?.id && <p class="mt-3 text-sm text-muted">不能审批本人申请，请由另一位平台管理员处理。</p>}</form>}
+            </fieldset>{selected.value.applicant_id === user.value?.id && <p class="mt-3 text-sm text-muted">本人申请需由其他管理员审批。</p>}</form>}
         </Modal>}
         {selectedGrant.value && <Modal title={`授权详情 · ${selectedGrant.value.product_name}`} busy={pending.value} error={error.value} onClose={() => selectedGrant.value = null}><RouteDetails route={selectedGrant.value.route} />
             <p class="my-4 text-sm leading-6">批准月度金额：{formatMoney(selectedGrant.value.monthly_budget)} {selectedGrant.value.currency}；受公司当前共享上限约束，当前有效上限 {formatMoney(selectedGrant.value.effective_monthly_cap)} {selectedGrant.value.currency}。该数值不是剩余余额。员工 API 还需个人 Key、路由费率及公司、部门、员工预算；Chat 会话尚未开放。</p>

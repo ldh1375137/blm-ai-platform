@@ -30,6 +30,8 @@ let qrStarts = 0;
 let qrCancels = 0;
 let qrPurpose = 'login';
 let applicationFailure = false;
+let passwordFailure = false;
+let trendFailure = false;
 let rateAvailable = true;
 let chatConversation;
 let chatRun;
@@ -42,6 +44,7 @@ let mcpCall;
 let qrPollDelay = 0;
 let testGrantAvailable = false;
 const modelTestRequests = [];
+const passwordRequests = [];
 const businessRequests = [];
 const fixtureKey = { id: '700', public_id: 'a'.repeat(32), status: 'active', valid_until: '2027-01-01T00:00:00Z', scope: 'models:invoke', retrievable: true };
 const unknownRequests = [];
@@ -105,6 +108,13 @@ before(async () => {
                 if (path.startsWith('/api/v1/chat/')) chatRequests.push({ path, method: request.method, body });
                 if (path === '/api/v1/me') { status = signedIn ? 200 : 401; data = signedIn ? user : { error: { code: 'login_required', message: '请登录' } }; }
                 else if (path === '/api/v1/auth/local/login') { signedIn = true; data = user; }
+                else if (path === '/api/v1/me/profile') data = { ...user, status: 1, login_methods: ['账号密码', '企业飞书'],
+                    departments: [{ id: '10', name: '测试部门', primary: true, status: 1 }], roles: [{ id: 1, name: '测试角色' }] };
+                else if (path === '/api/v1/auth/local/password') {
+                    passwordRequests.push(body);
+                    status = passwordFailure ? 400 : 204;
+                    data = { error: { code: 'invalid_current_password', message: '原密码不正确或密码登录已停用' } };
+                }
                 else if (path === '/api/v1/auth/feishu/qr/start') {
                     qrStarts++;
                     qrReturnTo = body.return_to;
@@ -204,6 +214,20 @@ before(async () => {
                     status = applicationFailure ? 401 : 201;
                     data = applicationFailure ? { error: { code: 'request_validation_failed', message: '合成申请校验错误' } } : { id: '701' };
                 }
+                else if (/^\/api\/v1\/(admin|department)\/model-usage\/trend$/.test(path)) {
+                    const query = new URL(request.url, 'http://fixture').searchParams;
+                    const days = Number(query.get('days'));
+                    status = trendFailure ? 503 : 200;
+                    data = trendFailure ? { error: { code: 'fixture_trend_unavailable', message: '合成趋势读取失败' } } : {
+                        days, currency: query.get('currency'), points: Array.from({ length: days }, (_, i) => ({
+                            date: `2026-12-${String(i + 1).padStart(2, '0')}`, calls: i === days - 1 ? 2 : 0,
+                            input_tokens: i === days - 1 ? 10 : 0, output_tokens: i === days - 1 ? 3 : 0,
+                            cost: i === days - 1 ? '0.25' : '0', cumulative_cost: i === days - 1 ? '0.25' : '0',
+                            pending: '0', pending_calls: 0,
+                        })),
+                    };
+                }
+                else if (/^\/api\/v1\/admin\/invocation-(budgets|prices)$/.test(path)) data = { items: [], total: 0 };
                 else if (path === '/api/v1/model-grants' && testGrantAvailable) data = { total: 1, items: [{
                     id: '900', product_code: 'fixture-chat', product_name: '合成测试模型', status: 'active', invocation_available: true,
                     valid_until: '2027-01-01T00:00:00Z', route: { provider: 'fixture', model: 'fixture-chat', destination: 'https://fixture.invalid' },
@@ -345,10 +369,11 @@ test('Administrator sync refreshes the hierarchy and reports retained missing us
     await waitFor("!!document.querySelector('dialog[open]')");
     assert.equal(syncRequests, 0);
     await click('确认同步', 'document.querySelector("dialog")');
-    await waitFor("document.body.innerText.includes('同步完成') && document.body.innerText.includes('测试下级部门')");
+    await waitFor("document.body.innerText.includes('同步完成') && !!document.querySelector('[aria-label=展开测试部门]')");
+    await evaluate("document.querySelector('[aria-label=展开测试部门]').click()");
     assert.equal(syncRequests, 1);
     assert.equal(await evaluate("document.body.innerText.includes('已保留原记录')"), true);
-    assert.equal(await evaluate("[...document.querySelectorAll('span')].some(el => el.textContent === '└ 测试下级部门')"), true);
+    assert.equal(await evaluate("document.body.innerText.includes('测试下级部门')"), true);
 });
 
 test('Sync failure is shown without replacing the existing directory', async () => {
@@ -393,7 +418,7 @@ test('Role form initializes and resets native checkbox and select defaults', asy
 test('Menu type reactivity serializes a number and removes the directory route field', async () => {
     await navigate('/menus', '菜单管理');
     await waitFor('!!document.querySelector(".ui-table tbody tr")');
-    await click('新增菜单');
+    await click('新增', 'document.querySelector(".system-table-toolbar")');
     await waitFor('!!document.querySelector("dialog[open]")');
     await fill('dialog [name=name]', '测试目录');
     await evaluate('(() => { const select = [...document.querySelectorAll("dialog select")].find(el => !el.name); select.value = "1"; select.dispatchEvent(new Event("change", { bubbles: true })); })()');
@@ -441,13 +466,13 @@ test('Unactivated employee appears in the account directory with a clear status'
     assert.equal(await evaluate("document.querySelector('label[for=department-filter]').innerText"), '部门（含下级）');
 });
 
-test('Administrator personal authorization excludes application records and application requests', async () => {
+test('Administrator legacy authorization URL redirects to catalog without employee application requests', async () => {
     menus.push(...[['10', '0', '', '工作空间', 1], ['20', '0', '', '资源管理', 1], ['102', '10', '/model-catalog', '模型目录', 2], ['103', '10', '/applications', '我的授权', 2], ['206', '20', '/team-usage', '员工用量', 2], ['207', '20', '/employee-keys', '员工密钥', 2], ['401', '10', '/api-keys', '访问密钥', 2]].map(([id, parent_id, path, name, kind]) => ({ id, parent_id, path, name, kind, icon: 'menu', visible: 1, status: 1 })));
     businessRequests.length = 0;
-    await navigate('/applications', '我的授权');
-    await waitFor("document.querySelector('table')?.innerText.includes('模型')");
+    await command('Page.navigate', { url: origin + '/applications' });
+    await waitFor("location.pathname === '/model-catalog' && document.body.innerText.includes('隔离模型')");
     assert.equal(await evaluate("document.body.innerText.includes('申请记录') || document.body.innerText.includes('申请模型')"), false);
-    assert.ok(businessRequests.some(item => item.path === '/api/v1/model-grants'));
+    assert.ok(businessRequests.some(item => item.path === '/api/v1/model-catalog'));
     assert.equal(businessRequests.some(item => item.path === '/api/v1/model-applications'), false);
 });
 
@@ -465,7 +490,7 @@ test('Only the current menu group expands after navigation', async () => {
     assert.deepEqual(await evaluate("[...document.querySelectorAll('.app-menu-group-title')].filter(el => el.getAttribute('aria-expanded') === 'true').map(el => el.textContent.trim())"), ['工作空间']);
 });
 
-test('Administrator old personal Key URL redirects to employee management and revocation requires a reason', async () => {
+test('Administrator old personal Key URL redirects to employee management and revocation accepts an optional reason', async () => {
     await command('Page.navigate', { url: origin + '/api-keys' });
     await waitFor("location.pathname === '/employee-keys' && document.body.innerText.includes('合成员工')");
     assert.equal(await evaluate("document.body.innerText.includes('领取个人 Key')"), false);
@@ -473,9 +498,10 @@ test('Administrator old personal Key URL redirects to employee management and re
     await fill('input[name=public_id]', 'aaa');
     await click('查询');
     await waitFor("!!document.querySelector('tbody button:not([disabled])')");
+    await waitFor("document.querySelector('input[name=user_id]').value === '201'");
     assert.ok(businessRequests.some(item => item.path === '/api/v1/admin/virtual-keys' && new URLSearchParams(item.search).get('user_id') === '201'));
     await click('撤销');
-    assert.equal(await evaluate("document.querySelector('dialog input[name=reason]').required"), true);
+    assert.equal(await evaluate("document.querySelector('dialog input[name=reason]').required"), false);
     await fill('dialog input[name=reason]', '合成泄露处置');
     await evaluate("document.querySelector('dialog input[type=checkbox]').click()");
     await click('确认撤销', "document.querySelector('dialog')");
@@ -532,6 +558,104 @@ test('Employee Key re-view requires QR verification and clears plaintext when cl
         assert.equal(await evaluate("!!document.querySelector('#one-time-key')"), false);
         assert.equal(await evaluate("JSON.stringify(localStorage).includes('synthetic-revealed-key') || JSON.stringify(sessionStorage).includes('synthetic-revealed-key')"), false);
     } finally { qrComplete = false; user.admin = true; user.role_ids = [4]; }
+});
+
+test('Expanded menu groups survive navigation to another parent and collapse only on request', async () => {
+    await navigate('/model-catalog', '隔离模型');
+    await click('资源管理');
+    await evaluate("document.querySelector('.app-sidebar a[href=\"/employee-keys\"]').click()");
+    await waitFor("location.pathname === '/employee-keys' && document.body.innerText.includes('合成员工')");
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('.app-menu-group-title[aria-expanded=true]')].map(el => el.textContent.trim())"), ['工作空间', '资源管理']);
+    await click('工作空间');
+    assert.equal(await evaluate("[...document.querySelectorAll('.app-menu-group-title')].find(el => el.textContent.trim() === '工作空间').getAttribute('aria-expanded')"), 'false');
+});
+
+test('Usage trends render charts, switch 7/30 days and keep the unified accounting currency', async () => {
+    businessRequests.length = 0;
+    await navigate('/team-usage', '员工用量');
+    await waitFor("document.querySelectorAll('.usage-line-chart svg').length === 2");
+    assert.equal(await evaluate("document.querySelectorAll('.usage-daily-table tbody tr').length"), 7);
+    await click('近 30 天');
+    await waitFor("document.querySelectorAll('.usage-daily-table tbody tr').length === 30");
+    assert.deepEqual(await evaluate("[...document.querySelector('[aria-label=统计币种]').options].map(option => option.value)"), ['CNY']);
+    for (const path of ['/api/v1/admin/model-usage', '/api/v1/admin/model-usage/trend']) {
+        const request = businessRequests.findLast(item => item.path === path);
+        assert.equal(new URLSearchParams(request.search).get('days'), '30');
+        assert.equal(new URLSearchParams(request.search).get('currency'), 'CNY');
+    }
+    await command('Page.bringToFront');
+    await evaluate("document.querySelector('.usage-line-chart rect[tabindex]').focus()");
+    await waitFor("document.querySelector('.usage-chart-readout')?.innerText.includes('2026-12-01')");
+    assert.equal(await evaluate("document.querySelector('.usage-chart-readout')?.innerText.includes('2026-12-01')"), true,
+        JSON.stringify(await evaluate("({ focused: document.activeElement?.outerHTML, readout: document.querySelector('.usage-chart-readout')?.innerText })")));
+    assert.equal(await evaluate("document.querySelectorAll('.app-timezone').length"), 0);
+});
+
+test('Trend failures display an error and refresh recovers the chart', async () => {
+    trendFailure = true;
+    await navigate('/team-usage', '员工用量');
+    await waitFor("document.body.innerText.includes('合成趋势读取失败')");
+    trendFailure = false;
+    await click('刷新趋势');
+    await waitFor("document.querySelectorAll('.usage-line-chart svg').length === 2");
+    assert.equal(await evaluate("document.body.innerText.includes('合成趋势读取失败')"), false);
+});
+
+test('Cost trends render daily and cumulative cost separately from budget configuration', async () => {
+    menus.push({ id: '204', parent_id: '20', path: '/invocation-settings', name: '预算费率', kind: 2, icon: 'menu', visible: 1, status: 1 });
+    await navigate('/invocation-settings', '预算费率');
+    await waitFor("document.querySelectorAll('.usage-line-chart polyline').length === 2");
+    assert.equal(await evaluate("document.body.innerText.includes('区间累计成本不代表月度预算消耗') && !document.body.innerText.includes('部门与员工预算')"), true);
+    await click('近 30 天');
+    await waitFor("document.querySelectorAll('.usage-daily-table tbody tr').length === 30");
+});
+
+test('Profile password form validates confirmation, retains login on errors and clears values after success', async () => {
+    menus.push({ id: '402', parent_id: '10', path: '/security', name: '个人资料', kind: 2, icon: 'menu', visible: 1, status: 1 });
+    for (const admin of [true, false]) {
+        user.admin = admin; user.role_ids = admin ? [4] : [1];
+        await navigate('/security', '部门与角色');
+        assert.equal(await evaluate("document.body.innerText.includes('测试部门') && document.body.innerText.includes('测试角色')"), true);
+        await click('修改密码');
+        await fill('input[name=current_password]', 'synthetic-old');
+        await fill('input[name=new_password]', 'synthetic-new');
+        await fill('input[name=confirm_password]', 'synthetic-different');
+        const before = passwordRequests.length;
+        await click('保存新密码');
+        await waitFor("document.body.innerText.includes('两次输入的新密码不一致')");
+        assert.equal(passwordRequests.length, before);
+        await fill('input[name=confirm_password]', 'synthetic-new');
+        passwordFailure = true;
+        await click('保存新密码');
+        await waitFor("document.body.innerText.includes('原密码不正确')");
+        assert.equal(await evaluate('location.pathname'), '/security');
+        passwordFailure = false;
+        await click('保存新密码');
+        await waitFor("document.body.innerText.includes('密码已修改') && !document.querySelector('dialog')");
+        assert.deepEqual(passwordRequests.at(-1), { current_password: 'synthetic-old', new_password: 'synthetic-new' });
+        await click('修改密码');
+        assert.equal(await evaluate("[...document.querySelectorAll('dialog input')].every(input => input.value === '')"), true);
+        await click('关闭', "document.querySelector('dialog')");
+    }
+    user.admin = true; user.role_ids = [4];
+});
+
+test('Key QR waiting keeps close usable and cancels the outstanding challenge', async () => {
+    user.admin = false; user.role_ids = [1]; qrComplete = false;
+    try {
+        await navigate('/api-keys', '访问密钥');
+        await waitFor("[...document.querySelectorAll('button')].some(button => button.textContent.trim() === '飞书扫码查看当前 Key' && !button.disabled)");
+        await click('飞书扫码查看当前 Key');
+        await waitFor("document.body.innerText.includes('等待扫码授权并回调')");
+        const before = qrCancels;
+        await click('关闭', "document.querySelector('dialog')");
+        await waitFor("!document.querySelector('dialog')");
+        assert.ok(qrCancels > before);
+        await click('飞书扫码查看当前 Key');
+        await waitFor("document.body.innerText.includes('等待扫码授权并回调')");
+        await evaluate("document.querySelector('dialog button[aria-label=关闭弹窗]').click()");
+        await waitFor("!document.querySelector('dialog')");
+    } finally { user.admin = true; user.role_ids = [4]; }
 });
 
 test('Key QR close responds to a real pointer click while the callback request is pending', async () => {

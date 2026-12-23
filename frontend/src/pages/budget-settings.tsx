@@ -39,12 +39,11 @@ export const BudgetSettingsPage = defineComponent(() => {
     return () => {
         if (!user.value?.admin) return <Panel class="p-8 text-center">仅平台管理员可配置预算。</Panel>;
         return <>
-        <PageHeader eyebrow="BUDGET SETTINGS" title="预算配置" description="统一管理公司、部门与员工跨模型共享的月度预算；模型费率在模型发布中配置。"
-            action={<Button variant="secondary" busy={loading.value} disabled={busy.value} onClick={() => revision.value++}>刷新公司预算</Button>} />
+        <PageHeader eyebrow="BUDGET SETTINGS" title="预算配置" />
         <ErrorNotice error={error.value} />{success.value && <p role="status" class="mb-3 text-sm text-brand">{success.value}</p>}
-        {policy.value && <Panel class="mb-3 p-4"><h2 class="mb-2 text-sm font-medium">自动汇率</h2><p class="text-sm">{policy.value.rate_available ? `1 USD ≈ ${formatMoney(policy.value.usd_cny)} CNY` : '汇率暂不可用，稍后自动重试'}</p><p class="mt-2 text-xs text-muted">来源：{policy.value.source} · 每小时自动获取最新参考汇率{policy.value.rate_date ? ` · 汇率日期：${policy.value.rate_date}` : ''}。CNY 与 USD 是同一份预算的两种显示，不叠加额度；实际按 {policy.value.currency} 记账。</p></Panel>}
+        {policy.value && <Panel class="mb-3 p-4"><h2 class="mb-2 text-sm font-medium">自动汇率</h2><p class="text-sm">{policy.value.rate_available ? `1 USD ≈ ${formatMoney(policy.value.usd_cny)} CNY` : '汇率暂不可用，稍后自动重试'}</p><p class="mt-2 text-xs text-muted">来源：{policy.value.source} · 每小时更新{policy.value.rate_date ? ` · 汇率日期：${policy.value.rate_date}` : ''}。两种币种共用额度，按 {policy.value.currency} 记账。</p></Panel>}
 
-        <Panel class="mt-3 p-4"><h2 class="mb-2 text-sm font-medium">公司共享月度金额上限</h2><p class="mb-4 text-xs leading-6 text-muted">公司预算未配置或停用时不能调用。超管共用公司预算；普通员工还需部门、个人与模型授权预算。系统按请求自动冻结预算，完成后按实际用量和费率结算。</p>
+        <Panel class="mt-3 p-4"><h2 class="mb-2 text-sm font-medium">公司共享月度金额上限</h2><p class="mb-4 text-xs leading-6 text-muted">调用前预占预算，结束后按用量结算。公司预算未配置或停用时无法调用。</p>
             <div class="grid gap-4 xl:grid-cols-2">{(policy.value ? ['CNY', 'USD'] as ModelCurrency[] : []).map(currency => {
                 const current = budgets.value.find(item => item.currency === policy.value?.currency);
                 const base = currency === policy.value?.currency;

@@ -101,19 +101,19 @@ export const FeishuQrLogin = defineComponent((props: { returnTo: string; purpose
     onMounted(() => { window.addEventListener('resize', positionLoading); void refresh(); });
     onBeforeUnmount(() => { window.removeEventListener('resize', positionLoading); stop(); });
     return () => <section class="space-y-3 text-center" aria-label={props.purpose === 'key_reveal' ? '飞书扫码验证身份' : '飞书扫码登录'}>
-        <dialog ref={loadingDialog} class={['feishu-qr-loading', { 'feishu-qr-loading--active': busy.value || polling.value || verified.value }]} aria-label="飞书授权处理中" tabIndex={-1} onCancel={event => event.preventDefault()}>
+        <dialog ref={loadingDialog} class={['feishu-qr-loading', { 'feishu-qr-loading--active': busy.value || polling.value || verified.value }]} aria-label="飞书授权处理中" tabindex={-1} onCancel={event => event.preventDefault()}>
             {(busy.value || polling.value || verified.value) && <div role="status" aria-live="polite" class="flex flex-col items-center gap-4">
                 <LoaderCircle size={48} strokeWidth={1.5} class="animate-spin" aria-hidden="true" />
                 <p>{busy.value ? '正在生成二维码…' : verified.value ? (props.purpose === 'key_reveal' ? '身份验证成功，正在读取个人 Key…' : '授权成功，正在进入中台…') : '正在等待飞书授权回调…'}</p>
             </div>}
         </dialog>
-        <p class="text-sm text-muted">使用手机飞书扫一扫，在手机上确认授权</p>
+        <p class="text-sm text-muted">使用飞书扫码授权</p>
         <div ref={qrArea} class="feishu-qr-image" aria-live="polite" aria-busy={busy.value || polling.value || verified.value}>
             {image.value && !verified.value ? <img src={image.value} alt="飞书登录二维码" width="256" height="256" />
                 : verified.value ? <span class="text-muted">身份验证成功</span>
                 : <span class="text-muted">{busy.value ? '正在生成二维码…' : '二维码暂不可用'}</span>}
         </div>
-        {image.value && !verified.value && <p role="status" class="text-sm text-muted">等待扫码授权并回调，请在手机飞书上确认…</p>}
+        {image.value && !verified.value && <p role="status" class="text-sm text-muted">请在飞书确认授权…</p>}
         {userCode.value && <p class="text-xs text-muted">请核对手机授权页面验证码：<strong>{userCode.value}</strong></p>}
         <ErrorNotice error={error.value} />
         <Button type="button" variant="secondary" busy={busy.value} disabled={verified.value} onClick={() => void refresh()}>刷新二维码</Button>

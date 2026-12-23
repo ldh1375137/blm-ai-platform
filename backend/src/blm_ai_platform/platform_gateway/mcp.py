@@ -8,6 +8,7 @@ from typing import Annotated
 import httpx
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
+from pydantic import SecretStr
 
 from blm_ai_platform.platform_gateway.admin import require_browser_principal
 from blm_ai_platform.shared.browser_auth import BrowserPrincipal, protect_browser_request, session_cookie_name
@@ -25,14 +26,30 @@ async def mcp_principal(request: Request, claims: Annotated[ServiceClaims, Depen
     return await require_browser_principal(request)
 
 
+@router.get("/internal/v1/mcp/principal/users/{user_id}", summary="MCP以管理员会话复核数据权限绑定目标")
+async def mcp_target_principal(user_id: int, request: Request,
+    claims: Annotated[ServiceClaims, Depends(require_service_scope("mcp:principal:inspect"))]):
+    if claims.iss != "mcp-gateway" or not 0 < user_id < 2**63:
+        raise AppError(403, "mcp_caller_denied", "MCP主体复核请求无效")
+    actor = await require_browser_principal(request)
+    if not actor.admin:
+        raise AppError(403, "mcp_admin_required", "仅平台管理员可管理业务数据绑定")
+    cookie = request.cookies.get(session_cookie_name(request.app.state.settings.environment), "")
+    return await request.app.state.internal_client.get_browser_principal(SecretStr(cookie), user_id)
+
+
 @router.api_route("/api/v1/mcp/{resource:path}", methods=["GET", "POST"],
     dependencies=[Depends(protect_browser_request)], summary="按固定路由转发MCP管理与手动调用")
 async def forward(resource: str, request: Request, actor: Annotated[BrowserPrincipal, Depends(require_browser_principal)]):
     reads = {"servers", "tools", "calls", "audits"}
     writes = r"(?:servers|servers/[1-9][0-9]{0,18}/(?:enable|disable|discover)|tools/[1-9][0-9]{0,18}/(?:publish|disable|call))"
     state_path = r"tools/[1-9][0-9]{0,18}/calls/[0-9a-fA-F-]{36}"
-    if not (request.method == "GET" and (resource in reads or re.fullmatch(state_path, resource)) or
-            request.method == "POST" and re.fullmatch(writes, resource)):
+    business_user = r"business/users/[1-9][0-9]{0,18}/scope"
+    business_account = r"business/accounts/[1-9][0-9]{0,18}/scope"
+    if not (request.method == "GET" and (resource in reads or re.fullmatch(state_path, resource)
+                or resource in {"business/resources", "business/scope", "business/accounts", "business/bindings"}
+                or re.fullmatch(business_user, resource) or re.fullmatch(business_account, resource)) or
+            request.method == "POST" and (re.fullmatch(writes, resource) or re.fullmatch(business_user, resource))):
         raise AppError(404, "mcp_route_missing", "MCP接口不存在")
     raw = bytearray()
     async for chunk in request.stream():
@@ -49,7 +66,7 @@ async def forward(resource: str, request: Request, actor: Annotated[BrowserPrinc
     try:
         async with asyncio.timeout(30):
             async with request.app.state.internal_client.client.stream(request.method, url, headers=headers,
-                content=bytes(raw) if raw else None, params=request.query_params, timeout=30, follow_redirects=False) as response:
+                content=bytes(raw) if raw else None, params=request.query_params.multi_items(), timeout=30, follow_redirects=False) as response:
                 result = bytearray()
                 async for chunk in response.aiter_bytes():
                     result.extend(chunk)

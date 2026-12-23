@@ -18,11 +18,10 @@ export const IdentityAuditsPage = defineComponent(() => {
     const { user } = toRefs(useAuth());
     const allowed = computed(() => user.value?.permissions?.includes('audit:read') ?? false);
     const page = ref(1);
-    const revision = ref(0);
     const items = ref<IdentityAudit[]>([]);
     const loading = ref(false);
     const error = ref<unknown>(null);
-    watch(() => [page.value, revision.value, allowed.value], (_value, _previous, onCleanup) => {
+    watch(() => [page.value, allowed.value], (_value, _previous, onCleanup) => {
         if (!allowed.value) return;
         const controller = new AbortController();
         loading.value = true;
@@ -37,8 +36,7 @@ export const IdentityAuditsPage = defineComponent(() => {
     return () => {
         if (!allowed.value) return <Panel class="p-8 text-center"><h1 class="text-lg font-semibold">当前账号没有身份审计查看权限</h1></Panel>;
         return <>
-        <PageHeader eyebrow="IDENTITY AUDIT" title="操作审计" description="查询公司账号、部门与角色的成功变更记录。"
-            action={<Button variant="secondary" busy={loading.value} onClick={() => revision.value = revision.value + 1}>刷新</Button>} />
+        <PageHeader eyebrow="IDENTITY AUDIT" title="操作审计" />
         <ErrorNotice error={error.value} />
         <Panel class="pt-4"><div class="table-scroll"><table class="ui-table min-w-[800px]"><caption class="sr-only">身份管理操作记录</caption><thead><tr>{['序号', '时间', '操作', '操作人', '操作对象', '请求标识'].map(title => <th key={title} scope="col" class={title === '序号' ? 'table-index' : undefined}>{title}</th>)}</tr></thead><tbody>{items.value.map((item, index) => <tr key={item.id}><td class="table-index">{(page.value - 1) * 20 + index + 1}</td><td class="whitespace-nowrap">{new Date(item.created_at).toLocaleString('zh-CN')}</td><td>{actions[item.action] ?? '身份管理操作'}</td><td>{item.actor_name}</td><td>{item.target_name || '历史对象名称不可用'}</td><td class="font-mono text-xs text-muted">{item.request_id || '—'}</td></tr>)}</tbody></table></div>
             {!items.value.length && <p role="status" class="p-10 text-center text-sm text-muted">{loading.value ? '正在读取审计…' : error.value ? '审计读取失败' : '当前页暂无记录'}</p>}

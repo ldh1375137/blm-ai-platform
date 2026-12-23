@@ -201,10 +201,12 @@ class InternalServiceClient:
         except ValidationError:
             raise AppError(502, "invalid_identity_response", "员工资料服务返回格式异常") from None
 
-    async def get_mcp_principal(self, session_cookie: SecretStr) -> BrowserPrincipal:
+    async def get_mcp_principal(self, session_cookie: SecretStr, user_id: int | None = None) -> BrowserPrincipal:
         """MCP执行边界经平台重新复核浏览器身份，不接受外部身份字段"""
         token = issue_service_token(self.settings, "platform-gateway", frozenset({"mcp:principal:inspect"}))
         url = str(self.settings.internal_targets["platform-gateway"].url).rstrip("/") + "/internal/v1/mcp/principal"
+        if user_id is not None:
+            url += f"/users/{user_id}"
         headers = {"Authorization": f"Bearer {token}",
                    "Cookie": f"{session_cookie_name(self.settings.environment)}={session_cookie.get_secret_value()}"}
         context = request_context.get()

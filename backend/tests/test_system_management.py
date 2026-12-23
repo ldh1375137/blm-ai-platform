@@ -19,7 +19,7 @@ from blm_ai_platform.auth_service.models import (
     auth_audit, auth_department, auth_managed_department, auth_role, auth_user_department, auth_user_role, insert_local_account,
     local_credential, metadata, platform_user, feishu_identity,
 )
-from blm_ai_platform.auth_service.passwords import hash_password
+from blm_ai_platform.auth_service.passwords import hash_password, verify_password
 from blm_ai_platform.auth_service.system_models import dict_item, dict_type, role_menu, role_permission, system_menu
 from blm_ai_platform.auth_service.system_catalog import DEFAULT_MENUS
 from blm_ai_platform.shared.clients import InternalServiceClient
@@ -233,7 +233,7 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
     async def test_new_menu_visibility_enforces_roles_even_with_extra_grants(self):
         async with self.root_engine.begin() as connection:
             for i, parent, name, path, icon, kind, order in DEFAULT_MENUS:
-                if i in (206, 207):
+                if i in (50, 206, 207):
                     await connection.execute(system_menu.insert().values(id=i, parent_id=parent, name=name,
                         path=path, icon=icon, kind=kind, sort_order=order))
                     await connection.execute(role_menu.insert().values(id=900000+i, role_id=1, menu_id=i))
@@ -275,7 +275,7 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         self.assertEqual(person["permissions"], ["system:dict:manage"])
         self.accept(await self.request("GET", "/me", "employee", headers={"Cookie": "blm_session=" + old}), 401)
         paths = {row["path"] for row in self.accept(await self.request("GET", "/system/navigation", "employee"))}
-        self.assertEqual(paths, {"", "/model-catalog", "/dictionaries"})
+        self.assertEqual(paths, {"", "/model-catalog"})
         self.accept(await self.request("GET", "/system/dictionary-types", "employee"))
         self.accept(await self.request("GET", "/system/roles", "employee"), 403)
 
@@ -402,12 +402,104 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         await self.login("employee")
         self.accept(await self.request("POST", "/system/dictionary-types", "employee", body | {"code": "revoked"}), 403)
 
-    async def test_manual_identity_and_password_mutations_are_removed(self):
+    async def test_manual_identity_mutations_are_removed(self):
         for method, path in [("POST", "/users"), ("PUT", f"/users/{self.employee}"),
-            ("POST", f"/users/{self.employee}/password"), ("POST", "/auth/local/password"),
+            ("POST", f"/users/{self.employee}/password"),
             ("POST", "/departments"), ("PUT", "/departments/10")]:
             response = await self.request(method, path, body={})
             self.assertIn(response.status_code, {404, 405}, response.text)
+
+    async def test_employee_and_admin_change_password_keep_current_and_revoke_other_sessions(self):
+        for user in ("employee", "admin"):
+            old_cookie = self.cookies[user]
+            response = await self.request("POST", "/auth/local/password", user, {
+                "current_password": self.password, "new_password": "synthetic-changed-password"})
+            self.accept(response, 204)
+            new_cookie = response.cookies["blm_session"]
+            self.assertNotEqual(new_cookie, old_cookie)
+            self.accept(await self.request("GET", "/me", user, headers={"Cookie": "blm_session=" + old_cookie}), 401)
+            self.cookies[user] = new_cookie
+            self.accept(await self.request("GET", "/me", user))
+            async with self.root_engine.connect() as connection:
+                credential = (await connection.execute(sa.select(local_credential).where(
+                    local_credential.c.user_id == getattr(self, user)))).mappings().one()
+                self.assertTrue(verify_password("synthetic-changed-password", credential["password_hash"]))
+                self.assertFalse(verify_password(self.password, credential["password_hash"]))
+                self.assertIsNotNone(credential["password_changed_at"])
+            self.accept(await self.request("POST", "/auth/local/login", user, {
+                "username": "test_" + user, "password": self.password}), 401)
+            self.accept(await self.request("POST", "/auth/local/login", user, {
+                "username": "test_" + user, "password": "synthetic-changed-password"}))
+
+    async def test_wrong_current_password_preserves_session_and_credential(self):
+        self.accept(await self.request("POST", "/auth/local/password", "employee", {
+            "current_password": "synthetic-wrong", "new_password": "synthetic-new"}), 400)
+        self.accept(await self.request("GET", "/me", "employee"))
+        async with self.root_engine.connect() as connection:
+            digest = await connection.scalar(sa.select(local_credential.c.password_hash).where(
+                local_credential.c.user_id == self.employee))
+            self.assertTrue(verify_password(self.password, digest))
+
+    async def test_feishu_default_password_initializes_once_and_profile_advertises_login(self):
+        async with self.root_engine.begin() as connection:
+            await connection.execute(local_credential.delete().where(local_credential.c.user_id == self.employee))
+        profile = self.accept(await self.request("GET", "/me/profile", "employee"))
+        self.assertIn("账号密码", profile["login_methods"])
+        self.accept(await self.request("POST", "/auth/local/login", "employee", {
+            "username": "test_employee", "password": "synthetic-wrong"}), 401)
+        async with self.root_engine.connect() as connection:
+            self.assertEqual(await connection.scalar(sa.select(sa.func.count()).select_from(local_credential).where(
+                local_credential.c.user_id == self.employee)), 0)
+        for _ in range(2):
+            self.accept(await self.request("POST", "/auth/local/login", "employee", {
+                "username": "test_employee", "password": "test_employee"}))
+        async with self.root_engine.connect() as connection:
+            credentials = (await connection.execute(sa.select(local_credential).where(
+                local_credential.c.user_id == self.employee))).mappings().all()
+            self.assertEqual(len(credentials), 1)
+            self.assertTrue(verify_password("test_employee", credentials[0]["password_hash"]))
+            self.assertEqual(await connection.scalar(sa.select(sa.func.count()).select_from(auth_audit).where(
+                auth_audit.c.action == "auth:password:initialize")), 1)
+
+    async def test_feishu_can_change_default_password_before_first_password_login(self):
+        async with self.root_engine.begin() as connection:
+            await connection.execute(local_credential.delete().where(local_credential.c.user_id == self.employee))
+        response = await self.request("POST", "/auth/local/password", "employee", {
+            "current_password": "test_employee", "new_password": "synthetic-first-change"})
+        self.accept(response, 204)
+        self.cookies["employee"] = response.cookies["blm_session"]
+        self.accept(await self.request("GET", "/me", "employee"))
+        self.accept(await self.request("POST", "/auth/local/login", "employee", {
+            "username": "test_employee", "password": "test_employee"}), 401)
+        self.accept(await self.request("POST", "/auth/local/login", "employee", {
+            "username": "test_employee", "password": "synthetic-first-change"}))
+
+    async def test_default_password_never_overwrites_existing_disabled_or_deleted_credential(self):
+        for changes in ({}, {"status": 0}, {"is_deleted": 1}):
+            async with self.root_engine.begin() as connection:
+                await connection.execute(local_credential.update().where(local_credential.c.user_id == self.employee)
+                    .values(status=1, is_deleted=0))
+                if changes:
+                    await connection.execute(local_credential.update().where(local_credential.c.user_id == self.employee).values(**changes))
+            self.accept(await self.request("POST", "/auth/local/login", "employee", {
+                "username": "test_employee", "password": "test_employee"}), 401)
+            async with self.root_engine.connect() as connection:
+                digest = await connection.scalar(sa.select(local_credential.c.password_hash).where(
+                    local_credential.c.user_id == self.employee))
+                self.assertEqual(digest, self.password_hash)
+
+    async def test_inactive_employee_or_feishu_binding_cannot_initialize_password(self):
+        async with self.root_engine.begin() as connection:
+            await connection.execute(local_credential.delete().where(local_credential.c.user_id == self.employee))
+        for status, binding_status in ((0, 1), (2, 1), (1, 0)):
+            async with self.root_engine.begin() as connection:
+                await connection.execute(platform_user.update().where(platform_user.c.id == self.employee).values(status=status))
+                await connection.execute(feishu_identity.update().where(feishu_identity.c.user_id == self.employee).values(status=binding_status))
+            self.accept(await self.request("POST", "/auth/local/login", "employee", {
+                "username": "test_employee", "password": "test_employee"}), 401)
+        async with self.root_engine.connect() as connection:
+            self.assertEqual(await connection.scalar(sa.select(sa.func.count()).select_from(local_credential).where(
+                local_credential.c.user_id == self.employee)), 0)
 
     async def test_cross_origin_write_rejected(self):
         self.accept(await self.request("POST", "/system/roles", body=self.role_body(),

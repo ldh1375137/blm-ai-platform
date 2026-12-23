@@ -189,13 +189,19 @@ class FeishuAuthTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post("/api/v1/auth/local/login", json={"username": "fixture", "password": "fixture"})
         self.assertEqual(response.status_code, 403)
 
-    async def test_manual_staff_department_and_password_endpoints_are_unavailable(self):
-        for method, path in [("POST", "/auth/local/password"),
+    async def test_manual_staff_department_endpoints_are_unavailable(self):
+        for method, path in [
             ("POST", "/users"), ("PUT", "/users/101"), ("POST", "/users/101/password"),
             ("POST", "/departments"), ("PUT", "/departments/10")]:
             response = await self.client.request(method, "/api/v1" + path, json={},
                 headers={"X-Requested-With": "XMLHttpRequest"})
             self.assertIn(response.status_code, {404, 405}, path)
+
+    async def test_self_password_change_requires_login(self):
+        response = await self.client.post("/api/v1/auth/local/password",
+            json={"current_password": "synthetic-old", "new_password": "synthetic-new"},
+            headers={"X-Requested-With": "XMLHttpRequest"})
+        self.assertEqual(response.status_code, 401)
 
 
 class FeishuProfileTests(unittest.IsolatedAsyncioTestCase):
