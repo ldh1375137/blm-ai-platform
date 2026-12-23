@@ -623,6 +623,28 @@ test('Chat uncertain retry preserves the request key and regeneration makes a di
     } finally { chatUncertain = false; }
 });
 
+test('Chat restores backup identity and displays pending primary separately from settled backup', async () => {
+    const before = chatRequests.filter(item => item.path.endsWith('/runs')).length;
+    const primary = { id: 'primary-attempt', routing: { actual_deployment: { provider: 'deepseek', model: 'primary-model' }, fallback_reason: '', provider_request_id: 'primary-vendor' },
+        pending: true, error_code: 'model_timeout', prompt_tokens: 0, completion_tokens: 0, reserved_amount: '0.20', currency: 'CNY', cost_amount: null };
+    const backup = { id: 'backup-attempt', routing: { actual_deployment: { provider: 'qwen', model: 'backup-model' }, fallback_reason: 'model_timeout', provider_request_id: 'backup-vendor' },
+        pending: false, error_code: '', prompt_tokens: 10, completion_tokens: 2, reserved_amount: '0.30', currency: 'CNY', cost_amount: '0.10' };
+    Object.assign(chatRun, { fallback: true, fallback_reason: 'model_timeout', root_attempt_id: primary.id,
+        actual_model: 'backup-model', attempt_id: backup.id, attempts: [primary, backup] });
+    Object.assign(chatConversation.messages.at(-1), { actual_model: 'backup-model', fallback: true });
+    await navigate('/chat/901', '已切换备用');
+    assert.equal(await evaluate("document.querySelector('.chat-assistant-heading:last-of-type')?.innerText.includes('backup-model') || document.querySelector('.chat-messages').innerText.includes('backup-model')"), true);
+    await evaluate("[...document.querySelectorAll('button')].filter(button => button.textContent.trim() === '用量详情').at(-1).click()");
+    await waitFor("document.querySelector('dialog')?.innerText.includes('备用尝试')");
+    const text = await evaluate("document.querySelector('dialog').innerText");
+    for (const expected of ['主尝试：deepseek / primary-model', '备用尝试：qwen / backup-model', '费用待核对，保留预占 0.20 CNY', '估算成本：0.10 CNY', 'model_timeout', primary.id, backup.id]) {
+        assert.ok(text.includes(expected), `Missing usage detail: ${expected}`);
+    }
+    assert.equal(await evaluate("document.querySelector('[title=backup-vendor]')?.textContent.includes('backup-attempt')"), true);
+    assert.equal(chatRequests.filter(item => item.path.endsWith('/runs')).length, before);
+    await click('关闭', 'document.querySelector("dialog")');
+});
+
 test('Chat stop requires confirmation and deletion removes the conversation through its own API', async () => {
     chatStreaming = true;
     try {

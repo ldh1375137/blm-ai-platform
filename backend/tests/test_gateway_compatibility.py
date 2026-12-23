@@ -18,6 +18,7 @@ from blm_ai_platform.platform_gateway.access import access_database
 from blm_ai_platform.platform_gateway.compat_client import native_events
 from blm_ai_platform.platform_gateway.compat_schemas import CompatibleCompletionInput, ResponsesInput
 from blm_ai_platform.platform_gateway.model_client import ProviderConnection
+from blm_ai_platform.platform_gateway.invocation_schemas import CompletionInput
 from blm_ai_platform.shared.errors import AppError
 from blm_ai_platform.shared.app_factory import create_service_app
 from blm_ai_platform.shared.settings import ServiceSettings
@@ -430,6 +431,35 @@ class CompatibleReservationTests(IsolatedAsyncioTestCase):
         with self.assertRaises(AppError) as caught:
             await self.reserve()
         self.assertEqual(caught.exception.code, "invocation_already_recorded")
+        self.db.commit.assert_not_awaited()
+
+    async def test_private_chat_backup_uses_approved_price_and_independent_budget(self):
+        self.body = CompletionInput(model="logical", messages=[dict(role="user", content="question")], max_tokens=16)
+        attempt, config, route, snapshot = await self.reserve(fallback=True, root_attempt_id=100,
+            fallback_reason="model_timeout", expected_route_id=7)
+        self.assertEqual(config.provider_id, 11)
+        self.assertEqual(snapshot["input_per_million"], "3")
+        self.assertEqual(snapshot["exchange"]["multiplier"], "7")
+        self.assertEqual(snapshot["routing"]["root_attempt_id"], "100")
+        updates = [call.args[0].compile().params for call in self.db.execute.call_args_list
+                   if call.args[0].is_update and call.args[0].table.name == invocation.quota_bucket.name]
+        self.assertEqual(len(updates), 4)
+        self.db.commit.assert_awaited_once()
+
+    async def test_private_chat_backup_rejects_missing_context_before_budget_commit(self):
+        self.body = CompletionInput(model="logical", messages=[dict(role="user", content="question")], max_tokens=16)
+        self.resource["context_window"] = 0
+        with self.assertRaises(AppError) as caught:
+            await self.reserve(fallback=True, expected_route_id=7)
+        self.assertEqual(caught.exception.code, "model_context_too_large")
+        self.db.commit.assert_not_awaited()
+
+    async def test_private_chat_backup_cannot_shorten_approved_output_limit(self):
+        self.body = CompletionInput(model="logical", messages=[dict(role="user", content="question")], max_tokens=16)
+        self.route["fallback_snapshot"]["price"]["max_output_tokens"] = 8
+        with self.assertRaises(AppError) as caught:
+            await self.reserve(fallback=True, expected_route_id=7)
+        self.assertEqual(caught.exception.code, "price_or_output_limit")
         self.db.commit.assert_not_awaited()
 
 

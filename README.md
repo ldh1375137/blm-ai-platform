@@ -96,7 +96,9 @@ Chat 文本会话新增 `/chat` 页面与 `/api/v1/chat/*` 接口，使用浏览
 
 模型发布弹窗可显式批准一个备用资源、独立费率及数据发送范围，快照随发布版本固定；旧授权仍绑定旧路由，旧路由没有备用。仅兼容 API 在明确连接失败、429、5xx或输出前超时时尝试一次备用；重新复核员工、Key、同一授权版本、部署、能力、上下文、费率及全部预算，再独立预占。超时/拒绝的原请求保留未知费用预占，不能挪给备用；明确未建立连接可零费用释放。权限/配置/参数/策略错误不切换，开始输出后不拼接其他模型。厂商鉴权错误会标记仍匹配版本的部署鉴权失败并审计，不发送外部通知。
 
-用量页展示真实部署及是否切换，可悬停查看根调用、路由版本、厂商请求ID及原因；每个 attempt 独立结算。非流式诊断头包含根/实际 attempt、路由ID及切换标识；SSE头提供根调用ID，实际切换以用量记录为准。Responses 的 completed/incomplete 事件、Chat 的最终 usage/DONE 均在结算提交后发送；失败、断流、取消保留预占，已取得的用量与请求ID写入元数据。平台私有文本 Chat 仍使用原文本适配器，本轮未增加 Chat 自动降级。
+用量页展示真实部署及是否切换，可悬停查看根调用、路由版本、厂商请求ID及原因；每个 attempt 独立结算。非流式诊断头包含根/实际 attempt、路由ID及切换标识；SSE头提供根调用ID，实际切换以用量记录为准。Responses 的 completed/incomplete 事件、Chat 的最终 usage/DONE 均在结算提交后发送；失败、断流、取消保留预占，已取得的用量与请求ID写入元数据。
+
+2026-12-23私有文本Chat主备补齐（已完成隔离回归，环境验收待执行）：沿用文本适配器，在连接未建立、429、5xx或超时且尚未收到正文时，最多切换一次发布版本中批准的备用；鉴权、权限、预算、参数及协议异常不触发切换。切换前重新校验同一浏览器身份及当前授权版本，备用独立校验资源、完整输入上下文和输出上限，并按原规则预占预算；未知主请求费用保留，不抵扣备用。备用必须登记有效上下文容量。收到正文后、显式停止或服务取消时不再切换，离页仍仅断开订阅。Chat历史显示切换标识，用量弹窗分别显示主备尝试、实际部署、待核对预占和已结算成本；厂商请求ID保存在调用元数据。未新增迁移，依赖既有0016备用快照；本轮未执行迁移、业务服务启动或收费调用，验证结果见下文。
 
 部署前须审批执行 `20261223_0016` 迁移，再按正常流程重启；本轮未执行。迁移新增备用JSON快照，并登记默认停用、上下文未登记的 `deepseek-flash`、`deepseek-v4-pro`，不自动授权或发布。管理员须核实官方上下文、启用所需资源并发布费率；资源弹窗现在可维护上下文窗口。源码要求的 schema head 已同步，不能直接在旧库上重启新代码。
 
@@ -137,10 +139,12 @@ WorkBuddy 随后核对“设置→模型配置→自定义模型”：URL使用�
 $env:PYTHONPATH='tests;src'
 ./.venv/Scripts/python.exe -X utf8 -B -m unittest test_gateway_compatibility test_budget_currency test_model_stream test_chat test_model_invocation.InvocationInputTests test_model_invocation.KeyPrincipalTests test_feishu_qr test_feishu_auth -q
 # 在 frontend 目录，使用现有Node运行时
-node --test --test-concurrency=1 tests/proxy.test.mjs tests/vue-runtime.test.mjs tests/request-key.test.mjs
+& 'C:/Users/Administrator/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node.exe' --test --test-concurrency=1 tests/proxy.test.mjs tests/vue-runtime.test.mjs tests/request-key.test.mjs
 ```
 
 后端使用受控HTTP、身份和数据库会话替身；预算用例执行实际预占/结算函数并核对生成的SQL及快照，不证明MySQL真实事务、回滚、行锁或并发行为。前端使用真实无头浏览器及本地Vite合成API。测试阶段未执行MySQL集成套件、0016迁移、收费调用、独立编译/全量构建、业务服务重启或部署；未修改客户端配置。上述205项是测试时完整工作区的结果，包含交接时保留的未提交验收改动；本轮提交按片段排除这些原有改动，没有独立检出提交重新测试。Codex和WorkBuddy实机联调仍待完成，不能把协议隔离回归当作客户端完整兼容验收。
+
+2026-12-23私有Chat主备补齐后的授权验证：按上述后端命令与现有Node 24.24.0重跑，后端140项、前端80项，共220项通过，失败0、跳过0。新增后端14项、前端1项，覆盖实际文本HTTP适配器500后切换及连接关闭、四类允许切换故障、禁止第三次调用、正文后不切换、会话失效及员工变化、备用授权/部署/预算拒绝、停止与服务取消、独立备用费率与四层预算、上下文和输出上限，以及主备快照与弹窗费用展示。仅同步旧测试契约并补充用例，未因测试修改业务代码；Node 18首次启动失败，改用原有Node 24后全部通过，未安装依赖。该结果针对当前完整工作区，包含原有未提交改动，未独立检出提交复测；MySQL事务、迁移和真实厂商及客户端边界不变。
 
 多模态、MCP 工具执行、Skills、RAG及钉钉登录尚未实现。完整第三方客户端兼容及生产上线验收仍未完成。
 

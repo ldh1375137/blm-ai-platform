@@ -71,7 +71,7 @@ export const ChatPage = defineComponent(() => {
         const follow = !box || box.scrollHeight - box.scrollTop - box.clientHeight < 100;
         snapshot.value = data;
         const item = detail.value?.messages.find(entry => entry.id === data.message_id);
-        if (item) { item.content = data.content; item.status = data.status; item.actual_model = data.actual_model; item.in_context = data.status === 'succeeded'; }
+        if (item) { item.content = data.content; item.status = data.status; item.actual_model = data.actual_model; item.in_context = data.status === 'succeeded'; item.fallback = data.fallback; }
         if (follow) void nextTick(() => messagesBox.value?.scrollTo({ top: messagesBox.value.scrollHeight }));
     }
     async function subscribe(id: string, signal?: AbortSignal) {
@@ -208,7 +208,14 @@ export const ChatPage = defineComponent(() => {
     function usageView(data: ChatRun) {
         return <div class="grid gap-2 text-sm"><p>状态：{stateName(data.status)}</p><p>逻辑模型：{data.model}</p><p>实际模型：{data.actual_model || (data.attempt_id ? '待核对' : '尚未调用')}</p>
             <p class="break-all">调用记录：{data.attempt_id || '未预占'}</p>
-            {data.usage && <><p>输入 {data.usage.prompt_tokens} / 输出 {data.usage.completion_tokens} Token</p><p>{data.usage.pending ? '费用待核对，保留预算预占' : `估算成本：${formatMoney(data.usage.cost_amount!)} ${data.usage.currency}`}</p></>}
+            {data.fallback && <p>已切换备用模型，原因：{data.fallback_reason}</p>}
+            {!!data.attempts?.length ? data.attempts.map(attempt => <div key={attempt.id} class="grid gap-1 border-t border-line pt-2">
+                <p>{attempt.routing?.fallback_reason ? '备用尝试' : '主尝试'}：{attempt.routing?.actual_deployment.provider} / {attempt.routing?.actual_deployment.model || data.actual_model}</p>
+                <p>输入 {attempt.prompt_tokens} / 输出 {attempt.completion_tokens} Token</p>
+                <p>{attempt.pending ? `费用待核对，保留预占 ${formatMoney(attempt.reserved_amount)} ${attempt.currency}` : `估算成本：${formatMoney(attempt.cost_amount!)} ${attempt.currency}`}</p>
+                {attempt.error_code && <p>异常：{attempt.error_code}</p>}
+                <p class="break-all text-muted" title={attempt.routing?.provider_request_id || undefined}>调用记录：{attempt.id}</p>
+            </div>) : data.usage && <><p>输入 {data.usage.prompt_tokens} / 输出 {data.usage.completion_tokens} Token</p><p>{data.usage.pending ? '费用待核对，保留预算预占' : `估算成本：${formatMoney(data.usage.cost_amount!)} ${data.usage.currency}`}</p></>}
             {data.error_message && <ErrorNotice error={data.error_message} />}<RouterLink to="/usage" class="text-brand">查看用量账本 →</RouterLink></div>;
     }
     async function copyMessage(id: string, content: string) {
@@ -275,7 +282,7 @@ export const ChatPage = defineComponent(() => {
                             {detail.value.has_more && <div class="chat-older"><Button variant="ghost" busy={moreLoading.value} onClick={() => void older()}>加载更早消息</Button></div>}
                             {!detail.value.messages.length && <div class="chat-conversation-empty"><Sparkles size={26} /><h3>从一个问题开始</h3><p>梳理思路、起草内容，或解决工作中的问题。</p></div>}
                             {detail.value.messages.map(item => <article key={item.id} aria-label={item.role === 'user' ? '我的问题' : '助手回答'} class={['chat-message', item.role === 'user' ? 'chat-message--user' : 'chat-message--assistant']}>
-                                {item.role === 'assistant' && <div class="chat-assistant-heading"><span class="chat-assistant-mark"><Sparkles size={16} aria-hidden="true" /></span><strong>BLM AI</strong><span>{item.actual_model || item.model}</span>
+                                {item.role === 'assistant' && <div class="chat-assistant-heading"><span class="chat-assistant-mark"><Sparkles size={16} aria-hidden="true" /></span><strong>BLM AI</strong><span>{item.actual_model || item.model}{item.fallback ? ' · 已切换备用' : ''}</span>
                                     {item.status !== 'succeeded' && <span class={['chat-message-status', !running(item.status) && 'is-warning']}>{stateName(item.status)}</span>}
                                     {!item.in_context && item.status === 'succeeded' && <span>历史版本</span>}
                                 </div>}

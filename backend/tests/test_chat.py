@@ -3,16 +3,19 @@
 import asyncio
 import hashlib
 import json
-from contextlib import ExitStack
+from contextlib import AsyncExitStack, ExitStack
 from datetime import timedelta
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, MagicMock, patch
-from uuid import uuid4
+from uuid import UUID, uuid4, uuid5
+
+import httpx
+from pydantic import SecretStr
 
 from blm_ai_platform.platform_gateway import chat
 from blm_ai_platform.platform_gateway.invocation_schemas import CompletionInput
-from blm_ai_platform.platform_gateway.model_client import ProviderStreamChunk
+from blm_ai_platform.platform_gateway.model_client import ModelClient, ProviderConnection, ProviderStreamChunk
 from blm_ai_platform.shared.browser_auth import BrowserPrincipal
 from blm_ai_platform.shared.errors import AppError
 
@@ -129,7 +132,7 @@ class ChatTests(IsolatedAsyncioTestCase):
         for mode, expected in (("success", 3), ("incomplete", 4), ("stop", 5), ("stop_during_stream", 5), ("settlement_failure", 4)):
             with self.subTest(mode=mode), ExitStack() as stack:
                 self.db.execute.reset_mock()
-                self.db.scalar.side_effect = [0, 1] if mode == "stop_during_stream" else None
+                self.db.scalar.side_effect = [0, 0, 1] if mode == "stop_during_stream" else None
                 self.db.scalar.return_value = 1 if mode == "stop" else 0
 
                 async def chunks(*args):
@@ -141,7 +144,7 @@ class ChatTests(IsolatedAsyncioTestCase):
                         raise AppError(502, "model_stream_incomplete", "fixture")
 
                 self.request.app.state.model_client = SimpleNamespace(stream_messages=chunks)
-                reserve = stack.enter_context(patch.object(chat, "reserve", new=AsyncMock(return_value=(3, None, dict(model_code="fixture"), {}))))
+                reserve = stack.enter_context(patch.object(chat, "reserve", new=AsyncMock(return_value=(3, None, dict(id=7, model_code="fixture"), {}))))
                 settle = stack.enter_context(patch.object(chat, "settle_model_usage", new=AsyncMock(
                     side_effect=AppError(409, "reservation_inconsistent", "fixture") if mode == "settlement_failure" else None)))
                 failure = stack.enter_context(patch.object(chat, "record_invocation_failure", new=AsyncMock()))
@@ -154,3 +157,202 @@ class ChatTests(IsolatedAsyncioTestCase):
                 self.assertEqual(reserve.await_count, 0 if mode == "stop" else 1)
                 self.assertEqual(settle.await_count, 1 if mode in {"success", "settlement_failure"} else 0)
                 self.assertEqual(failure.await_count, 1 if mode in {"incomplete", "settlement_failure", "stop_during_stream"} else 0)
+
+    async def fallback_run(self, *, code="model_server_error", partial=False, backup_error=False,
+                           approved=True, auth_error=None, reserve_error=None, stop="", cancel=False, changed_identity=False):
+        self.db.execute.reset_mock()
+        self.db.scalar.return_value = 0
+        calls, closed, order = [], [], []
+        route = dict(id=7, model_code="primary", system_prompt="approved instruction",
+                     fallback_snapshot={"resource_id": 12} if approved else None)
+        price = dict(routing=dict(provider_request_id=""))
+
+        async def reserve(*args, **kwargs):
+            order.append("backup_reserve" if kwargs else "primary_reserve")
+            if kwargs and reserve_error:
+                raise AppError(403, reserve_error, "fixture")
+            if kwargs and stop == "after_reserve":
+                self.db.scalar.return_value = 1
+            return (5, None, {**route, "model_code": "backup"}, price) if kwargs else (3, None, route, price)
+
+        async def principal(*args):
+            order.append("reauth")
+            if auth_error:
+                raise AppError(401, auth_error, "fixture")
+            if stop == "before_reserve":
+                self.db.scalar.return_value = 1
+            return self.actor.model_copy(update={"id": "202"}) if changed_identity else self.actor
+
+        async def chunks(config, model, messages, limit):
+            calls.append(model)
+            try:
+                if model == "primary":
+                    if partial:
+                        yield ProviderStreamChunk(choices=[dict(index=0, delta=dict(content="partial"))])
+                    error = AppError(502, code, "fixture")
+                    error.provider_request_id = "primary-vendor"
+                    raise error
+                if cancel:
+                    raise asyncio.CancelledError()
+                if backup_error:
+                    raise AppError(504, "model_timeout", "fixture")
+                self.assertEqual(messages[0], dict(role="system", content="approved instruction"))
+                yield ProviderStreamChunk(choices=[dict(index=0, delta=dict(content="backup answer"), finish_reason="stop")],
+                    usage=dict(prompt_tokens=10, completion_tokens=2, total_tokens=12), provider_request_id="backup-vendor")
+            finally:
+                closed.append(model)
+
+        self.request.cookies = {"blm_session": "synthetic-cookie"}
+        self.request.app.state.settings = SimpleNamespace(environment="test")
+        auth = AsyncMock(side_effect=principal)
+        self.request.app.state.internal_client = SimpleNamespace(get_browser_principal=auth)
+        self.request.app.state.model_client = SimpleNamespace(stream_messages=chunks)
+        body = CompletionInput(model="logical", messages=[dict(role="user", content="question")], max_tokens=16, stream=True)
+        with ExitStack() as stack:
+            reservation = stack.enter_context(patch.object(chat, "reserve", new=AsyncMock(side_effect=reserve)))
+            failure = stack.enter_context(patch.object(chat, "record_invocation_failure", new=AsyncMock(
+                side_effect=lambda *args, **kwargs: order.append("failure"))))
+            settle = stack.enter_context(patch.object(chat, "settle_model_usage", new=AsyncMock()))
+            provider = stack.enter_context(patch.object(chat, "save_provider_id", new=AsyncMock()))
+            await chat.execute_run(self.request, self.actor, 2, 1, 4, body)
+        updates = [call.args[0].compile().params for call in self.db.execute.call_args_list if call.args[0].is_update]
+        self.assertEqual(closed, calls)
+        return SimpleNamespace(calls=calls, order=order, reserve=reservation, failure=failure, settle=settle,
+                               auth=auth, provider=provider, final=updates[-2], message=updates[-3])
+
+    async def test_approved_fallback_succeeds_once_and_links_independent_attempts(self):
+        for code in ("model_not_dispatched", "model_rate_limited", "model_server_error", "model_timeout"):
+            with self.subTest(code=code):
+                result = await self.fallback_run(code=code)
+                self.assertEqual(result.calls, ["primary", "backup"])
+                self.assertEqual(result.order, ["primary_reserve", "failure", "reauth", "backup_reserve"])
+                self.assertEqual(result.reserve.call_args.kwargs, dict(fallback=True, root_attempt_id=3,
+                    fallback_reason=code, expected_route_id=7))
+                self.assertEqual(result.reserve.call_args.args[4], str(uuid5(UUID(int=2), "fallback:1")))
+                self.assertEqual(result.failure.call_args.args[2], 3)
+                self.assertEqual(result.failure.call_args.args[4].provider_request_id, "primary-vendor")
+                self.assertEqual(result.settle.call_args.args[1], 5)
+                self.assertEqual(result.provider.call_args.args[-1], "backup-vendor")
+                self.assertEqual(result.final["status"], 3)
+                self.assertEqual(result.final["attempt_id"], 5)
+                self.assertEqual(result.message["content"], "backup answer")
+
+    async def test_backup_failure_is_recorded_separately_without_third_call(self):
+        result = await self.fallback_run(backup_error=True)
+        self.assertEqual(result.calls, ["primary", "backup"])
+        self.assertEqual([call.args[2] for call in result.failure.call_args_list], [3, 5])
+        self.assertEqual(result.final["status"], 4)
+        result.settle.assert_not_awaited()
+
+    async def test_partial_output_forbids_fallback_and_remains_out_of_context(self):
+        result = await self.fallback_run(partial=True, code="model_timeout")
+        self.assertEqual(result.calls, ["primary"])
+        result.auth.assert_not_awaited()
+        self.assertEqual(result.reserve.await_count, 1)
+        self.assertEqual(result.message["content"], "partial")
+        self.assertEqual(result.message["in_context"], 0)
+
+    async def test_unapproved_backup_and_nonretryable_errors_never_switch(self):
+        for code in ("model_auth_failed", "model_rejected", "invalid_model_stream", "model_stream_incomplete"):
+            with self.subTest(code=code):
+                result = await self.fallback_run(code=code)
+                self.assertEqual(result.calls, ["primary"])
+                result.auth.assert_not_awaited()
+        result = await self.fallback_run(approved=False)
+        self.assertEqual(result.reserve.await_count, 1)
+
+    async def test_expired_browser_session_preserves_primary_failure_without_backup_reserve(self):
+        result = await self.fallback_run(auth_error="login_required")
+        self.assertEqual(result.reserve.await_count, 1)
+        self.assertEqual(result.failure.await_count, 1)
+        self.assertEqual(result.final["error_code"], "login_required")
+
+    async def test_changed_browser_identity_forbids_backup(self):
+        result = await self.fallback_run(changed_identity=True)
+        self.assertEqual(result.reserve.await_count, 1)
+        self.assertEqual(result.final["error_code"], "login_required")
+        self.assertEqual(result.failure.await_count, 1)
+
+    async def test_backup_permission_or_budget_rejection_does_not_overwrite_primary_ledger(self):
+        for code in ("fallback_authorization_changed", "fallback_deployment_changed", "monthly_budget_exceeded"):
+            with self.subTest(code=code):
+                result = await self.fallback_run(reserve_error=code)
+                self.assertEqual(result.calls, ["primary"])
+                self.assertEqual(result.reserve.await_count, 2)
+                self.assertEqual(result.failure.await_count, 1)
+                self.assertEqual(result.final["error_code"], code)
+
+    async def test_stop_before_or_after_backup_reserve_prevents_backup_dispatch(self):
+        for phase in ("before_reserve", "after_reserve"):
+            with self.subTest(phase=phase):
+                result = await self.fallback_run(stop=phase)
+                self.assertEqual(result.calls, ["primary"])
+                self.assertEqual(result.final["status"], 5)
+                self.assertEqual(result.reserve.await_count, 1 if phase == "before_reserve" else 2)
+
+    async def test_service_cancellation_closes_backup_and_retains_both_attempts(self):
+        result = await self.fallback_run(cancel=True)
+        self.assertEqual(result.calls, ["primary", "backup"])
+        self.assertEqual(result.final["status"], 6)
+        self.assertEqual([call.args[2] for call in result.failure.call_args_list], [3, 5])
+        result.settle.assert_not_awaited()
+
+    async def test_text_http_500_switches_to_backup_and_preserves_vendor_ids(self):
+        calls, replies = [], []
+
+        def handle(request):
+            calls.append(json.loads(request.content))
+            text = 'data: ' + json.dumps(dict(choices=[dict(index=0, delta=dict(content="answer"), finish_reason="stop")],
+                usage=dict(prompt_tokens=10, completion_tokens=2, total_tokens=12))) + '\n\ndata: [DONE]\n\n'
+            reply = httpx.Response(500 if len(calls) == 1 else 200,
+                headers={"content-type": "text/event-stream", "x-request-id": f"vendor-{len(calls)}"}, text=text)
+            replies.append(reply)
+            return reply
+
+        config = ProviderConnection(provider="deepseek", provider_id=1, version=0, timeout_seconds=2,
+            base_url="https://api.deepseek.com", api_key=SecretStr("synthetic-key"))
+        route = dict(id=7, model_code="primary", fallback_snapshot={"resource_id": 12})
+        self.request.cookies = {}
+        self.request.app.state.settings = SimpleNamespace(environment="test")
+        self.request.app.state.internal_client = SimpleNamespace(get_browser_principal=AsyncMock(return_value=self.actor))
+        body = CompletionInput(model="logical", messages=[dict(role="user", content="question")], max_tokens=16, stream=True)
+        async with AsyncExitStack() as stack:
+            http = await stack.enter_async_context(httpx.AsyncClient(transport=httpx.MockTransport(handle)))
+            self.request.app.state.model_client = ModelClient(http)
+            stack.enter_context(patch.object(chat, "reserve", new=AsyncMock(side_effect=[
+                (3, config, route, {"routing": {}}), (5, config, {**route, "model_code": "backup"}, {"routing": {}})])))
+            failure = stack.enter_context(patch.object(chat, "record_invocation_failure", new=AsyncMock()))
+            settle = stack.enter_context(patch.object(chat, "settle_model_usage", new=AsyncMock()))
+            await chat.execute_run(self.request, self.actor, 2, 1, 4, body)
+        self.assertEqual([item["model"] for item in calls], ["primary", "backup"])
+        self.assertTrue(all(reply.is_closed for reply in replies))
+        self.assertEqual(failure.call_args.args[4].provider_request_id, "vendor-1")
+        settle.assert_awaited_once()
+        snapshots = [call.args[0].compile().params.get("price_snapshot") for call in self.db.execute.call_args_list
+                     if call.args[0].is_update and call.args[0].table.name == chat.usage_attempt.name]
+        self.assertEqual(snapshots[0]["routing"]["provider_request_id"], "vendor-2")
+
+    async def test_run_snapshot_exposes_both_attempts_without_hiding_pending_primary(self):
+        row = dict(id=2, conversation_id=1, assistant_message_id=4, status=3, model="logical", actual_model="backup",
+                   cancel_requested=0, attempt_id=5, error_code="", error_message="")
+        routing = dict(root_attempt_id="3", actual_deployment=dict(provider="deepseek", model="backup"),
+                       fallback_reason="model_timeout")
+        attempts = [dict(id=3, status=1, error_code="model_timeout", price_snapshot={"routing": {}},
+                        prompt_tokens=0, completion_tokens=0, reserved_amount="0.2", cost_amount="0", currency=1),
+                    dict(id=5, status=2, error_code="", price_snapshot={"routing": routing},
+                        prompt_tokens=10, completion_tokens=2, reserved_amount="0.3", cost_amount="0.1", currency=1)]
+        runs, usage = MagicMock(), MagicMock()
+        runs.mappings.return_value.one_or_none.return_value = row
+        usage.mappings.return_value.all.return_value = attempts
+        self.db.execute.side_effect = [runs, usage]
+        self.db.scalar.return_value = "answer"
+        snapshot = await chat.run_snapshot(self.db, self.actor, 2)
+        self.assertTrue(snapshot["fallback"])
+        self.assertEqual(snapshot["root_attempt_id"], "3")
+        self.assertEqual([item["id"] for item in snapshot["attempts"]], ["3", "5"])
+        self.assertTrue(snapshot["attempts"][0]["pending"])
+        self.assertIsNone(snapshot["attempts"][0]["cost_amount"])
+        self.assertEqual(snapshot["usage"]["cost_amount"], "0.1")
+        params = self.db.execute.call_args.args[0].compile().params
+        self.assertEqual(params["user_id_1"], 201)
+        self.assertEqual(params["request_key_1"], [str(UUID(int=2)), str(uuid5(UUID(int=2), "fallback:1"))])

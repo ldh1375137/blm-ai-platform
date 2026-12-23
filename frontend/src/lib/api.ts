@@ -180,6 +180,7 @@ export interface ChatConversation {
 export interface ChatMessage {
     id: string; sequence: number; role: 'user' | 'assistant'; content: string; run_id: string;
     in_context: boolean; model: string; actual_model: string; status: string;
+    fallback?: boolean;
 }
 export interface ChatDetail extends ChatConversation { has_more: boolean; messages: ChatMessage[] }
 export interface ChatRun {
@@ -187,6 +188,9 @@ export interface ChatRun {
     model: string; actual_model: string; cancel_requested: boolean; attempt_id: string | null;
     error_code: string; error_message: string;
     usage: { prompt_tokens: number; completion_tokens: number; cost_amount: string | null; currency: string; pending: boolean } | null;
+    fallback?: boolean; fallback_reason?: string; root_attempt_id?: string | null;
+    attempts?: { id: string; routing: UsageAttempt['routing']; pending: boolean; error_code: string;
+        prompt_tokens: number; completion_tokens: number; reserved_amount: string; currency: string; cost_amount: string | null }[];
 }
 export interface ChatRunInput { request_key: string; model: string; content: string; max_tokens: number; regenerate: boolean }
 

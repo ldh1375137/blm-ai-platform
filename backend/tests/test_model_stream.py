@@ -35,7 +35,7 @@ class ProviderStreamTests(IsolatedAsyncioTestCase):
             if error:
                 raise error
             text = "".join("data: " + (value if isinstance(value, str) else json.dumps(value)) + "\n\n" for value in payloads)
-            return httpx.Response(status, headers={"content-type": content_type}, text=text)
+            return httpx.Response(status, headers={"content-type": content_type, "x-request-id": "vendor-text-42"}, text=text)
 
         config = ProviderConnection(provider=provider, provider_id=1, version=0, timeout_seconds=3,
             base_url="https://api.deepseek.com" if provider == "deepseek" else "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -57,6 +57,8 @@ class ProviderStreamTests(IsolatedAsyncioTestCase):
     async def test_usage_can_share_finish_chunk(self):
         chunks = await self.collect([event("回答", "stop", USAGE), "[DONE]"])
         self.assertEqual(chunks[0].usage.total_tokens, 12)
+        self.assertEqual(chunks[0].provider_request_id, "vendor-text-42")
+        self.assertNotIn("provider_request_id", chunks[0].model_dump())
 
     async def test_missing_done_finish_or_usage_is_incomplete(self):
         for payloads in ([event("partial")], [event("partial"), "[DONE]"],
@@ -93,12 +95,13 @@ class ProviderStreamTests(IsolatedAsyncioTestCase):
 
     async def test_http_failures_and_non_sse_do_not_retry(self):
         for status, media, code in ((401, "text/event-stream", "model_auth_failed"),
-                (429, "text/event-stream", "model_rate_limited"), (500, "text/event-stream", "model_rejected"),
+                (429, "text/event-stream", "model_rate_limited"), (500, "text/event-stream", "model_server_error"),
                 (200, "application/json", "invalid_model_stream")):
             with self.subTest(status=status, media=media), self.assertRaises(AppError) as caught:
                 await self.collect([], status=status, content_type=media)
             self.assertEqual(caught.exception.code, code)
             self.assertEqual(len(self.calls), 1)
+            self.assertEqual(caught.exception.provider_request_id, "vendor-text-42")
 
     async def test_connection_failure_is_distinct_from_uncertain_timeout(self):
         for error, code in ((httpx.ConnectError("fixture"), "model_not_dispatched"),

@@ -58,6 +58,7 @@ class StreamChoice(BaseModel):
 class ProviderStreamChunk(BaseModel):
     choices: list[StreamChoice] = Field(max_length=1)
     usage: TokenUsage | None = None
+    provider_request_id: str = Field(default="", max_length=300, exclude=True)
 
 
 class ModelClient:
@@ -137,6 +138,8 @@ class ModelClient:
                 raise AppError(502, "model_auth_failed", "厂商鉴权失败，请核对凭据及模型权限")
             if response.status_code == 429:
                 raise AppError(429, "model_rate_limited", "厂商请求受限，请核对用量后再决定是否重试")
+            if 500 <= response.status_code <= 599:
+                raise AppError(502, "model_server_error", "厂商服务暂时不可用，请核对用量")
             if response.status_code != 200:
                 raise AppError(502, "model_rejected", "厂商未成功处理请求，请核对模型权限、余额及参数")
             if response.headers.get("content-type", "").split(";")[0].strip().lower() != "text/event-stream":
@@ -187,15 +190,20 @@ class ModelClient:
                     if not finished:
                         raise AppError(502, "invalid_model_usage", "结束前收到用量，已保留预占等待核对")
                     usage_seen = True
+                chunk.provider_request_id = response.headers.get("x-request-id", "")[:300]
                 yield chunk
-        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
-            if response is not None:
-                raise AppError(502, "model_unavailable", "模型流连接失败，可能已产生费用，请先核对用量") from None
-            raise AppError(502, "model_not_dispatched", "未能建立厂商连接，本次未发送模型请求") from None
-        except (httpx.TimeoutException, TimeoutError):
-            raise AppError(504, "model_timeout", "模型流超时，可能已产生费用，请先核对用量") from None
-        except httpx.RequestError:
-            raise AppError(502, "model_unavailable", "模型流连接失败，可能已产生费用，请先核对用量") from None
+        except AppError as error:
+            error.provider_request_id = response.headers.get("x-request-id", "")[:300] if response is not None else ""
+            raise
+        except (httpx.RequestError, TimeoutError) as cause:
+            if response is None and isinstance(cause, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
+                error = AppError(502, "model_not_dispatched", "未能建立厂商连接，本次未发送模型请求")
+            elif isinstance(cause, (httpx.TimeoutException, TimeoutError)):
+                error = AppError(504, "model_timeout", "模型流超时，可能已产生费用，请先核对用量")
+            else:
+                error = AppError(502, "model_unavailable", "模型流连接失败，可能已产生费用，请先核对用量")
+            error.provider_request_id = response.headers.get("x-request-id", "")[:300] if response is not None else ""
+            raise error from None
         finally:
             if response is not None:
                 with anyio.CancelScope(shield=True):

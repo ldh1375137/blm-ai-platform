@@ -524,7 +524,7 @@ async def reserve(session, actor, key, body, request_key, request, *, fallback=F
             raise AppError(422, "unsupported_model_mode", "请求推理模式与登记资源不一致")
     elif resource["thinking_mode"] != 2:
         raise AppError(403, "unsupported_model_mode", "当前仅开放明确关闭思考的文本资源")
-    if native:
+    if native or fallback:
         input_bound = len(json.dumps(messages, ensure_ascii=False).encode()) + 64 * len(messages) + 256
         if resource["context_window"] <= 0 or input_bound + body.max_tokens > resource["context_window"]:
             raise AppError(422, "model_context_too_large", "须登记上下文窗口，且完整输入与输出上限不得超过该窗口")
