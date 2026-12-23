@@ -100,6 +100,8 @@ class ServiceSettings(BaseSettings):
     feishu_tenant_key: str = Field(default="", max_length=80)
     feishu_redirect_uri: str = "http://192.168.2.58:5137/api/v1/auth/feishu/callback"
     feishu_bootstrap_admin_open_id: str = Field(default="", max_length=80)
+    mcp_allowed_origins: list[str] = Field(default_factory=list)
+    mcp_server_tokens: dict[str, SecretStr] = Field(default_factory=dict, repr=False)
 
     @model_validator(mode="after")
     def validate_storage_requirement(self):

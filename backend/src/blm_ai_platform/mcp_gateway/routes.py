@@ -1,0 +1,331 @@
+"""MCP管理与手动只读执行闭环；所有入口仅接受平台服务并重新核验浏览器身份"""
+
+import asyncio
+from datetime import timedelta
+import hashlib
+import secrets
+import time
+from typing import Annotated
+from uuid import UUID
+
+import anyio
+import sqlalchemy as sa
+from fastapi import APIRouter, Depends, Path, Query, Request
+from pydantic import SecretStr
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from blm_ai_platform.mcp_gateway.models import audit, call, server, tool
+from blm_ai_platform.mcp_gateway.schemas import CallInput, PublishInput, ServerInput, VersionInput, encoded, schema_check, validate_value
+from blm_ai_platform.mcp_gateway.transport import connection, digest, discover, endpoint_headers, rpc
+from blm_ai_platform.shared.browser_auth import BrowserPrincipal, session_cookie_name
+from blm_ai_platform.shared.context import get_request_context
+from blm_ai_platform.shared.db.dependencies import get_db_session
+from blm_ai_platform.shared.db.schema import EXPECTED_SCHEMA_REVISION
+from blm_ai_platform.shared.errors import AppError
+from blm_ai_platform.shared.service_auth import ServiceClaims, require_service_scope
+from blm_ai_platform.platform_gateway.access import author, common_filter, iso_date, modification, now_utc
+
+router = APIRouter(prefix="/internal/v1/mcp", tags=["mcp"])
+PathId = Annotated[int, Path(gt=0, le=2**63 - 1)]
+
+
+async def principal(request: Request, claims: Annotated[ServiceClaims, Depends(require_service_scope("mcp:gateway"))]):
+    if claims.iss != "platform-gateway":
+        raise AppError(403, "mcp_caller_denied", "工具接口仅允许平台网关访问")
+    cookie = request.cookies.get(session_cookie_name(request.app.state.settings.environment), "")
+    return await request.app.state.internal_client.get_mcp_principal(SecretStr(cookie))
+
+
+async def database(session: Annotated[AsyncSession, Depends(get_db_session)]):
+    revision = await session.scalar(sa.text("SELECT version_num FROM alembic_version"))
+    if revision != EXPECTED_SCHEMA_REVISION:
+        raise AppError(503, "mcp_migration_required", "MCP数据库迁移尚未执行")
+    try:
+        yield session
+    except IntegrityError:
+        await session.rollback()
+        raise AppError(409, "mcp_conflict", "工具版本或幂等键已登记，请刷新记录，不自动重试") from None
+
+
+Actor = Annotated[BrowserPrincipal, Depends(principal)]
+Database = Annotated[AsyncSession, Depends(database)]
+
+
+def identifier():
+    return secrets.randbelow(2**63 - 1) + 1
+
+
+def administrator(actor):
+    if not actor.admin:
+        raise AppError(403, "mcp_admin_required", "仅平台管理员可管理MCP服务与工具发布")
+
+
+def allowed(row, actor):
+    acl = row["acl"] or {}
+    return (actor.id in acl.get("users", []) or bool(set(map(str, actor.role_ids)) & set(acl.get("roles", []))) or
+            actor.department_id != "0" and actor.department_id in acl.get("departments", []))
+
+
+async def audit_action(db, request, actor, action, target, details):
+    await db.execute(audit.insert().values(id=identifier(), action=action, target_id=target,
+        details=details, request_id=get_request_context(request).request_id, **author(actor)))
+
+
+async def load(db, table, target, locked=False):
+    query = sa.select(table).where(common_filter(table), table.c.id == target)
+    row = (await db.execute(query.with_for_update() if locked else query)).mappings().one_or_none()
+    if row is None:
+        raise AppError(404, "mcp_record_missing", "MCP记录不存在或不可访问")
+    return row
+
+
+def version_check(row, body):
+    if row["lock_version"] != body.version:
+        raise AppError(409, "mcp_version_changed", "配置已变化，请刷新后重试")
+
+
+@router.get("/servers", summary="管理员查看固定MCP服务登记")
+async def servers(actor: Actor, db: Database):
+    administrator(actor)
+    rows = (await db.execute(sa.select(server).where(common_filter(server)).order_by(server.c.create_date.desc()).limit(100))).mappings().all()
+    return dict(items=[dict(id=str(row["id"]), name=row["name"], endpoint=row["endpoint"], owner=row["owner"],
+        environment=row["environment"], credential_ref=row["credential_ref"], status=row["status"], version=row["lock_version"]) for row in rows])
+
+
+@router.post("/servers", summary="登记固定MCP服务，默认停用，不访问远端")
+async def register(body: ServerInput, actor: Actor, db: Database, request: Request):
+    administrator(actor)
+    values = body.model_dump()
+    endpoint_headers(request.app.state.settings, values)
+    target = identifier()
+    await db.execute(server.insert().values(id=target, **values, **author(actor)))
+    await audit_action(db, request, actor, "server:register", target, {})
+    await db.commit()
+    return dict(id=str(target))
+
+
+@router.post("/servers/{server_id}/enable", summary="启用固定服务，调用时仍需已发布版本与ACL")
+async def enable(server_id: PathId, body: VersionInput, actor: Actor, db: Database, request: Request):
+    administrator(actor)
+    row = await load(db, server, server_id, True)
+    version_check(row, body)
+    endpoint_headers(request.app.state.settings, row)
+    await db.execute(server.update().where(server.c.id == server_id).values(status=1, **modification(actor)))
+    await audit_action(db, request, actor, "server:enable", server_id, {})
+    await db.commit()
+    return dict(status="enabled")
+
+
+@router.post("/servers/{server_id}/disable", summary="停用服务，阻止新调用，不撤销已发送请求")
+async def disable_server(server_id: PathId, body: VersionInput, actor: Actor, db: Database, request: Request):
+    administrator(actor)
+    row = await load(db, server, server_id, True)
+    version_check(row, body)
+    await db.execute(server.update().where(server.c.id == server_id).values(status=0, **modification(actor)))
+    await audit_action(db, request, actor, "server:disable", server_id, {})
+    await db.commit()
+    return dict(status="disabled")
+
+
+@router.post("/servers/{server_id}/discover", summary="发现远程工具并保存不可变待审核快照，不自动发布")
+async def discovery(server_id: PathId, body: VersionInput, actor: Actor, db: Database, request: Request):
+    administrator(actor)
+    row = dict(await load(db, server, server_id))
+    version_check(row, body)
+    if row["status"] != 1:
+        raise AppError(409, "mcp_server_disabled", "请先启用服务")
+    await db.rollback()
+    try:
+        async with connection(request.app.state.mcp_http, request.app.state.settings, row) as headers:
+            snapshots = await discover(request.app.state.mcp_http, row, headers)
+    except TimeoutError:
+        raise AppError(504, "mcp_timeout", "MCP发现超时，未发布任何工具") from None
+    current = await load(db, server, server_id, True)
+    version_check(current, body)
+    existing = set((await db.execute(sa.select(tool.c.snapshot_digest).where(common_filter(tool), tool.c.server_id == server_id))).scalars().all())
+    added = 0
+    for snapshot in snapshots:
+        fingerprint = digest(row, snapshot)
+        if fingerprint not in existing:
+            await db.execute(tool.insert().values(id=identifier(), server_id=server_id, name=snapshot["name"],
+                snapshot_digest=fingerprint, snapshot=snapshot, **author(actor)))
+            added += 1
+    await audit_action(db, request, actor, "server:discover", server_id, dict(discovered=len(snapshots), added=added))
+    await db.commit()
+    return dict(discovered=len(snapshots), added=added)
+
+
+@router.get("/tools", summary="只返回当前主体已获准的发布工具，管理员同时查看待审核快照")
+async def tools(actor: Actor, db: Database):
+    rows = (await db.execute(sa.select(tool, server.c.name.label("server_name"), server.c.status.label("server_status"))
+        .select_from(tool.join(server, tool.c.server_id == server.c.id)).where(common_filter(tool), common_filter(server))
+        .order_by(tool.c.create_date.desc(), tool.c.id.desc()).limit(500))).mappings().all()
+    return dict(items=[dict(id=str(row["id"]), server_id=str(row["server_id"]), server_name=row["server_name"],
+        name=row["name"], snapshot=row["snapshot"], digest=row["snapshot_digest"], status=row["status"],
+        server_status=row["server_status"], version=row["lock_version"], available=row["status"] == 1 and row["server_status"] == 1 and allowed(row, actor),
+        acl=row["acl"] if actor.admin else None, review_note=row["review_note"] if actor.admin else "")
+        for row in rows if actor.admin or row["status"] == 1 and row["server_status"] == 1 and allowed(row, actor)])
+
+
+@router.post("/tools/{tool_id}/publish", summary="确认只读公共资源并发布固定版本ACL，默认不给管理员执行特权")
+async def publish(tool_id: PathId, body: PublishInput, actor: Actor, db: Database, request: Request):
+    administrator(actor)
+    initial = await load(db, tool, tool_id)
+    await load(db, server, initial["server_id"], True)
+    row = await load(db, tool, tool_id, True)
+    version_check(row, body)
+    snapshot = row["snapshot"]
+    annotations = snapshot.get("annotations", {})
+    if not isinstance(annotations, dict) or annotations.get("readOnlyHint") is not True or annotations.get("destructiveHint") is True:
+        raise AppError(422, "mcp_readonly_required", "工具须声明只读，并由管理员核查公共资源与真实副作用")
+    if not body.readonly_public_confirmed or not body.review_note.strip():
+        raise AppError(422, "mcp_readonly_required", "须确认只读公共资源并填写核查依据")
+    schema_check(snapshot.get("inputSchema"))
+    if snapshot["inputSchema"]["type"] != "object":
+        raise AppError(422, "mcp_schema_unsupported", "工具输入Schema须为对象")
+    if "outputSchema" in snapshot:
+        schema_check(snapshot["outputSchema"])
+    acl = body.acl.model_dump()
+    if not any(acl.values()) or any(not value.isascii() or not value.isdigit() or int(value) <= 0 or int(value) >= 2**63
+                                  for values in acl.values() for value in values):
+        raise AppError(422, "mcp_acl_invalid", "ACL须明确填写有效用户、角色或直属部门ID")
+    await db.execute(tool.update().where(tool.c.id == tool_id).values(status=1, acl=acl,
+        review_note=body.review_note, **modification(actor)))
+    await audit_action(db, request, actor, "tool:publish", tool_id, dict(acl=acl, digest=row["snapshot_digest"]))
+    await db.commit()
+    return dict(status="published")
+
+
+@router.post("/tools/{tool_id}/disable", summary="停用工具版本并保留历史快照和调用记录")
+async def disable_tool(tool_id: PathId, body: VersionInput, actor: Actor, db: Database, request: Request):
+    administrator(actor)
+    initial = await load(db, tool, tool_id)
+    await load(db, server, initial["server_id"], True)
+    row = await load(db, tool, tool_id, True)
+    version_check(row, body)
+    await db.execute(tool.update().where(tool.c.id == tool_id).values(status=2, **modification(actor)))
+    await audit_action(db, request, actor, "tool:disable", tool_id, {})
+    await db.commit()
+    return dict(status="disabled")
+
+
+async def execution_state(db, actor, tool_id):
+    initial = await load(db, tool, tool_id)
+    source = dict(await load(db, server, initial["server_id"], True))
+    row = dict(await load(db, tool, tool_id, True))
+    if source["status"] != 1 or row["status"] != 1 or not allowed(row, actor):
+        raise AppError(403, "mcp_tool_denied", "工具已停用、未发布或当前身份不在授权范围")
+    return row, source
+
+
+@router.post("/tools/{tool_id}/call", summary="幂等手动调用公司公共只读工具，重新核验版本与ACL，不调用模型")
+async def invoke(tool_id: PathId, body: CallInput, actor: Actor, db: Database, request: Request):
+    target, started, outcome, error_code, size = None, time.monotonic(), 8, "mcp_interrupted", 0
+    try:
+        raw = encoded(body.arguments)
+        if len(raw) > 16384:
+            raise AppError(422, "mcp_arguments_too_large", "工具参数不得超过16KiB")
+        fingerprint = hashlib.sha256(raw).hexdigest()
+        row, source = await execution_state(db, actor, tool_id)
+        previous = (await db.execute(sa.select(call).where(common_filter(call), call.c.user_id == int(actor.id),
+            call.c.request_key == str(body.request_key)))).mappings().one_or_none()
+        if previous:
+            if previous["tool_id"] != tool_id or previous["arguments_digest"] != fingerprint:
+                raise AppError(409, "mcp_idempotency_conflict", "调用键已用于其他版本或参数")
+            return dict(id=str(previous["id"]), status=previous["status"], replayed=True, result=None)
+        validate_value(body.arguments, row["snapshot"]["inputSchema"])
+        endpoint_headers(request.app.state.settings, source)
+        await db.execute(call.update().where(call.c.server_id == source["id"], call.c.status == 1,
+            call.c.create_date < now_utc() - timedelta(seconds=60)).values(status=8, error_code="mcp_interrupted", **modification(actor)))
+        active = await db.scalar(sa.select(sa.func.count()).select_from(call).where(
+            common_filter(call), call.c.server_id == source["id"], call.c.status == 1))
+        if active >= 4:
+            raise AppError(429, "mcp_concurrency_limit", "该MCP服务已有4个执行中请求")
+        target = identifier()
+        # 登记执行意图后才访问远端；崩溃后同一幂等键只查状态，不自动重发
+        with anyio.CancelScope(shield=True):
+            await db.execute(call.insert().values(id=target, user_id=int(actor.id), department_id=int(actor.department_id),
+                tool_id=tool_id, server_id=source["id"], request_key=str(body.request_key), arguments_digest=fingerprint,
+                request_id=get_request_context(request).request_id, status=1, **author(actor)))
+            await db.commit()
+        async with connection(request.app.state.mcp_http, request.app.state.settings, source) as headers:
+            current = await discover(request.app.state.mcp_http, source, headers)
+            found = next((item for item in current if item["name"] == row["name"]), None)
+            if found is None or digest(source, found) != row["snapshot_digest"]:
+                raise AppError(409, "mcp_tool_changed", "远程工具契约已变化，请重新发现和审核发布")
+            refreshed = await request.app.state.internal_client.get_mcp_principal(SecretStr(request.cookies.get(
+                session_cookie_name(request.app.state.settings.environment), "")))
+            if refreshed.id != actor.id:
+                raise AppError(401, "login_required", "当前会话主体已变化，请重新登录")
+            actor = refreshed
+            latest, current_source = await execution_state(db, actor, tool_id)
+            if latest["snapshot_digest"] != row["snapshot_digest"] or current_source["lock_version"] != source["lock_version"]:
+                raise AppError(409, "mcp_version_changed", "工具服务在调用前已变化")
+            await db.rollback()
+            result, _ = await rpc(request.app.state.mcp_http, source["endpoint"], headers,
+                "tools/call", dict(name=row["name"], arguments=body.arguments))
+        size = len(encoded(result))
+        if size > 65536 or type(result.get("isError", False)) is not bool or not isinstance(result.get("content"), list):
+            raise AppError(502, "mcp_contract_error", "工具结果超限或结构无效")
+        if any(not isinstance(item, dict) or item.get("type") != "text" or not isinstance(item.get("text"), str) for item in result["content"]):
+            raise AppError(502, "mcp_contract_error", "首期只接受文本工具结果")
+        if result.get("isError"):
+            raise AppError(502, "mcp_tool_error", "工具执行失败，错误正文不进入审计")
+        if "outputSchema" in row["snapshot"]:
+            try:
+                validate_value(result.get("structuredContent"), row["snapshot"]["outputSchema"])
+            except AppError:
+                raise AppError(502, "mcp_contract_error", "工具结构化结果不符合发布Schema") from None
+        outcome, error_code = (2 if result["content"] or result.get("structuredContent") else 3), ""
+        return dict(id=str(target), status=outcome, replayed=False, result={key: result[key]
+            for key in ("content", "structuredContent", "isError") if key in result})
+    except (AppError, TimeoutError) as error:
+        if isinstance(error, TimeoutError):
+            error = AppError(504, "mcp_timeout", "MCP总调用超时，不自动重试")
+        error_code = error.code
+        outcome = 4 if error.status_code in {401, 403, 409, 422, 429} else 5 if error.status_code == 504 else 7 if error.code in {"mcp_contract_error", "mcp_result_too_large"} else 6
+        if target is None:
+            with anyio.CancelScope(shield=True):
+                await db.rollback()
+                await audit_action(db, request, actor, "tool:denied", tool_id, dict(error_code=error_code))
+                await db.commit()
+        raise error
+    finally:
+        if target is not None:
+            with anyio.CancelScope(shield=True):
+                await db.rollback()
+                await db.execute(call.update().where(call.c.id == target, call.c.status == 1).values(
+                    status=outcome, error_code=error_code, result_bytes=size,
+                    elapsed_ms=int((time.monotonic() - started) * 1000), **modification(actor)))
+                await db.commit()
+
+
+@router.get("/calls", summary="管理员查看全部工具调用元数据，员工仅查看本人")
+async def calls(actor: Actor, db: Database, page: Annotated[int, Query(ge=1, le=100000)] = 1):
+    condition = common_filter(call) if actor.admin else sa.and_(common_filter(call), call.c.user_id == int(actor.id))
+    rows = (await db.execute(sa.select(call).where(condition).order_by(call.c.create_date.desc(), call.c.id.desc())
+        .offset((page - 1) * 20).limit(20))).mappings().all()
+    total = await db.scalar(sa.select(sa.func.count()).select_from(call).where(condition))
+    return dict(items=[dict(id=str(row["id"]), tool_id=str(row["tool_id"]), user_id=str(row["user_id"]), status=row["status"],
+        error_code=row["error_code"], request_key=row["request_key"], request_id=row["request_id"], elapsed_ms=row["elapsed_ms"],
+        result_bytes=row["result_bytes"], created_at=iso_date(row["create_date"])) for row in rows], total=total, page=page)
+
+
+@router.get("/tools/{tool_id}/calls/{request_key}", summary="只读查询本人幂等调用状态，未登记也不触发执行")
+async def call_state(tool_id: PathId, request_key: UUID, actor: Actor, db: Database):
+    row = (await db.execute(sa.select(call).where(common_filter(call), call.c.user_id == int(actor.id),
+        call.c.tool_id == tool_id, call.c.request_key == str(request_key)))).mappings().one_or_none()
+    if row is None:
+        raise AppError(404, "mcp_call_missing", "未查到本次调用，请核对调用记录后再决定是否发起新调用")
+    return dict(id=str(row["id"]), status=row["status"], replayed=True, result=None)
+
+
+@router.get("/audits", summary="管理员读取MCP配置与拒绝审计，不返回工具正文或凭据")
+async def audits(actor: Actor, db: Database, page: Annotated[int, Query(ge=1, le=100000)] = 1):
+    administrator(actor)
+    rows = (await db.execute(sa.select(audit).where(common_filter(audit)).order_by(audit.c.create_date.desc(), audit.c.id.desc())
+        .offset((page - 1) * 20).limit(20))).mappings().all()
+    total = await db.scalar(sa.select(sa.func.count()).select_from(audit).where(common_filter(audit)))
+    return dict(items=[dict(id=str(row["id"]), action=row["action"], target_id=str(row["target_id"]),
+        request_id=row["request_id"], details=row["details"], created_at=iso_date(row["create_date"])) for row in rows], total=total, page=page)

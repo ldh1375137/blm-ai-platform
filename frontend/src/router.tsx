@@ -6,7 +6,6 @@ import { PageHeader, Panel } from './components/ui';
 import { AccountsPage } from './pages/accounts';
 import { ApiKeysPage } from './pages/api-keys';
 import { EmployeeKeysPage } from './pages/employee-keys';
-import { CatalogPage } from './pages/catalog';
 import { ChatPage } from './pages/chat';
 import { CostTrendsPage } from './pages/cost-trends';
 import { BudgetSettingsPage } from './pages/budget-settings';
@@ -17,6 +16,7 @@ import { ModelCatalogPage } from './pages/model-catalog';
 import { ModelPublishingPage } from './pages/model-publishing';
 import { ModelUsagePage } from './pages/model-usage';
 import { ModelsPage } from './pages/models';
+import { McpPage } from './pages/mcp';
 import { OrganizationPage } from './pages/organization';
 import { OverviewPage } from './pages/overview';
 import { SecurityPage } from './pages/security';
@@ -42,7 +42,12 @@ export const router = createRouter({
                 { path: 'applications', redirect: { path: '/model-catalog', query: { view: 'access' } } },
                 { path: 'approvals', component: ApprovalsPage },
                 { path: 'model-publishing', component: ModelPublishingPage },
-                { path: 'tools', component: CatalogPage, props: { kind: 'tools' } },
+                { path: 'tools', redirect: '/mcp/tools' },
+                { path: 'mcp', redirect: '/mcp/tools' },
+                { path: 'mcp/tools', component: McpPage, props: { section: 'tools' } },
+                { path: 'mcp/servers', component: McpPage, props: { section: 'servers' } },
+                { path: 'mcp/audits', component: McpPage, props: { section: 'audits' } },
+                { path: 'mcp/calls', component: McpPage, props: { section: 'calls' } },
                 { path: 'roles', component: RolesPage },
                 { path: 'menus', component: MenusPage },
                 { path: 'dictionaries', component: DictionariesPage },

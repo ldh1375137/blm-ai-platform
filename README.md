@@ -146,9 +146,47 @@ $env:PYTHONPATH='tests;src'
 
 2026-12-23私有Chat主备补齐后的授权验证：按上述后端命令与现有Node 24.24.0重跑，后端140项、前端80项，共220项通过，失败0、跳过0。新增后端14项、前端1项，覆盖实际文本HTTP适配器500后切换及连接关闭、四类允许切换故障、禁止第三次调用、正文后不切换、会话失效及员工变化、备用授权/部署/预算拒绝、停止与服务取消、独立备用费率与四层预算、上下文和输出上限，以及主备快照与弹窗费用展示。仅同步旧测试契约并补充用例，未因测试修改业务代码；Node 18首次启动失败，改用原有Node 24后全部通过，未安装依赖。该结果针对当前完整工作区，包含原有未提交改动，未独立检出提交复测；MySQL事务、迁移和真实厂商及客户端边界不变。
 
-多模态、MCP 工具执行、Skills、RAG及钉钉登录尚未实现。完整第三方客户端兼容及生产上线验收仍未完成。
+多模态、Skills、RAG及钉钉登录尚未实现。MCP通用最小闭环源码见下文；Chat自动工具编排、完整第三方客户端兼容及生产上线验收仍未完成。
+
+## MCP 通用最小闭环（2026-12-23，已完成隔离回归）
+
+MCP 管理为独立父菜单，下设工具目录 `/mcp/tools`、服务登记 `/mcp/servers`、管理审计 `/mcp/audits`、调用记录 `/mcp/calls`；旧 `/tools` 和 `/mcp` 重定向到工具目录。管理员登记固定Streamable HTTP服务（名称、负责人、测试/生产环境、固定地址、凭据引用），确认启用后执行 `initialize → notifications/initialized → tools/list` 发现工具。工具契约与服务地址生成不可变快照，新契约不自动替换旧发布。管理员核查真实只读副作用和公司公共资源范围、填写依据后，按用户/角色/直属部门任意命中的ACL发布；管理员管理权不自动授予执行权。服务与工具停用均阻止新调用，已发出的远端请求无法撤销。
+
+员工只看当前已授权工具，并可在独立弹窗手动调用。平台仅转发固定业务路由，MCP接口只允许平台服务令牌；员工会话经 `MCP → 平台主体复核 → 认证服务` 实时验证。远程发现结束、`tools/call` 前再次复核同一员工、当前ACL及服务版本，并比对远端工具契约；变化时拒绝，不自动扩大已批准范围。下游仅接收公司公共工具参数和配置的服务凭据，不转交浏览器Cookie或员工身份头。私有业务数据必须以后接入有效用户委托，不能把ACL当成WMS数据权限。
+
+传输按 [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)、[生命周期](https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle) 与 [Tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) 规范实现受限客户端，接受2025-11-25/2025-06-18协商结果、JSON或SSE响应及会话头，退出时尽力DELETE会话。仅发现与同步调用，不支持旧HTTP+SSE、stdio、反向sampling/elicitation、异步任务、OAuth发现或外部 `/mcp` 门面；个人模型Key不新增MCP权限，Chat暂不自动调用工具。真实业务服务后续接入，没有虚构WMS订单接口，也没有默认连接真实服务。
+
+运行前由运维在MCP服务配置 `BLM_MCP_GATEWAY_MCP_ALLOWED_ORIGINS`（JSON数组，仅协议、主机、端口，无末尾斜线）和按需配置 `BLM_MCP_GATEWAY_MCP_SERVER_TOKENS`（JSON对象：凭据引用到Bearer令牌）；空白名单默认拒绝所有远端地址，生产服务只允许HTTPS，固定地址禁止查询串、内嵌凭据和跳转。凭据不通过页面录入、不写数据库及审计。`start-local.ps1`已补齐平台→MCP的 `mcp:gateway` 和MCP→平台的 `mcp:principal:inspect` 最小调用范围；自定义部署需同步配置两个方向。
+
+输入最多16KiB，结果最多64KiB，工具发现最多10页/100个且快照合计256KiB；单服务最多4个执行中调用，单次生命周期总超时20秒，不自动重试。首期JSON Schema子集支持显式单一类型、关闭额外属性的对象及required、数组items、长度/数量/数值边界和严格枚举；拒绝 `$ref`、组合、pattern、format等未实现约束。结构化输出声明了Schema时必须匹配，工具content仅接受文本，不加载图片、文件或链接。
+
+调用开始前持久化幂等UUID、工具版本、参数摘要和身份元数据；相同员工同键同参数只返回原调用状态，不重发、不缓存正文，相同键不同参数返回冲突。弹窗首次提交结果不明后只执行GET状态查询，未登记时也不借查询触发执行。超时、断线和取消保留状态，超过60秒的执行中记录在后续同服务调用准入时标为中断未知，不恢复执行。调用记录只有状态、受控错误、耗时、结果大小和请求ID；管理员可见公司记录，员工仅本人，管理与拒绝审计不含参数、结果和凭据。结果仅显示在本次调用弹窗，关闭即清除。
+
+新增 `0017_mcp_center` 迁移和 `backend/sql/20261223_0017_mcp_grants.sql`，仅MCP账号读写四张MCP表；平台与认证账号不新增MCP表权限。沿用菜单205和 `/tools` 路径，名称更新为“MCP 中心”；未扩大角色菜单授权。schema就绪目标已更新0017，必须经授权执行迁移及最小授权后再启动新版服务。
+
+2026-12-23经授权完成本地隔离回归：后端183项、前端89项，共272项通过，失败0、跳过0；相对上次220项新增MCP后端43项、前端9项。覆盖JSON/SSE及分块CRLF、会话协商和清理、固定地址和凭据引用、禁止跳转与重试、工具发现去重及待审核快照、发布Schema和ACL、管理员无执行特权、幂等与并发准入、调用前契约/主体/授权/版本变化、超时及取消终态、元数据审计、HTTP服务范围、同源保护，以及真实无头浏览器中的登记→发现→发布→调用、结果转义和结果不明时只读查询。首轮修正了一处新测试对SQLAlchemy默认值对象的断言写法，最终全部通过，未因测试修改业务代码。
+
+复现命令（现有依赖，PowerShell）：
+
+```powershell
+# 在 backend 目录
+$env:PYTHONPATH='tests;src'
+./.venv/Scripts/python.exe -X utf8 -B -m unittest test_mcp test_gateway_compatibility test_budget_currency test_model_stream test_chat test_model_invocation.InvocationInputTests test_model_invocation.KeyPrincipalTests test_feishu_qr test_feishu_auth -q
+# 在 frontend 目录，使用现有Node 24运行时
+& 'C:/Users/Administrator/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/bin/node.exe' --test --test-concurrency=1 tests/proxy.test.mjs tests/vue-runtime.test.mjs tests/request-key.test.mjs
+```
+
+验证针对当前完整工作区，包含保留的原有未提交改动。后端数据库会话、认证及远程HTTP使用替身，前端使用本地Vite合成API和真实无头浏览器；未证明MySQL真实事务、行锁、并发幂等及授权脚本可用性。未执行0017迁移、数据库授权、真实远程MCP/业务服务调用、收费模型调用、独立编译或全量构建、业务服务重启、部署或提交推送。通用闭环已通过上述隔离范围，真实业务服务仍待接入验收。
+
+2026-12-23本机启动收口：经用户另行授权，已完整备份本机数据库（mysqldump文件235565字节，含完成标记；未执行恢复演练），将0015升级至0017并执行MCP最小授权。回读确认四张MCP表、主备fallback_snapshot字段及菜单205名称；MCP运行账号可读取四表，均无业务记录。前端5137及后端9000/9001/9002已重启，三个后端readyz的MySQL/schema/Redis均为ok，前端页面与三个服务代理均返回200，未登录MCP入口返回401。未登记或调用真实远程工具，未执行收费模型调用；本次仅执行迁移、授权和启动检查，未重跑测试用例，不代表真实业务联调、恢复能力或生产验收。
+
+2026-12-23菜单拆分：新增父目录60，原菜单205迁为工具目录，保留其角色绑定；调用记录603复制205的角色范围，服务登记601和管理审计602仅管理员导航可见，后端管理权限和工具执行ACL保持原规则。已备份并执行本机菜单脚本 [MCP独立导航](backend/sql/20261223_mcp_navigation.sql)，不增加schema版本。四个页面各自拥有路由与页签，切换时清理页面状态，页面内不再显示四个切换按钮。本次未运行测试或构建，前述272项为拆分前的隔离结果，原MCP浏览器用例仍使用页内切换入口，后续授权测试时需同步。
 
 长期方向是将模型、工具与知识访问纳入统一的权限和审计体系，并逐步接入企业业务场景。
+
+MCP管理父菜单、工作台入口及菜单配置预览统一使用插头图标 `plug`，已加入前后端图标映射与白名单。本机已备份后执行 [MCP菜单图标](backend/sql/20261223_mcp_menu_icon.sql) 并回读确认，仅改变图标，不涉及业务流程；本次未执行测试用例。
+
+菜单命名统一为“MCP 管理”和“Skill 管理”；Skill模块尚未实现，不新增空菜单。现有MCP父菜单更名脚本为 [MCP管理命名](backend/sql/20261223_mcp_management_menu.sql)，在独立导航脚本之后执行；本机已备份、执行并回读确认，不改变路由、角色范围或工具调用权限。本次仅调整名称，未执行测试用例。
 
 ## 项目结构
 

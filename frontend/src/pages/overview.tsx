@@ -10,7 +10,7 @@ export const OverviewPage = defineComponent(() => {
     const date = computed(() => new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }));
     const entries = computed(() => [
         { title: '模型目录', text: '查看已发布模型、数据发送范围并提交使用申请。', icon: Boxes, path: '/model-catalog', status: '可使用' },
-        { title: '工具技能', text: '业务工具目录与技能管理，后续开放。', icon: Plug, path: '/tools', status: '待开放' },
+        { title: 'MCP 管理', text: '管理 MCP 服务与工具授权，查看工具目录及调用记录。', icon: Plug, path: '/mcp/tools', status: '可使用' },
         { title: user.value?.admin ? '用户管理' : '个人资料', text: user.value?.admin ? '查看员工目录，管理角色与数据范围。' : '查看员工资料、所属部门与角色。',
             icon: user.value?.admin ? Users : ShieldCheck, path: user.value?.admin ? '/accounts' : '/security', status: '可使用' },
     ]);

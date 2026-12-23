@@ -1,0 +1,540 @@
+"""通用MCP闭环隔离回归；数据库与远程服务均为替身，不访问业务环境。"""
+
+import asyncio
+from contextlib import asynccontextmanager
+import copy
+import hashlib
+import json
+from types import SimpleNamespace
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
+
+import httpx
+from pydantic import SecretStr, ValidationError
+
+from blm_ai_platform.mcp_gateway import routes, transport
+from blm_ai_platform.mcp_gateway.schemas import CallInput, PublishInput, ServerInput, encoded, schema_check, validate_value
+from blm_ai_platform.platform_gateway import mcp as entry
+from blm_ai_platform.shared.app_factory import create_service_app
+from blm_ai_platform.shared.browser_auth import BrowserPrincipal
+from blm_ai_platform.shared.errors import AppError
+from blm_ai_platform.shared.settings import ServiceSettings
+from blm_ai_platform.shared.service_auth import issue_service_token
+
+
+INPUT = dict(type="object", properties=dict(query=dict(type="string", minLength=1, maxLength=50)),
+             required=["query"], additionalProperties=False)
+SNAPSHOT = dict(name="search_public", inputSchema=INPUT, annotations=dict(readOnlyHint=True, destructiveHint=False))
+SOURCE = dict(id=10, endpoint="https://mcp.test/rpc", credential_ref="", environment=1, status=1, lock_version=0)
+
+
+def actor(admin=False, **changes):
+    return BrowserPrincipal(**dict(dict(id="201", username="fixture", display_name="fixture", admin=admin,
+        department_id="20", role_ids=[4]), **changes))
+
+
+def settings(**changes):
+    return ServiceSettings(**dict(dict(service_name="mcp-gateway", environment="test", storage_required=False,
+        log_level="ERROR", mcp_allowed_origins=["https://mcp.test"]), **changes))
+
+
+def db_fixture(previous=None):
+    db = MagicMock()
+    result = MagicMock()
+    result.mappings.return_value.one_or_none.return_value = previous
+    result.scalars.return_value.all.return_value = []
+    db.execute = AsyncMock(return_value=result)
+    db.scalar = AsyncMock(return_value=0)
+    db.commit = AsyncMock()
+    db.rollback = AsyncMock()
+    return db
+
+
+def request_fixture():
+    return SimpleNamespace(cookies={"blm_session": "c" * 43}, state=SimpleNamespace(
+        request_context=SimpleNamespace(request_id="a" * 32, trace_id="b" * 32)),
+        app=SimpleNamespace(state=SimpleNamespace(settings=settings(), mcp_http=object(),
+            internal_client=SimpleNamespace(get_mcp_principal=AsyncMock(return_value=actor())))))
+
+
+class SchemaTests(TestCase):
+    def test_supported_nested_schema_accepts_valid_values(self):
+        schema = dict(type="object", properties=dict(rows=dict(type="array", minItems=1, maxItems=2,
+            items=dict(type="integer", minimum=0, maximum=10))), required=["rows"], additionalProperties=False)
+        schema_check(schema)
+        validate_value(dict(rows=[0, 10]), schema)
+
+    def test_required_extra_fields_type_and_bounds_reject(self):
+        for value in ({}, {"query": "x", "extra": 1}, {"query": 1}, {"query": ""}, {"query": "x" * 51}):
+            with self.subTest(value=value), self.assertRaises(AppError):
+                validate_value(value, INPUT)
+
+    def test_boolean_is_not_integer_and_nonfinite_is_not_number(self):
+        for value, schema in [(True, dict(type="integer")), (float("nan"), dict(type="number")),
+                              (float("inf"), dict(type="number"))]:
+            with self.subTest(value=value), self.assertRaises(AppError):
+                validate_value(value, schema)
+
+    def test_unsupported_schema_never_silently_passes(self):
+        for schema in [dict(type="object"), dict(type="string", pattern="x"), dict(type=["string", "null"]),
+                       dict(type="string", minimum=0), dict(type="array"), dict(type="integer", maximum=True),
+                       dict(type="object", additionalProperties=False, required=["missing"]),
+                       dict(type="string", **{"$ref": "https://external.test"})]:
+            with self.subTest(schema=schema), self.assertRaises(AppError):
+                schema_check(schema)
+
+    def test_invalid_json_values_cannot_be_fingerprinted(self):
+        for value in [float("nan"), float("inf"), "\ud800"]:
+            with self.subTest(value=repr(value)), self.assertRaises(AppError):
+                encoded(value)
+
+    def test_request_models_reject_coercion_and_client_identity(self):
+        for changes in [dict(environment=True), dict(environment="1"), dict(user_id="201"), dict(credential_ref="Bearer token")]:
+            with self.subTest(changes=changes), self.assertRaises(ValidationError):
+                ServerInput.model_validate(dict(dict(name="fixture", owner="owner", endpoint=SOURCE["endpoint"], environment=1), **changes))
+        for confirmation in [False, 1, "true"]:
+            with self.subTest(confirmation=confirmation), self.assertRaises(ValidationError):
+                PublishInput.model_validate(dict(version=0, acl=dict(users=["201"]),
+                    readonly_public_confirmed=confirmation, review_note="review evidence"))
+        self.assertEqual(len(str(CallInput.model_validate(dict(request_key=str(uuid4()))).request_key)), 36)
+
+    def test_acl_has_no_admin_bypass_or_managed_department_expansion(self):
+        self.assertFalse(routes.allowed(dict(acl={}), actor(True)))
+        self.assertFalse(routes.allowed(dict(acl=dict(departments=["30"])), actor(managed_department_ids=["30"])))
+        for acl in [dict(users=["201"]), dict(roles=["4"]), dict(departments=["20"])]:
+            with self.subTest(acl=acl):
+                self.assertTrue(routes.allowed(dict(acl=acl), actor()))
+
+    def test_fixed_origin_and_credentials_policy(self):
+        for endpoint in ["https://mcp.test.evil/rpc", "https://user:pass@mcp.test/rpc", "https://mcp.test/rpc?token=x",
+                         "https://mcp.test/rpc#part", "http://127.0.0.1/rpc", "https://mcp.test:bad/rpc", "https://mcp.test/\nrpc"]:
+            with self.subTest(endpoint=endpoint), self.assertRaises(AppError):
+                transport.endpoint_headers(settings(), dict(SOURCE, endpoint=endpoint))
+        with self.assertRaises(AppError):
+            transport.endpoint_headers(settings(environment="production", storage_required=True,
+                mcp_allowed_origins=["http://mcp.test"]), dict(SOURCE, endpoint="http://mcp.test/rpc"))
+        with self.assertRaises(AppError):
+            transport.endpoint_headers(settings(), dict(SOURCE, credential_ref="missing"))
+        headers = transport.endpoint_headers(settings(mcp_server_tokens={"fixture": SecretStr("fixture-only")}),
+            dict(SOURCE, credential_ref="fixture"))
+        self.assertEqual(headers["Authorization"], "Bearer fixture-only")
+
+
+class Chunks(httpx.AsyncByteStream):
+    def __init__(self, chunks):
+        self.chunks, self.closed = chunks, False
+
+    async def __aiter__(self):
+        for chunk in self.chunks:
+            yield chunk
+
+    async def aclose(self):
+        self.closed = True
+
+
+class TransportTests(IsolatedAsyncioTestCase):
+    async def run_rpc(self, handler, method="tools/list"):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await transport.rpc(client, SOURCE["endpoint"], {}, method)
+
+    async def test_json_rpc_matches_dynamic_id(self):
+        def handler(request):
+            body = json.loads(request.content)
+            return httpx.Response(200, json=dict(jsonrpc="2.0", id=body["id"], result=dict(tools=[])))
+        self.assertEqual(await self.run_rpc(handler), (dict(tools=[]), None))
+
+    async def test_sse_chunked_crlf_notifications_and_multiline_result_close_stream(self):
+        streams = []
+        def handler(request):
+            key = json.loads(request.content)["id"]
+            stream = Chunks([b': keepalive\r', b'\ndata: {"jsonrpc":"2.0","method":"notifications/progress"}\r',
+                b'\n\r', b'\ndata: {"jsonrpc":"2.0",\r',
+                ('\ndata: "id":"' + key + '","result":{"tools":[]}}\r').encode(), b'\n\r', b'\n'])
+            streams.append(stream)
+            return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=stream)
+        self.assertEqual(await self.run_rpc(handler), (dict(tools=[]), None))
+        self.assertTrue(streams[0].closed)
+
+    async def test_redirect_network_and_timeout_are_not_retried(self):
+        for failure in [httpx.Response(302, headers={"Location": "https://other.test"}),
+                        httpx.ConnectError("fixture"), httpx.ReadTimeout("fixture")]:
+            calls = []
+            def handler(request):
+                calls.append(request)
+                if isinstance(failure, Exception):
+                    raise failure
+                return failure
+            with self.subTest(failure=type(failure).__name__), self.assertRaises(AppError):
+                await self.run_rpc(handler)
+            self.assertEqual(len(calls), 1)
+
+    async def test_wrong_ids_server_requests_invalid_json_and_oversize_reject(self):
+        for value in [dict(jsonrpc="2.0", id="wrong", result={}), dict(jsonrpc="2.0", id=7, method="sampling/createMessage"),
+                      dict(jsonrpc="2.0", method="notifications/progress"), [1], None]:
+            with self.subTest(value=value), self.assertRaises(AppError):
+                await self.run_rpc(lambda request: httpx.Response(200, json=value))
+        for data in [b'not-json', b'{"x":NaN}', b'x' * 262145]:
+            with self.subTest(size=len(data)), self.assertRaises(AppError):
+                await self.run_rpc(lambda request: httpx.Response(200, content=data, headers={"Content-Type": "application/json"}))
+
+    async def test_session_initialization_headers_and_cleanup_on_business_error(self):
+        seen = []
+        def handler(request):
+            body = json.loads(request.content) if request.content else {}
+            seen.append((request, body))
+            if request.method == "DELETE":
+                return httpx.Response(204)
+            if body["method"] == "notifications/initialized":
+                return httpx.Response(202)
+            return httpx.Response(200, headers={"Mcp-Session-Id": "fixture-session"}, json=dict(
+                jsonrpc="2.0", id=body["id"], result=dict(protocolVersion="2025-11-25", capabilities=dict(tools={}))))
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            with self.assertRaisesRegex(RuntimeError, "business"):
+                async with transport.connection(client, settings(), SOURCE) as headers:
+                    self.assertEqual(headers["Mcp-Session-Id"], "fixture-session")
+                    raise RuntimeError("business")
+        self.assertEqual(len(seen), 3)
+        self.assertNotIn("id", seen[1][1])
+        self.assertEqual(seen[1][0].headers["MCP-Protocol-Version"], "2025-11-25")
+        self.assertEqual(seen[2][0].method, "DELETE")
+
+    async def test_unsupported_protocol_never_calls_tool(self):
+        seen = []
+        def handler(request):
+            body = json.loads(request.content)
+            seen.append(body["method"])
+            return httpx.Response(200, json=dict(jsonrpc="2.0", id=body["id"], result=dict(protocolVersion="old", capabilities={})))
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            with self.assertRaises(AppError):
+                async with transport.connection(client, settings(), SOURCE):
+                    self.fail("unsupported session entered")
+        self.assertEqual(seen, ["initialize"])
+
+    async def test_discovery_pages_snapshot_fields_and_duplicate_name_rejection(self):
+        seen = []
+        def handler(request):
+            body = json.loads(request.content)
+            seen.append(body["params"])
+            result = dict(tools=[dict(SNAPSHOT, privateToken="must-not-store")], nextCursor="page2") if len(seen) == 1 else dict(tools=[])
+            return httpx.Response(200, json=dict(jsonrpc="2.0", id=body["id"], result=result))
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            self.assertEqual(await transport.discover(client, SOURCE, {}), [SNAPSHOT])
+        self.assertEqual(seen, [{}, dict(cursor="page2")])
+        with patch.object(transport, "rpc", new=AsyncMock(return_value=(dict(tools=[SNAPSHOT, SNAPSHOT]), None))):
+            with self.assertRaises(AppError):
+                await transport.discover(None, SOURCE, {})
+
+
+class LifecycleTests(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.db, self.request, self.actor = db_fixture(), request_fixture(), actor(True)
+        self.real_state = routes.execution_state
+        self.row = dict(id=11, server_id=10, name=SNAPSHOT["name"], snapshot=copy.deepcopy(SNAPSHOT),
+            snapshot_digest=transport.digest(SOURCE, SNAPSHOT), status=1, lock_version=0, acl=dict(users=["201"]))
+        self.source = dict(SOURCE)
+        self.body = CallInput(request_key=uuid4(), arguments=dict(query="public fixture"))
+        for name, replacement in {"execution_state": AsyncMock(side_effect=lambda *args: (self.row, self.source)),
+                "discover": AsyncMock(side_effect=lambda *args: [self.row["snapshot"]]),
+                "rpc": AsyncMock(return_value=(dict(content=[dict(type="text", text="public result")]), None))}.items():
+            mocked = patch.object(routes, name, new=replacement)
+            setattr(self, name, mocked.start())
+            self.addCleanup(mocked.stop)
+        @asynccontextmanager
+        async def connection(*args):
+            self.assertEqual(self.db.commit.await_count, 1)
+            yield {}
+        mocked = patch.object(routes, "connection", new=connection)
+        mocked.start()
+        self.addCleanup(mocked.stop)
+
+    async def invoke(self):
+        return await routes.invoke(11, self.body, actor(), self.db, self.request)
+
+    def updates(self):
+        return [item.args[0].compile().params for item in self.db.execute.call_args_list if item.args[0].is_update]
+
+    async def test_success_commits_intent_before_remote_and_stores_only_metadata(self):
+        result = await self.invoke()
+        self.assertEqual(result["status"], 2)
+        self.rpc.assert_awaited_once()
+        self.assertEqual(self.updates()[-1]["status"], 2)
+        for item in self.db.execute.call_args_list:
+            statement = item.args[0]
+            if statement.is_insert or statement.is_update:
+                values = repr(statement.compile().params)
+                self.assertNotIn("public fixture", values)
+                self.assertNotIn("public result", values)
+
+    async def test_same_key_returns_state_without_remote_execution(self):
+        previous = dict(id=99, status=1, tool_id=11, arguments_digest=hashlib.sha256(encoded(self.body.arguments)).hexdigest())
+        self.db = db_fixture(previous)
+        self.assertEqual(await self.invoke(), dict(id="99", status=1, replayed=True, result=None))
+        self.rpc.assert_not_awaited()
+        self.discover.assert_not_awaited()
+        self.db.commit.assert_not_awaited()
+
+    async def test_same_key_other_arguments_rejected(self):
+        self.db = db_fixture(dict(id=99, status=2, tool_id=11, arguments_digest="other"))
+        with self.assertRaises(AppError) as caught:
+            await self.invoke()
+        self.assertEqual(caught.exception.code, "mcp_idempotency_conflict")
+        self.rpc.assert_not_awaited()
+
+    async def test_input_and_concurrency_rejections_make_no_remote_request(self):
+        for arguments, active in [(dict(query="", extra=1), 0), (dict(query="x" * 17000), 0), (dict(query="x"), 4)]:
+            self.db = db_fixture()
+            self.db.scalar.return_value = active
+            self.body = CallInput(request_key=uuid4(), arguments=arguments)
+            with self.subTest(active=active), self.assertRaises(AppError):
+                await self.invoke()
+        self.discover.assert_not_awaited()
+        self.rpc.assert_not_awaited()
+
+    async def test_contract_drift_blocks_tools_call(self):
+        self.discover.side_effect = None
+        self.discover.return_value = [dict(SNAPSHOT, description="changed")]
+        with self.assertRaises(AppError) as caught:
+            await self.invoke()
+        self.assertEqual(caught.exception.code, "mcp_tool_changed")
+        self.rpc.assert_not_awaited()
+        self.assertEqual(self.updates()[-1]["status"], 4)
+
+    async def test_identity_change_before_send_blocks_execution(self):
+        self.request.app.state.internal_client.get_mcp_principal.return_value = actor(id="202")
+        with self.assertRaises(AppError) as caught:
+            await self.invoke()
+        self.assertEqual(caught.exception.code, "login_required")
+        self.rpc.assert_not_awaited()
+
+    async def test_server_version_changed_before_send_blocks_execution(self):
+        self.execution_state.side_effect = [(self.row, self.source), (self.row, dict(self.source, lock_version=1))]
+        with self.assertRaises(AppError) as caught:
+            await self.invoke()
+        self.assertEqual(caught.exception.code, "mcp_version_changed")
+        self.rpc.assert_not_awaited()
+
+    async def test_acl_revocation_before_send_blocks_execution(self):
+        self.execution_state.side_effect = [(self.row, self.source), AppError(403, "mcp_tool_denied", "revoked")]
+        with self.assertRaises(AppError):
+            await self.invoke()
+        self.rpc.assert_not_awaited()
+        self.assertEqual(self.updates()[-1]["status"], 4)
+
+    async def test_timeout_is_recorded_without_retry(self):
+        self.rpc.side_effect = AppError(504, "mcp_timeout", "fixture")
+        with self.assertRaises(AppError):
+            await self.invoke()
+        self.rpc.assert_awaited_once()
+        self.assertEqual(self.updates()[-1]["status"], 5)
+
+    async def test_cancel_records_unknown_execution_state(self):
+        self.rpc.side_effect = asyncio.CancelledError()
+        with self.assertRaises(asyncio.CancelledError):
+            await self.invoke()
+        self.assertEqual(self.updates()[-1]["status"], 8)
+
+    async def test_tool_error_and_invalid_result_are_not_returned(self):
+        for result, status in [(dict(content=[], isError=True), 6),
+                (dict(content=[dict(type="image", data="private")]), 7), (dict(content=[], isError=1), 7),
+                (dict(content=[dict(type="text", text="x" * 65536)]), 7)]:
+            self.db = db_fixture()
+            self.rpc.return_value = (result, None)
+            with self.subTest(result_type=status), self.assertRaises(AppError):
+                await self.invoke()
+            self.assertEqual(self.updates()[-1]["status"], status)
+
+    async def test_empty_result_has_distinct_status(self):
+        self.rpc.return_value = (dict(content=[]), None)
+        self.assertEqual((await self.invoke())["status"], 3)
+
+    async def test_output_schema_is_enforced(self):
+        self.row["snapshot"]["outputSchema"] = INPUT
+        self.row["snapshot_digest"] = transport.digest(SOURCE, self.row["snapshot"])
+        with self.assertRaises(AppError) as caught:
+            await self.invoke()
+        self.assertEqual(caught.exception.code, "mcp_contract_error")
+
+    async def test_registration_defaults_disabled_and_never_contacts_remote(self):
+        await routes.register(ServerInput(name="fixture", owner="owner", endpoint=SOURCE["endpoint"], environment=1),
+            self.actor, self.db, self.request)
+        insert = self.db.execute.call_args_list[0].args[0]
+        self.assertEqual(str(insert.table.c.status.server_default.arg), "0")
+        self.db.commit.assert_awaited_once()
+        self.discover.assert_not_awaited()
+
+    async def test_employee_cannot_register_or_publish(self):
+        with self.assertRaises(AppError):
+            await routes.register(ServerInput(name="fixture", owner="owner", endpoint=SOURCE["endpoint"], environment=1),
+                actor(), self.db, self.request)
+        self.db.execute.assert_not_awaited()
+
+    async def test_publishing_requires_readonly_closed_schema_acl_and_matching_version(self):
+        body = PublishInput(version=0, acl=dict(users=["201"]), readonly_public_confirmed=True, review_note="review evidence")
+        for changes, body_changes in [(dict(snapshot=dict(SNAPSHOT, annotations={})), {}),
+                (dict(snapshot=dict(SNAPSHOT, inputSchema=dict(type="object"))), {}),
+                ({}, dict(acl={})), ({}, dict(acl=dict(users=["0"]))), ({}, dict(version=1))]:
+            row = dict(self.row, **changes)
+            with patch.object(routes, "load", new=AsyncMock(side_effect=[row, self.source, row])):
+                with self.subTest(changes=changes, body=body_changes), self.assertRaises(AppError):
+                    await routes.publish(11, PublishInput.model_validate(dict(body.model_dump(), **body_changes)),
+                        self.actor, self.db, self.request)
+        self.db.commit.assert_not_awaited()
+        with patch.object(routes, "load", new=AsyncMock(side_effect=[self.row, self.source, self.row])):
+            await routes.publish(11, body, self.actor, self.db, self.request)
+        self.assertEqual(self.updates()[-1]["status"], 1)
+
+    async def test_readonly_state_lookup_scopes_to_employee_tool_and_key(self):
+        self.db = db_fixture(dict(id=99, status=8))
+        result = await routes.call_state(11, self.body.request_key, actor(), self.db)
+        self.assertEqual(result, dict(id="99", status=8, replayed=True, result=None))
+        params = self.db.execute.call_args.args[0].compile().params
+        self.assertIn(201, params.values())
+        self.assertIn(11, params.values())
+        self.assertIn(str(self.body.request_key), params.values())
+        self.db.commit.assert_not_awaited()
+        self.rpc.assert_not_awaited()
+
+    async def test_disabled_or_unpublished_or_ungranted_tools_block_execution(self):
+        for tool_changes, server_changes in [(dict(status=0), {}), ({}, dict(status=0)), (dict(acl={}), {})]:
+            with patch.object(routes, "load", new=AsyncMock(side_effect=[self.row,
+                    dict(self.source, **server_changes), dict(self.row, **tool_changes)])):
+                with self.subTest(tool=tool_changes, server=server_changes), self.assertRaises(AppError):
+                    await self.real_state(self.db, actor(True), 11)
+
+
+class EntryTests(IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.platform_settings = settings(service_name="platform-gateway", internal_targets={"mcp-gateway": dict(
+            url="https://internal-mcp.test", secret="s" * 32, scopes=["mcp:gateway"])})
+        self.app = create_service_app("platform-gateway", description="isolated MCP entry", settings=self.platform_settings)
+        self.app.include_router(entry.router)
+        self.app.state.internal_client = SimpleNamespace(get_browser_principal=AsyncMock(return_value=actor()))
+        self.forwarded = []
+        def handler(request):
+            self.forwarded.append(request)
+            return httpx.Response(200, json=dict(items=[]))
+        upstream = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        self.app.state.internal_client.client = upstream
+        self.addAsyncCleanup(upstream.aclose)
+        self.http = httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app), base_url="http://platform.test",
+            cookies={"blm_session": "c" * 43})
+        self.addAsyncCleanup(self.http.aclose)
+
+    async def test_public_entry_keeps_query_and_replaces_untrusted_identity_headers(self):
+        response = await self.http.get("/api/v1/mcp/calls?page=2", headers={"Authorization": "Bearer browser-input",
+            "X-User-Id": "999", "Cookie": "blm_session=" + "c" * 43 + "; extra=private"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        request = self.forwarded[0]
+        self.assertEqual(str(request.url), "https://internal-mcp.test/internal/v1/mcp/calls?page=2")
+        self.assertNotEqual(request.headers["Authorization"], "Bearer browser-input")
+        self.assertNotIn("x-user-id", request.headers)
+        self.assertNotIn("extra=", request.headers["Cookie"])
+
+    async def test_missing_session_does_not_forward(self):
+        self.http.cookies.clear()
+        self.assertEqual((await self.http.get("/api/v1/mcp/tools")).status_code, 401)
+        self.assertEqual(self.forwarded, [])
+
+    async def test_csrf_and_arbitrary_paths_do_not_forward(self):
+        for headers in [{}, {"X-Requested-With": "XMLHttpRequest", "Origin": "https://evil.test"}]:
+            response = await self.http.post("/api/v1/mcp/servers", json={}, headers=headers)
+            self.assertEqual(response.status_code, 403)
+        for path in ["other", "tools/1/delete", "servers/0/enable", "servers/1/enable/extra"]:
+            response = await self.http.post("/api/v1/mcp/" + path, json={}, headers={"X-Requested-With": "XMLHttpRequest"})
+            self.assertEqual(response.status_code, 404)
+        self.assertEqual(self.forwarded, [])
+
+    async def test_write_forwards_exact_json_once_and_rejects_oversize(self):
+        body = dict(request_key=str(uuid4()), arguments=dict(query="fixture"))
+        response = await self.http.post("/api/v1/mcp/tools/11/call", json=body, headers={"X-Requested-With": "XMLHttpRequest"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(json.loads(self.forwarded[0].content), body)
+        response = await self.http.post("/api/v1/mcp/tools/11/call", content=b"x" * 32769,
+            headers={"X-Requested-With": "XMLHttpRequest"})
+        self.assertEqual(response.status_code, 413)
+        self.assertEqual(len(self.forwarded), 1)
+
+    async def test_internal_service_scope_and_caller_are_required(self):
+        mcp_settings = settings(trusted_callers={name: dict(secret="s" * 32, scopes=["mcp:gateway"])
+            for name in ["platform-gateway", "auth-service"]})
+        app = create_service_app("mcp-gateway", description="isolated MCP internal", settings=mcp_settings)
+        app.include_router(routes.router)
+        internal = SimpleNamespace(get_mcp_principal=AsyncMock(return_value=actor(True)))
+        app.state.internal_client = internal
+        db = db_fixture()
+        db.execute.return_value.mappings.return_value.all.return_value = []
+        async def database():
+            yield db
+        app.dependency_overrides[routes.database] = database
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://mcp.test") as client:
+            self.assertEqual((await client.get("/internal/v1/mcp/servers")).status_code, 401)
+            for issuer, scope, expected in [("platform-gateway", [], 403), ("auth-service", ["mcp:gateway"], 403),
+                                            ("platform-gateway", ["mcp:gateway"], 200)]:
+                issuer_settings = settings(service_name=issuer, internal_targets={"mcp-gateway": dict(
+                    url="https://mcp.test", secret="s" * 32, scopes=["mcp:gateway"])})
+                token = issue_service_token(issuer_settings, "mcp-gateway", frozenset(scope))
+                response = await client.get("/internal/v1/mcp/servers", headers={"Authorization": "Bearer " + token})
+                self.assertEqual(response.status_code, expected)
+        internal.get_mcp_principal.assert_awaited_once()
+
+    async def test_employee_tool_directory_hides_drafts_disabled_and_other_acls(self):
+        rows = [dict(id=index, server_id=10, name="tool", snapshot=SNAPSHOT, snapshot_digest="digest",
+            lock_version=0, acl=acl, review_note="admin evidence", status=status, server_status=server_status,
+            server_name="fixture") for index, (status, server_status, acl) in enumerate([
+                (1, 1, dict(users=["201"])), (0, 1, dict(users=["201"])), (1, 0, dict(users=["201"])),
+                (1, 1, dict(users=["202"]))], 1)]
+        db = db_fixture()
+        db.execute.return_value.mappings.return_value.all.return_value = rows
+        result = await routes.tools(actor(), db)
+        self.assertEqual([row["id"] for row in result["items"]], ["1"])
+        self.assertIsNone(result["items"][0]["acl"])
+        self.assertEqual(result["items"][0]["review_note"], "")
+        result = await routes.tools(actor(True), db)
+        self.assertEqual(len(result["items"]), 4)
+        self.assertFalse(result["items"][-1]["available"])
+
+    async def test_discovery_creates_draft_once_without_auto_publishing(self):
+        db, request, source = db_fixture(), request_fixture(), dict(SOURCE)
+        @asynccontextmanager
+        async def connection(*args):
+            yield {}
+        with patch.object(routes, "load", new=AsyncMock(return_value=source)), patch.object(routes, "connection", new=connection), \
+                patch.object(routes, "discover", new=AsyncMock(return_value=[SNAPSHOT])):
+            result = await routes.discovery(10, routes.VersionInput(version=0), actor(True), db, request)
+            self.assertEqual(result, dict(discovered=1, added=1))
+            inserts = [item.args[0] for item in db.execute.call_args_list
+                if item.args[0].is_insert and item.args[0].table.name == routes.tool.name]
+            self.assertEqual(len(inserts), 1)
+            self.assertEqual(str(inserts[0].table.c.status.server_default.arg), "0")
+            db.execute.return_value.scalars.return_value.all.return_value = [transport.digest(source, SNAPSHOT)]
+            result = await routes.discovery(10, routes.VersionInput(version=0), actor(True), db, request)
+            self.assertEqual(result, dict(discovered=1, added=0))
+
+    async def test_schema_revision_guard_refuses_old_database(self):
+        db = db_fixture()
+        db.scalar.return_value = "20261223_0016"
+        dependency = routes.database(db)
+        with self.assertRaises(AppError) as caught:
+            await anext(dependency)
+        self.assertEqual(caught.exception.code, "mcp_migration_required")
+        db.execute.assert_not_awaited()
+
+    async def test_employee_call_history_is_own_only_and_management_audit_denied(self):
+        db = db_fixture()
+        db.execute.return_value.mappings.return_value.all.return_value = []
+        await routes.calls(actor(), db, 2)
+        statement = db.execute.call_args.args[0]
+        self.assertIn("od_mcp_call.user_id", str(statement))
+        self.assertIn(201, statement.compile().params.values())
+        self.assertEqual(statement._offset_clause.value, 20)
+        with self.assertRaises(AppError):
+            await routes.audits(actor(), db)
+
+    async def test_state_lookup_missing_never_executes_tool(self):
+        db = db_fixture()
+        with self.assertRaises(AppError) as caught:
+            await routes.call_state(11, uuid4(), actor(), db)
+        self.assertEqual(caught.exception.code, "mcp_call_missing")
+        db.commit.assert_not_awaited()

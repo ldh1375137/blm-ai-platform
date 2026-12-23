@@ -1,5 +1,5 @@
 import { computed, defineComponent, reactive, ref, toRefs, watch } from 'vue';
-import { Activity, ArrowLeftRight, BookOpen, Boxes, Building2, ChartNoAxesCombined, ClipboardList, KeyRound, LayoutDashboard, Menu, Minus, Plus, RotateCcw, Search, Settings2, ShieldCheck, Users } from '@lucide/vue';
+import { Activity, ArrowLeftRight, BookOpen, Boxes, Building2, ChartNoAxesCombined, ClipboardList, KeyRound, LayoutDashboard, Menu, Minus, Plus, RotateCcw, Search, Settings2, ShieldCheck, Users, Plug } from '@lucide/vue';
 
 import type { VNodeChild } from 'vue';
 import { useAuth } from '../auth';
@@ -107,7 +107,7 @@ export const MenusPage = defineComponent(() => {
     const newParent = ref('0');
     const menuIcons = { dashboard: LayoutDashboard, boxes: Boxes, users: Users, building: Building2,
         shield: ShieldCheck, menu: Menu, book: BookOpen, audit: ClipboardList, activity: Activity,
-        chart: ChartNoAxesCombined, settings: Settings2, key: KeyRound, clipboard: ClipboardList };
+        chart: ChartNoAxesCombined, settings: Settings2, key: KeyRound, clipboard: ClipboardList, plug: Plug };
     const matchingIds = computed(() => {
         const ids = new Set<string>();
         for (const item of list.data) {

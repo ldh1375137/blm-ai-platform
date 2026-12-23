@@ -242,6 +242,16 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
 }
 
 export const api = {
+    mcpServers: (signal?: AbortSignal) => request<{ items: McpServer[] }>('/api/v1/mcp/servers', { signal }),
+    mcpTools: (signal?: AbortSignal) => request<{ items: McpTool[] }>('/api/v1/mcp/tools', { signal }),
+    mcpCalls: (page: number, signal?: AbortSignal) => request<Paged<McpCall>>(`/api/v1/mcp/calls?page=${page}`, { signal }),
+    mcpAudits: (page: number, signal?: AbortSignal) => request<Paged<McpAudit>>(`/api/v1/mcp/audits?page=${page}`, { signal }),
+    mcpRegister: (body: McpServerInput) => request<{ id: string }>('/api/v1/mcp/servers', { method: 'POST', body: JSON.stringify(body) }),
+    mcpServerAction: (id: string, action: 'enable' | 'disable' | 'discover', version: number) => request<{ added?: number; discovered?: number }>(`/api/v1/mcp/servers/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: JSON.stringify({ version }), timeoutMs: 35000 }),
+    mcpPublish: (id: string, body: { version: number; acl: McpAcl; readonly_public_confirmed: boolean; review_note: string }) => request<void>(`/api/v1/mcp/tools/${encodeURIComponent(id)}/publish`, { method: 'POST', body: JSON.stringify(body) }),
+    mcpDisable: (id: string, version: number) => request<void>(`/api/v1/mcp/tools/${encodeURIComponent(id)}/disable`, { method: 'POST', body: JSON.stringify({ version }) }),
+    mcpCall: (id: string, request_key: string, args: Record<string, unknown>) => request<{ id: string; status: number; replayed: boolean; result: unknown }>(`/api/v1/mcp/tools/${encodeURIComponent(id)}/call`, { method: 'POST', body: JSON.stringify({ request_key, arguments: args }), timeoutMs: 35000 }),
+    mcpCallState: (id: string, key: string) => request<{ id: string; status: number; replayed: boolean; result: unknown }>(`/api/v1/mcp/tools/${encodeURIComponent(id)}/calls/${encodeURIComponent(key)}`),
     chatModels: (signal?: AbortSignal) => request<{ items: ChatModel[] }>('/api/v1/chat/models', { signal }),
     chatConversations: (page: number, signal?: AbortSignal) => request<Paged<ChatConversation>>(`/api/v1/chat/conversations?page=${page}`, { signal }),
     createChat: (title: string) => request<{ id: string }>('/api/v1/chat/conversations', { method: 'POST', body: JSON.stringify({ title }) }),
@@ -361,6 +371,15 @@ export const api = {
     modelGrants: (admin: boolean, page: number, signal?: AbortSignal) => request<Paged<ModelGrant>>(`/api/v1/${admin ? 'admin/' : ''}model-grants?page=${page}`, { signal }),
     revokeModelGrant: (id: string, body: { version: number; reason: string }) => request<void>(`/api/v1/admin/model-grants/${encodeURIComponent(id)}/revoke`, { method: 'POST', body: JSON.stringify(body) }),
 };
+
+export interface McpAcl { users: string[]; roles: string[]; departments: string[] }
+export interface McpServerInput { name: string; endpoint: string; owner: string; environment: 1 | 2; credential_ref: string }
+export interface McpServer extends McpServerInput { id: string; status: number; version: number }
+export interface McpTool { id: string; server_id: string; server_name: string; name: string; snapshot: Record<string, unknown>;
+    digest: string; status: number; server_status: number; version: number; available: boolean; acl: McpAcl | null; review_note: string }
+export interface McpCall { id: string; tool_id: string; user_id: string; status: number; error_code: string;
+    request_key: string; request_id: string; elapsed_ms: number; result_bytes: number; created_at: string }
+export interface McpAudit { id: string; action: string; target_id: string; request_id: string; details: unknown; created_at: string }
 
 export function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : '操作未完成，请稍后重试';

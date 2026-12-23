@@ -1,0 +1,64 @@
+"""浏览器MCP统一入口与内部主体复核，平台不直接读写MCP业务表"""
+
+import asyncio
+import json
+import re
+from typing import Annotated
+
+import httpx
+from fastapi import APIRouter, Depends, Request
+from fastapi.responses import JSONResponse
+
+from blm_ai_platform.platform_gateway.admin import require_browser_principal
+from blm_ai_platform.shared.browser_auth import BrowserPrincipal, protect_browser_request, session_cookie_name
+from blm_ai_platform.shared.context import get_request_context
+from blm_ai_platform.shared.errors import AppError
+from blm_ai_platform.shared.service_auth import ServiceClaims, issue_service_token, require_service_scope
+
+router = APIRouter(tags=["mcp-entry"])
+
+
+@router.get("/internal/v1/mcp/principal", summary="仅向MCP服务复核当前浏览器身份，不信任客户端主体字段")
+async def mcp_principal(request: Request, claims: Annotated[ServiceClaims, Depends(require_service_scope("mcp:principal:inspect"))]):
+    if claims.iss != "mcp-gateway":
+        raise AppError(403, "mcp_caller_denied", "仅MCP服务可使用工具主体复核接口")
+    return await require_browser_principal(request)
+
+
+@router.api_route("/api/v1/mcp/{resource:path}", methods=["GET", "POST"],
+    dependencies=[Depends(protect_browser_request)], summary="按固定路由转发MCP管理与手动调用")
+async def forward(resource: str, request: Request, actor: Annotated[BrowserPrincipal, Depends(require_browser_principal)]):
+    reads = {"servers", "tools", "calls", "audits"}
+    writes = r"(?:servers|servers/[1-9][0-9]{0,18}/(?:enable|disable|discover)|tools/[1-9][0-9]{0,18}/(?:publish|disable|call))"
+    state_path = r"tools/[1-9][0-9]{0,18}/calls/[0-9a-fA-F-]{36}"
+    if not (request.method == "GET" and (resource in reads or re.fullmatch(state_path, resource)) or
+            request.method == "POST" and re.fullmatch(writes, resource)):
+        raise AppError(404, "mcp_route_missing", "MCP接口不存在")
+    raw = bytearray()
+    async for chunk in request.stream():
+        raw.extend(chunk)
+        if len(raw) > 32768:
+            raise AppError(413, "mcp_request_too_large", "MCP请求不得超过32KiB")
+    settings = request.app.state.settings
+    token = issue_service_token(settings, "mcp-gateway", frozenset({"mcp:gateway"}))
+    context = get_request_context(request)
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json",
+        "Cookie": f"{session_cookie_name(settings.environment)}={request.cookies.get(session_cookie_name(settings.environment), '')}",
+        "X-Request-ID": context.request_id, "X-Trace-ID": context.trace_id}
+    url = str(settings.internal_targets["mcp-gateway"].url).rstrip("/") + "/internal/v1/mcp/" + resource
+    try:
+        async with asyncio.timeout(30):
+            async with request.app.state.internal_client.client.stream(request.method, url, headers=headers,
+                content=bytes(raw) if raw else None, params=request.query_params, timeout=30, follow_redirects=False) as response:
+                result = bytearray()
+                async for chunk in response.aiter_bytes():
+                    result.extend(chunk)
+                    if len(result) > 1048576:
+                        raise AppError(502, "mcp_response_too_large", "MCP内部响应超过限制")
+                try:
+                    data = json.loads(result)
+                except (ValueError, RecursionError):
+                    raise AppError(502, "mcp_response_invalid", "MCP内部响应格式无效") from None
+                return JSONResponse(data, status_code=response.status_code, headers={"Cache-Control": "no-store"})
+    except (httpx.RequestError, TimeoutError):
+        raise AppError(503, "mcp_service_unavailable", "MCP服务暂不可用；请先核对调用记录，不自动重试") from None

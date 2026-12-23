@@ -1,5 +1,5 @@
 import { computed, defineComponent, onBeforeUnmount, onMounted, ref, shallowRef, toRefs, watch } from 'vue';
-import { ChartNoAxesCombined, Activity, ArrowLeft, ArrowLeftRight, Boxes, Building2, ChevronDown, ClipboardList, LayoutDashboard, LogOut, Menu, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Search, Settings2, Users, X, ShieldCheck, BookOpen, KeyRound } from '@lucide/vue';
+import { ChartNoAxesCombined, Activity, ArrowLeft, ArrowLeftRight, Boxes, Building2, ChevronDown, ClipboardList, LayoutDashboard, LogOut, Menu, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Search, Settings2, Users, X, ShieldCheck, BookOpen, KeyRound, Plug } from '@lucide/vue';
 
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router';
 import { useAuth } from '../auth';
@@ -9,7 +9,7 @@ import { systemRead } from '../lib/api';
 import type { SystemMenu } from '../lib/api';
 import type { VNodeChild } from 'vue';
 const icons = { dashboard: LayoutDashboard, boxes: Boxes, users: Users, building: Building2, shield: ShieldCheck,
-    menu: Menu, book: BookOpen, audit: ClipboardList, activity: Activity, chart: ChartNoAxesCombined, settings: Settings2, key: KeyRound, clipboard: ClipboardList };
+    menu: Menu, book: BookOpen, audit: ClipboardList, activity: Activity, chart: ChartNoAxesCombined, settings: Settings2, key: KeyRound, clipboard: ClipboardList, plug: Plug };
 
 export const Layout = defineComponent(() => {
     const { user, signOut } = toRefs(useAuth());

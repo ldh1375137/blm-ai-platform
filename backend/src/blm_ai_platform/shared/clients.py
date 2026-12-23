@@ -200,3 +200,26 @@ class InternalServiceClient:
             return TypeAdapter(dict[str, str]).validate_json(response.content)
         except ValidationError:
             raise AppError(502, "invalid_identity_response", "员工资料服务返回格式异常") from None
+
+    async def get_mcp_principal(self, session_cookie: SecretStr) -> BrowserPrincipal:
+        """MCP执行边界经平台重新复核浏览器身份，不接受外部身份字段"""
+        token = issue_service_token(self.settings, "platform-gateway", frozenset({"mcp:principal:inspect"}))
+        url = str(self.settings.internal_targets["platform-gateway"].url).rstrip("/") + "/internal/v1/mcp/principal"
+        headers = {"Authorization": f"Bearer {token}",
+                   "Cookie": f"{session_cookie_name(self.settings.environment)}={session_cookie.get_secret_value()}"}
+        context = request_context.get()
+        if context:
+            headers.update({"X-Request-ID": context.request_id, "X-Trace-ID": context.trace_id})
+        try:
+            async with asyncio.timeout(self.settings.internal_timeout_seconds):
+                response = await self.client.get(url, headers=headers, follow_redirects=False)
+        except (httpx.RequestError, TimeoutError):
+            raise AppError(503, "identity_service_unavailable", "工具执行前无法复核身份") from None
+        if response.status_code == 401:
+            raise AppError(401, "login_required", "当前会话失效，请重新登录")
+        if response.status_code != 200:
+            raise AppError(503, "identity_service_unavailable", "工具执行前身份复核失败")
+        try:
+            return BrowserPrincipal.model_validate_json(response.content)
+        except ValidationError:
+            raise AppError(502, "invalid_identity_response", "主体复核返回格式异常") from None

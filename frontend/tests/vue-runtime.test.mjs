@@ -36,6 +36,9 @@ let chatRun;
 let chatUncertain = false;
 let chatStreaming = false;
 const chatRequests = [];
+const mcpRequests = [];
+let mcpServer, mcpTool, mcpUncertain = false;
+let mcpCall;
 let qrPollDelay = 0;
 let testGrantAvailable = false;
 const modelTestRequests = [];
@@ -136,6 +139,28 @@ before(async () => {
                         disabled_users: 0, skipped_users: 1, missing_users: 1, missing_departments: 0, outside_parent_departments: 0 }; }
                 }
                 else if (path === '/api/v1/system/menus' && request.method === 'POST') { savedMenu = body; data = { id: '99' }; }
+                else if (path.startsWith('/api/v1/mcp/')) {
+                    mcpRequests.push({ path, method: request.method, body });
+                    if (path === '/api/v1/mcp/servers' && request.method === 'POST') {
+                        mcpServer = { ...body, id: '610', status: 0, version: 0 }; data = { id: '610' };
+                    } else if (path === '/api/v1/mcp/servers') data = { items: mcpServer ? [mcpServer] : [] };
+                    else if (path === '/api/v1/mcp/servers/610/enable') { mcpServer.status = 1; mcpServer.version++; data = { status: 'enabled' }; }
+                    else if (path === '/api/v1/mcp/servers/610/discover') {
+                        mcpTool = { id: '611', server_id: '610', server_name: mcpServer.name, name: 'search_public', digest: 'fixture-digest',
+                            status: 0, server_status: 1, version: 0, available: false, acl: { users: [], roles: [], departments: [] }, review_note: '',
+                            snapshot: { name: 'search_public', inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'], additionalProperties: false }, annotations: { readOnlyHint: true } } };
+                        data = { discovered: 1, added: 1 };
+                    } else if (path === '/api/v1/mcp/tools') data = { items: mcpTool ? [mcpTool] : [] };
+                    else if (path === '/api/v1/mcp/tools/611/publish') { Object.assign(mcpTool, { status: 1, version: 1, available: true, acl: body.acl, review_note: body.review_note }); data = { status: 'published' }; }
+                    else if (path === '/api/v1/mcp/tools/611/call') {
+                        mcpCall = { id: '612', tool_id: '611', user_id: '101', status: 2, request_key: body.request_key, request_id: 'fixture-request', elapsed_ms: 1, result_bytes: 20, error_code: '', created_at: '2026-12-23T00:00:00Z' };
+                        if (mcpUncertain) { status = 503; data = { error: { code: 'fixture_uncertain', message: '合成调用结果不明' } }; }
+                        else data = { id: '612', status: 2, replayed: false, result: { content: [{ type: 'text', text: '<script>window.mcpInjected=true</script>合成工具结果' }] } };
+                    } else if (path.startsWith('/api/v1/mcp/tools/611/calls/')) data = { id: '612', status: 2, replayed: true, result: null };
+                    else if (path === '/api/v1/mcp/calls') data = { items: mcpCall ? [mcpCall] : [], total: mcpCall ? 1 : 0, page: 1 };
+                    else if (path === '/api/v1/mcp/audits') data = { items: [{ id: '613', action: 'tool:publish', target_id: '611', request_id: 'fixture-audit', details: {}, created_at: '2026-12-23T00:00:00Z' }], total: 1, page: 1 };
+                    else { unknownRequests.push(path); status = 404; data = {}; }
+                }
                 else if (path === '/api/v1/chat/models') data = { items: [{ code: 'fixture-chat', name: '隔离模型', actual_model: 'fixture', max_tokens: 16, currency: 'CNY' }] };
                 else if (path === '/api/v1/chat/conversations' && request.method === 'POST') {
                     chatConversation = { id: '901', title: body.title, version: 0, active_run_id: null, updated_at: '2026-12-23T00:00:00Z', has_more: false, messages: [] };
@@ -694,6 +719,78 @@ test('Publishing submits independent approved backup prices and resets backup on
     assert.equal(await evaluate("document.querySelector('dialog input[type=checkbox]').checked"), false);
     assert.equal(await evaluate("!!document.querySelector('[name=fallback_resource]')"), false);
     await evaluate("document.querySelector('dialog button[aria-label=关闭弹窗]').click()");
+});
+
+test('MCP registration discovery and reviewed ACL publish stay in independent dialogs', async () => {
+    menus.push({ id: '205', parent_id: '20', path: '/tools', name: 'MCP 中心', kind: 2, icon: 'menu', visible: 1, status: 1 });
+    await navigate('/tools', 'MCP 中心');
+    await click('服务登记');
+    await click('登记服务');
+    await waitFor('!!document.querySelector("dialog[open]")');
+    const fields = ['合成MCP服务', '测试负责人', 'https://mcp.test/rpc', 'fixture-ref'];
+    for (let index = 0; index < fields.length; index++) {
+        await evaluate(`(() => { const input = document.querySelectorAll('dialog input')[${index}]; input.value = ${JSON.stringify(fields[index])}; input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    }
+    await click('保存登记');
+    await waitFor('!document.querySelector("dialog[open]") && document.body.innerText.includes("合成MCP服务")');
+    assert.deepEqual(mcpRequests.find(item => item.method === 'POST').body, { name: fields[0], owner: fields[1], endpoint: fields[2], credential_ref: fields[3], environment: 1 });
+    await click('启用'); await click('确认');
+    await waitFor('!document.querySelector("dialog[open]") && document.body.innerText.includes("发现工具")');
+    await click('发现工具'); await click('确认');
+    await waitFor('!document.querySelector("dialog[open]")');
+    await click('工具目录');
+    await waitFor('document.body.innerText.includes("search_public")');
+    assert.equal(await evaluate('[...document.querySelectorAll("button")].find(el => el.textContent.trim() === "调用").disabled'), true);
+    await click('契约详情');
+    await waitFor('document.querySelector("dialog")?.innerText.includes("additionalProperties")');
+    await evaluate('document.querySelector("dialog button[aria-label=关闭弹窗]").click()');
+    await click('发布授权');
+    await waitFor('!!document.querySelector("dialog[open]")');
+    for (const [index, value] of [[0, '101,101'], [1, '4'], [2, '10'], [3, '已核查公司公共只读资源']]) {
+        await evaluate(`(() => { const input = document.querySelectorAll('dialog input')[${index}]; input.value = ${JSON.stringify(value)}; input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    }
+    await evaluate('document.querySelector("dialog input[type=checkbox]").click()');
+    await click('确认发布授权');
+    await waitFor('!document.querySelector("dialog[open]") && document.body.innerText.includes("已发布")');
+    const published = mcpRequests.find(item => item.path.endsWith('/publish')).body;
+    assert.deepEqual(published.acl, { users: ['101'], roles: ['4'], departments: ['10'] });
+    assert.equal(published.readonly_public_confirmed, true);
+});
+
+test('MCP manual call validates JSON locally and renders result as escaped text', async () => {
+    await click('调用');
+    await waitFor('!!document.querySelector("dialog textarea")');
+    await fill('dialog textarea', '{broken'); await click('确认调用');
+    await waitFor('document.querySelector("dialog").innerText.includes("JSON格式无效")');
+    assert.equal(mcpRequests.filter(item => item.path.endsWith('/call')).length, 0);
+    await fill('dialog textarea', '{"query":"synthetic"}'); await click('确认调用');
+    await waitFor('document.querySelector("dialog").innerText.includes("合成工具结果")');
+    assert.equal(await evaluate('window.mcpInjected === undefined && !document.querySelector("dialog script")'), true);
+    assert.match(mcpCall.request_key, /^[0-9a-f-]{36}$/);
+    assert.equal(await evaluate('document.querySelector("dialog textarea").readOnly'), true);
+    await evaluate('document.querySelector("dialog button[aria-label=关闭弹窗]").click()');
+    await click('调用记录'); await waitFor('document.body.innerText.includes("fixture-request")');
+    await click('管理审计'); await waitFor('document.body.innerText.includes("tool:publish")');
+});
+
+test('MCP uncertain call only queries same-key state and employee view hides management', async () => {
+    mcpUncertain = true;
+    try {
+        await click('工具目录'); await waitFor('document.body.innerText.includes("search_public")');
+        await click('调用'); await waitFor('!!document.querySelector("dialog textarea")');
+        await fill('dialog textarea', '{"query":"uncertain"}'); await click('确认调用');
+        await waitFor('document.querySelector("dialog").innerText.includes("合成调用结果不明")');
+        const before = mcpRequests.filter(item => item.path.endsWith('/call')).length;
+        await click('查询本次提交状态');
+        await waitFor('document.querySelector("dialog").innerText.includes("replayed")');
+        assert.equal(mcpRequests.filter(item => item.path.endsWith('/call')).length, before);
+        assert.equal(mcpRequests.at(-1).path, '/api/v1/mcp/tools/611/calls/' + mcpCall.request_key);
+        assert.equal(mcpRequests.at(-1).method, 'GET');
+        await evaluate('document.querySelector("dialog button[aria-label=关闭弹窗]").click()');
+        user.admin = false;
+        await navigate('/tools', 'MCP 中心');
+        assert.equal(await evaluate('[...document.querySelectorAll("button")].some(el => ["服务登记", "管理审计", "发布授权"].includes(el.textContent.trim()))'), false);
+    } finally { mcpUncertain = false; user.admin = true; }
 });
 
 test('Browser run has no uncaught exceptions or requests outside the isolated fixtures', () => {

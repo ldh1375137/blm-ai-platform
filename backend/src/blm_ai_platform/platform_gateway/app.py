@@ -10,6 +10,7 @@ from blm_ai_platform.platform_gateway.routes import router
 from blm_ai_platform.platform_gateway.access import router as access_router
 from blm_ai_platform.platform_gateway.invocation import router as invocation_router, compat_router
 from blm_ai_platform.platform_gateway.chat import router as chat_router
+from blm_ai_platform.platform_gateway.mcp import router as mcp_router
 from blm_ai_platform.shared.app_factory import create_service_app
 
 app = create_service_app(
@@ -43,4 +44,5 @@ app.include_router(access_router)
 app.include_router(invocation_router)
 app.include_router(compat_router)
 app.include_router(chat_router)
+app.include_router(mcp_router)
 app.include_router(router)

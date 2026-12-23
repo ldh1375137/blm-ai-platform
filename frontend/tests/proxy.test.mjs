@@ -59,6 +59,11 @@ for (const path of [
     '/api/v1/chat/conversations',
     '/api/v1/chat/conversations/123/runs',
     '/api/v1/chat/runs/456/events',
+    '/api/v1/mcp/servers',
+    '/api/v1/mcp/tools',
+    '/api/v1/mcp/calls?page=2',
+    '/api/v1/mcp/audits?page=1',
+    '/api/v1/mcp/tools/11/calls/11111111-1111-4111-8111-111111111111',
     '/api/v1/department/model-usage?page=1',
     '/api/v1/admin/virtual-keys?page=1&status=active&user_id=201&public_id=abc',
     '/api/v1/model-usage?page=1',
@@ -92,6 +97,17 @@ for (const path of [
 test('identity APIs still use auth service', async () => {
     const data = await (await fetch(`${origin}/api/v1/me`)).json();
     assert.equal(data.service, 'auth');
+});
+
+test('MCP call uses platform proxy and preserves same-origin payload', async () => {
+    const body = JSON.stringify({ request_key: '11111111-1111-4111-8111-111111111111', arguments: { query: 'fixture' } });
+    const response = await fetch(origin + '/api/v1/mcp/tools/11/call', { method: 'POST', body,
+        headers: { Origin: origin, 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' } });
+    const data = await response.json();
+    assert.equal(data.service, 'platform');
+    assert.equal(data.url, '/api/v1/mcp/tools/11/call');
+    assert.equal(data.body, body);
+    assert.equal(data.requestedWith, 'XMLHttpRequest');
 });
 
 for (const service of ['auth', 'platform', 'mcp']) {

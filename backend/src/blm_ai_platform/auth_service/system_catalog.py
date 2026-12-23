@@ -15,8 +15,9 @@ ROUTES = {
     "/roles": "system:role:manage", "/menus": "system:menu:manage", "/dictionaries": "system:dict:manage",
     "/identity-audits": "audit:read", "/services": "model:manage",
     "/budget-settings": "model:manage",
+    "/mcp/tools": "", "/mcp/servers": "", "/mcp/audits": "", "/mcp/calls": "",
 }
-ICONS = ["dashboard", "boxes", "users", "building", "shield", "menu", "book", "audit", "activity", "settings", "key", "clipboard", "chart"]
+ICONS = ["dashboard", "boxes", "users", "building", "shield", "menu", "book", "audit", "activity", "settings", "key", "clipboard", "chart", "plug"]
 DEFAULT_MENUS = [
     (10, 0, "工作空间", "", "dashboard", 1, 10),
     (20, 0, "资源管理", "", "boxes", 1, 20),
@@ -31,7 +32,7 @@ DEFAULT_MENUS = [
     (202, 20, "模型发布", "/model-publishing", "boxes", 2, 20),
     (203, 20, "使用审批", "/approvals", "clipboard", 2, 30),
     (204, 50, "成本趋势", "/invocation-settings", "chart", 2, 20),
-    (205, 20, "工具技能", "/tools", "settings", 2, 50),
+    (205, 60, "工具目录", "/mcp/tools", "settings", 2, 10),
     (206, 50, "员工用量", "/team-usage", "activity", 2, 10),
     (207, 20, "员工密钥", "/employee-keys", "key", 2, 70),
     (301, 30, "用户管理", "/accounts", "users", 2, 10),
@@ -44,4 +45,8 @@ DEFAULT_MENUS = [
     (401, 40, "访问密钥", "/api-keys", "key", 2, 10),
     (402, 40, "个人资料", "/security", "shield", 2, 20),
     (208, 20, "预算配置", "/budget-settings", "settings", 2, 25),
+    (60, 0, "MCP 管理", "", "plug", 1, 23),
+    (601, 60, "服务登记", "/mcp/servers", "boxes", 2, 20),
+    (602, 60, "管理审计", "/mcp/audits", "audit", 2, 30),
+    (603, 60, "调用记录", "/mcp/calls", "clipboard", 2, 40),
 ]
