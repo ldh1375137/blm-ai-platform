@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 from blm_ai_platform.auth_service.routes import CurrentAccount, Database, SessionStore, UserResponse, load_account, session_key
 from blm_ai_platform.auth_service.models import auth_department, platform_user
+from blm_ai_platform.auth_service.management import user_scope
 from blm_ai_platform.shared.errors import AppError
 from blm_ai_platform.shared.service_auth import require_service_scope
 
@@ -110,3 +111,15 @@ async def budget_subjects(body: BudgetSubjectsInput, account: CurrentAccount, se
                 table.c.tenant_id == 0, table.c.is_deleted == 0, table.c.id.in_(ids)))).all()
             result[key] = {str(subject_id): name for subject_id, name in rows}
     return result
+
+
+class UsageUserNamesInput(BaseModel):
+    user_ids: list[Annotated[int, Field(gt=0, le=2**63 - 1)]] = Field(min_length=1, max_length=20)
+
+
+@router.post("/session/usage-user-names", summary="会话及服务认证后按员工资料可见范围读取当前页用量员工名称")
+async def usage_user_names(body: UsageUserNamesInput, account: CurrentAccount, session: Database, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    rows = (await session.execute(sa.select(platform_user.c.id, platform_user.c.display_name).where(
+        user_scope(account), platform_user.c.id.in_(body.user_ids)))).all()
+    return {str(user_id): name for user_id, name in rows}

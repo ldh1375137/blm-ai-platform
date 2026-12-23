@@ -179,7 +179,33 @@ async def product_page(session: AsyncSession, page: int, *, admin: bool) -> dict
 
 @router.get("/model-catalog", summary="员工查看已发布逻辑模型及数据发送范围")
 async def catalog(actor: Employee, session: Database, page: Page = 1) -> dict:
-    return await product_page(session, page, admin=False)
+    result = await product_page(session, page, admin=False)
+    if actor.admin or not result["items"]:
+        return result
+    latest_application = sa.select(model_application.c.id).where(common_filter(model_application),
+        model_application.c.applicant_id == int(actor.id), model_application.c.product_id == model_product.c.id
+    ).order_by(model_application.c.create_date.desc(), model_application.c.id.desc()).limit(1).correlate(model_product).scalar_subquery()
+    latest_grant = sa.select(model_grant.c.id).where(common_filter(model_grant),
+        model_grant.c.user_id == int(actor.id), model_grant.c.product_id == model_product.c.id
+    ).order_by(model_grant.c.create_date.desc(), model_grant.c.id.desc()).limit(1).correlate(model_product).scalar_subquery()
+    rows = (await session.execute(sa.select(model_product.c.id,
+        model_application.c.status.label("application_status"), model_grant.c.status.label("grant_status"),
+        model_grant.c.valid_until, model_grant.c.route_id, grant_budget.c.monthly_limit, grant_budget.c.currency
+    ).select_from(model_product.outerjoin(model_application, model_application.c.id == latest_application)
+        .outerjoin(model_grant, model_grant.c.id == latest_grant)
+        .outerjoin(grant_budget, (grant_budget.c.grant_id == model_grant.c.id) & common_filter(grant_budget)))
+        .where(common_filter(model_product), model_product.c.id.in_([int(item["id"]) for item in result["items"]])))).mappings().all()
+    by_product = {str(row["id"]): row for row in rows}
+    for item in result["items"]:
+        row = by_product[item["id"]]
+        grant_status = None
+        if row["grant_status"] is not None:
+            grant_status = "revoked" if row["grant_status"] == 2 else "expired" if row["valid_until"] <= now_utc() else "active"
+        item["access"] = dict(application_status=APPLICATION_STATUSES.get(row["application_status"]),
+            grant_status=grant_status, monthly_budget=str(row["monthly_limit"]) if row["monthly_limit"] is not None else None,
+            currency={1: "CNY", 2: "USD"}.get(row["currency"]), valid_until=iso_date(row["valid_until"]),
+            current_version=bool(item["route"] and str(row["route_id"]) == item["route"]["id"]))
+    return result
 
 
 @router.get("/admin/model-products", summary="平台管理员分页查看逻辑模型及发布版本")

@@ -9,7 +9,7 @@ PERMISSIONS = {
 ADMIN_ONLY = {"role:assign", "model:manage", "system:role:manage", "system:menu:manage"}
 ROUTES = {
     "/chat": "",
-    "/": "", "/model-catalog": "", "/applications": "", "/usage": "", "/team-usage": "", "/api-keys": "", "/security": "", "/tools": "",
+    "/": "", "/model-catalog": "", "/usage": "", "/team-usage": "", "/api-keys": "", "/security": "", "/tools": "",
     "/models": "model:manage", "/approvals": "model:manage", "/model-publishing": "model:manage", "/employee-keys": "model:manage",
     "/invocation-settings": "model:manage", "/accounts": "user:read", "/organization": "department:read",
     "/roles": "system:role:manage", "/menus": "system:menu:manage", "/dictionaries": "system:dict:manage",
@@ -26,7 +26,6 @@ DEFAULT_MENUS = [
     (101, 10, "工作台", "/", "dashboard", 2, 10),
     (105, 10, "Chat 对话", "/chat", "book", 2, 15),
     (102, 10, "模型目录", "/model-catalog", "boxes", 2, 20),
-    (103, 10, "我的申请", "/applications", "clipboard", 2, 30),
     (104, 50, "我的用量", "/usage", "activity", 2, 5),
     (201, 20, "模型接入", "/models", "boxes", 2, 10),
     (202, 20, "模型发布", "/model-publishing", "boxes", 2, 20),

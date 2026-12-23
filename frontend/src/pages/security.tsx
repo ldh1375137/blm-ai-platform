@@ -54,7 +54,7 @@ export const SecurityPage = defineComponent(() => {
                 <div class="mb-4 flex items-center justify-between"><h2 class="text-sm font-semibold">员工信息</h2><Fingerprint size={19} class="text-brand" aria-hidden="true" /></div>
                 <p class="text-lg font-semibold">{profile.value.display_name}</p>
                 <div class="my-4"><Badge tone={profile.value.status === 1 ? 'success' : 'neutral'}>{profile.value.status === 1 ? '账号启用' : '账号未启用'}</Badge></div>
-                <dl class="space-y-4 border-t border-line pt-5 text-xs">
+                <dl class="space-y-4 border-t border-line pt-5 text-sm">
                     <div class="flex justify-between gap-4"><dt class="shrink-0 text-muted">中台账号</dt><dd class="break-all font-mono">{profile.value.username}</dd></div>
                     <div class="flex justify-between gap-4"><dt class="shrink-0 text-muted">员工标识</dt><dd class="break-all font-mono">{profile.value.id}</dd></div>
                     <div class="flex justify-between gap-4"><dt class="shrink-0 text-muted">登录方式</dt><dd>{profile.value.login_methods.join(' / ') || '暂无可用登录方式'}</dd></div>

@@ -3,7 +3,7 @@ import { RefreshCw, Search, Users } from '@lucide/vue';
 
 import { useAuth } from '../auth';
 import { FeishuDirectorySync } from '../components/feishu-directory-sync';
-import { Badge, Button, ErrorNotice, Field, PageHeader, Panel, Modal } from '../components/ui';
+import { Badge, Button, ErrorNotice, Field, PageHeader, Panel, Modal, SelectValue } from '../components/ui';
 import { api } from '../lib/api';
 import type { Department, ManagedUser, Role, UserPage } from '../lib/api';
 const selectClass = 'ui-select';
@@ -57,7 +57,7 @@ export const AccountsPage = defineComponent(() => {
         selectedId.value = ''; success.value = '';
     }
     const selected = computed(() => data.value?.items.find(item => item.id === selectedId.value));
-    const roleName = (id: number) => roles.value.find(role => role.id === id)?.name ?? `角色 ${id}`;
+    const roleName = (id: number) => roles.value.find(role => role.id === id)?.name ?? '角色名称不可用';
     const departmentName = (id: string) => departments.value.find(dept => dept.id === id)?.name ?? (id === '0' ? '未分配' : '范围外部门');
     return () => {
         return <>
@@ -68,7 +68,7 @@ export const AccountsPage = defineComponent(() => {
         <Panel>
             <form onSubmit={search} class="border-b border-line p-5"><fieldset disabled={pending.value || loading.value} class="flex w-full flex-wrap items-end gap-4">
                 <Field label="账号前缀" name="prefix" defaultValue={prefix.value} maxlength={64} placeholder="输入账号开头" class="min-w-40 flex-1" />
-                <div class="min-w-40 flex-1"><label for="department-filter" class="ui-field-label">部门（含下级）</label><select id="department-filter" name="department" v-initialValue={departmentFilter.value} class={selectClass}><option value="">授权范围内全部</option><option value="0">未分配</option>{departments.value.map(dept => <option key={dept.id} value={dept.id}>{dept.name}</option>)}</select></div>
+                <div class="min-w-40 flex-1"><label for="department-filter" class="ui-field-label">部门（含下级）</label><select id="department-filter" name="department" v-initialValue={departmentFilter.value} class={selectClass}><SelectValue /><option value="">授权范围内全部</option><option value="0">未分配</option>{departments.value.map(dept => <option key={dept.id} value={dept.id}>{dept.name}</option>)}</select></div>
                 <Button type="submit"><Search size={15} aria-hidden="true" />搜索</Button>
             </fieldset></form>
             <div class="table-scroll"><table class="ui-table min-w-[760px]"><caption class="sr-only">当前授权范围内的员工账号</caption><thead><tr>{['序号', '员工', '账号', '部门', '角色', '状态', ...(canManage.value ? ['操作'] : [])].map(label => <th key={label} scope="col" class={label === '序号' ? 'table-index' : label === '状态' || label === '操作' ? 'table-action' : undefined}>{label}</th>)}</tr></thead>
@@ -98,9 +98,9 @@ const AccountEditor = defineComponent((props: {
         return <Panel class="mt-4 p-4"><div class="mb-4 flex items-center justify-between gap-3"><div><h2 class="text-lg font-semibold">管理 · {props.account.display_name}</h2><p class="mt-1 font-mono text-xs text-muted">{props.account.username}</p></div><Button variant="ghost" disabled={props.pending} onClick={props.onClose}>关闭</Button></div>
         <div class="space-y-4">
             <p class="text-sm leading-6 text-muted">飞书员工的姓名、部门及在职状态由飞书维护；原有本地账号保留现有资料。</p>
-            <form onSubmit={event => void assign(event)}><fieldset disabled={props.pending} class="space-y-3"><legend class="mb-4 text-sm font-semibold">角色与数据范围</legend>
+            <form onSubmit={event => void assign(event)}><fieldset disabled={props.pending} class="space-y-3"><legend class="ui-required mb-4 text-sm font-semibold">角色与数据范围</legend>
                 {props.roles.map(role => <label key={role.id} class="flex items-start gap-3 rounded border border-line p-3"><input type="checkbox" checked={roleIds.value.includes(role.id)} disabled={props.self && role.id === 4} onInput={event => roleIds.value = (event.target as HTMLInputElement).checked ? [...roleIds.value, role.id] : roleIds.value.filter(id => id !== role.id)} class="mt-1 accent-brand" /><span><span class="block text-sm font-medium">{role.name}</span><span class="mt-1 block text-xs leading-5 text-muted">{role.data_scope}</span></span></label>)}
-                {roleIds.value.includes(2) && <fieldset class="space-y-2 rounded bg-surface p-3"><legend class="text-xs font-medium">明确管理的部门（至少一个）</legend>{props.departments.filter(dept => dept.status === 1).map(dept => <label key={dept.id} class="flex gap-2 text-sm"><input type="checkbox" checked={managedIds.value.includes(dept.id)} onInput={event => managedIds.value = (event.target as HTMLInputElement).checked ? [...managedIds.value, dept.id] : managedIds.value.filter(id => id !== dept.id)} class="accent-brand" />{dept.name}</label>)}{!props.departments.some(dept => dept.status === 1) && <p class="text-xs text-muted">等待管理员同步飞书部门</p>}</fieldset>}
+                {roleIds.value.includes(2) && <fieldset class="space-y-2 rounded bg-surface p-3"><legend class="ui-required text-xs font-medium">明确管理的部门（至少一个）</legend>{props.departments.filter(dept => dept.status === 1).map(dept => <label key={dept.id} class="flex gap-2 text-sm"><input type="checkbox" checked={managedIds.value.includes(dept.id)} onInput={event => managedIds.value = (event.target as HTMLInputElement).checked ? [...managedIds.value, dept.id] : managedIds.value.filter(id => id !== dept.id)} class="accent-brand" />{dept.name}</label>)}{!props.departments.some(dept => dept.status === 1) && <p class="text-xs text-muted">等待管理员同步飞书部门</p>}</fieldset>}
                 <Button type="submit" busy={props.pending} disabled={!roleIds.value.length || (roleIds.value.includes(2) && !managedIds.value.length)}>保存角色并撤销旧会话</Button>
             </fieldset></form>
 

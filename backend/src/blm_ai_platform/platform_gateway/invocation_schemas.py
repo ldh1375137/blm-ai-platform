@@ -29,7 +29,7 @@ class SubjectBudgetInput(VersionInput):
     currency: Currency
     monthly_limit: BudgetMoney
     status: Literal[0, 1]
-    reason: str = Field(min_length=1, max_length=2000)
+    reason: str = Field(default="", max_length=2000)
 
 
 class PriceInput(VersionInput):
@@ -39,7 +39,7 @@ class PriceInput(VersionInput):
     reserve_per_call: Decimal = Field(default=Decimal("0"), ge=0, max_digits=24, decimal_places=6)
     max_output_tokens: int = Field(ge=1, le=8192)
     status: Literal[0, 1]
-    source: str = Field(min_length=1, max_length=1000)
+    source: str = Field(default="", max_length=1000)
 
 
 class TextMessage(BaseModel):
@@ -87,7 +87,7 @@ class CompletionInput(BaseModel):
 
 class ReconcileInput(VersionInput):
     cost_amount: Annotated[Decimal, Field(ge=0, max_digits=24, decimal_places=6, allow_inf_nan=False)]
-    reason: str = Field(min_length=1, max_length=2000)
+    reason: str = Field(default="", max_length=2000)
 
     @field_validator("cost_amount", mode="before")
     @classmethod

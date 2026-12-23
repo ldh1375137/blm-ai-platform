@@ -1,5 +1,5 @@
 import { Eye, EyeOff, LoaderCircle, TriangleAlert, X } from '@lucide/vue';
-import { defineComponent, onBeforeUnmount, onMounted, ref, shallowRef, useId, withDirectives } from 'vue';
+import { defineComponent, h, onBeforeUnmount, onMounted, ref, shallowRef, useId, withDirectives } from 'vue';
 import type { ButtonHTMLAttributes, InputHTMLAttributes, VNodeChild } from 'vue';
 import { ApiError, errorMessage } from '../lib/api';
 import { initialValue } from '../lib/forms';
@@ -86,3 +86,7 @@ export const PageHeader = defineComponent((props: {
 export const Panel = defineComponent((_props, { attrs, slots }) =>
     () => <section {...attrs} class={['ui-panel', attrs.class]}>{slots.default?.()}</section>,
 { name: 'Panel', inheritAttrs: false });
+
+// 原生增强下拉框通过独立选中值容器省略长文本，普通下拉框忽略此按钮
+export const SelectValue = defineComponent(() => () => <button type="button">{h('selectedcontent')}</button>,
+{ name: 'SelectValue' });

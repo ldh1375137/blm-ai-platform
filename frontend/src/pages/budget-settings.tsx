@@ -1,7 +1,7 @@
 import { defineComponent, ref, toRefs, watch } from 'vue';
 
 import { useAuth } from '../auth';
-import { Badge, Button, ErrorNotice, Field, PageHeader, Panel, Modal } from '../components/ui';
+import { Badge, Button, ErrorNotice, Field, PageHeader, Panel, Modal, SelectValue } from '../components/ui';
 import { api, type CompanyModelBudget, type ModelCurrency, type BudgetCurrency } from '../lib/api';
 import { formatMoney } from '../lib/money';
 import { InvocationSettingsPage } from './invocation-settings';
@@ -52,8 +52,8 @@ export const BudgetSettingsPage = defineComponent(() => {
                 const amount = current && (base || policy.value?.rate_available) ? formatMoney(Number(current.monthly_limit) * multiplier) : null;
                 return <div key={currency} class="rounded border border-line p-4"><div class="mb-3 flex items-center justify-between"><span>{currency} · {amount ?? (current ? '暂无法折算' : '未配置')}</span>{base ? <Button disabled={busy.value || loading.value} variant="secondary" onClick={() => budgetCurrency.value = currency}>配置预算</Button> : <Badge>折算额度</Badge>}</div>{budgetCurrency.value === currency && <Modal title={`公司共享预算 · ${currency}`} busy={busy.value} error={error.value} onClose={() => budgetCurrency.value = null}><form key={`${currency}-${current?.version ?? 'empty'}`} onSubmit={event => void saveBudget(event, currency, current)} class="rounded border border-line p-4"><fieldset disabled={busy.value || loading.value} class="space-y-4"><div class="flex justify-between"><h3 class="text-sm font-medium">{currency}</h3><Badge>{current ? current.status === 1 ? '已启用' : '已停用' : '未配置'}</Badge></div>
                     <Field label="月度共享金额上限" name="amount" required inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" maxlength={25} defaultValue={current ? Number(current.monthly_limit).toFixed(2) : undefined} />
-                    <div><label for={`budget-status-${currency}`} class="ui-field-label">规则状态</label><select id={`budget-status-${currency}`} name="status" class="ui-select" v-initialValue={current?.status ?? 1}><option value="1">启用</option><option value="0">停用</option></select></div>
-                    <Field label="调整原因" name="reason" required maxlength={2000} placeholder="请输入配置或调整原因" /><Button variant="secondary" type="submit" busy={busy.value}>保存 {currency} 预算规则</Button>
+                    <div><label for={`budget-status-${currency}`} class="ui-field-label">规则状态</label><select id={`budget-status-${currency}`} required name="status" class="ui-select" v-initialValue={current?.status ?? 1}><SelectValue /><option value="1">启用</option><option value="0">停用</option></select></div>
+                    <Field label="调整原因" name="reason" maxlength={2000} placeholder="请输入配置或调整原因" /><Button variant="secondary" type="submit" busy={busy.value}>保存 {currency} 预算规则</Button>
                 </fieldset></form></Modal>}</div>;
             })}</div>
         </Panel>

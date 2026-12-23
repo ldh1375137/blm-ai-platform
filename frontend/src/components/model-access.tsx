@@ -23,7 +23,7 @@ export function endOfDay(value: string) { return `${value}T23:59:59+08:00`; }
 export const RouteDetails = defineComponent((props: { route: ModelRoute }) => {
 
     return () => {
-        return <dl class="space-y-2 rounded border border-line bg-surface p-3 text-xs leading-6">
+        return <dl class="space-y-2 rounded border border-line bg-surface p-3 text-sm leading-6">
         <div><dt class="inline text-muted">发布版本：</dt><dd class="inline">v{props.route.version}</dd></div>
         <div><dt class="inline text-muted">路由ID：</dt><dd class="inline break-all font-mono">{props.route.id}</dd></div>
         <div><dt class="inline text-muted">数据发送方：</dt><dd class="inline">{props.route.provider} / {props.route.model}</dd></div>

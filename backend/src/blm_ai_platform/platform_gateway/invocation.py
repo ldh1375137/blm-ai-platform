@@ -658,13 +658,21 @@ async def department_usage_trend(actor: Employee, session: Database,
                              department_ids=[int(value) for value in actor.managed_department_ids])
 
 
-async def usage_page(actor, session, page, *, admin, department_ids=None, days=None, currency=None):
+async def usage_page(actor, session, page, request, *, admin, department_ids=None, days=None, currency=None):
     conditions = usage_conditions(actor, admin=admin, department_ids=department_ids, days=days, currency=currency)
     total = await session.scalar(sa.select(sa.func.count()).select_from(usage_attempt).where(*conditions))
     rows = (await session.execute(sa.select(usage_attempt).where(*conditions).order_by(
         usage_attempt.c.create_date.desc(), usage_attempt.c.id.desc())
         .offset((page - 1) * 20).limit(20))).mappings().all()
+    cookie = request.cookies.get(session_cookie_name(request.app.state.settings.environment), "")
+    user_names = await request.app.state.internal_client.get_usage_user_names(SecretStr(cookie),
+        list({row["user_id"] for row in rows})) if rows else {}
+    product_ids = {row["product_id"] for row in rows}
+    products = (await session.execute(sa.select(model_product.c.id, model_product.c.name).where(
+        model_product.c.tenant_id == 0, model_product.c.id.in_(product_ids)))).all() if product_ids else []
+    product_names = {product_id: name for product_id, name in products}
     return dict(items=[dict(id=str(row["id"]), user_id=str(row["user_id"]), department_id=str(row["department_id"]),
+        user_name=user_names.get(str(row["user_id"]), ""), product_name=product_names.get(row["product_id"], ""),
         product_id=str(row["product_id"]), route_id=str(row["route_id"]), request_key=row["request_key"],
         status={1: "pending_reconciliation", 2: "settled", 3: "reconciled"}[row["status"]],
         currency={1: "CNY", 2: "USD"}[row["currency"]], reserved_amount=str(row["reserved_amount"]),
@@ -676,22 +684,22 @@ async def usage_page(actor, session, page, *, admin, department_ids=None, days=N
 
 
 @router.get("/model-usage", summary="本人用量元数据，费用为估算，不保存聊天正文")
-async def my_usage(actor: Employee, session: Database, page: Page = 1):
-    return await usage_page(actor, session, page, admin=False)
+async def my_usage(actor: Employee, session: Database, request: Request, page: Page = 1):
+    return await usage_page(actor, session, page, request, admin=False)
 
 
 @router.get("/admin/model-usage", summary="管理员查询公司用量与待核对调用")
-async def company_usage(actor: Administrator, session: Database, page: Page = 1,
+async def company_usage(actor: Administrator, session: Database, request: Request, page: Page = 1,
                         days: Literal["7", "30"] | None = None, currency: Literal["CNY", "USD"] | None = None):
-    return await usage_page(actor, session, page, admin=True, days=int(days) if days is not None else None, currency=currency)
+    return await usage_page(actor, session, page, request, admin=True, days=int(days) if days is not None else None, currency=currency)
 
 
 @router.get("/department/model-usage", summary="部门负责人查询明确管理部门的员工用量")
-async def department_usage(actor: Employee, session: Database, page: Page = 1,
+async def department_usage(actor: Employee, session: Database, request: Request, page: Page = 1,
                            days: Literal["7", "30"] | None = None, currency: Literal["CNY", "USD"] | None = None):
     if 2 not in actor.role_ids or not actor.managed_department_ids:
         raise AppError(403, "department_usage_forbidden", "仅部门负责人可查看管理部门员工用量")
-    return await usage_page(actor, session, page, admin=False, days=int(days) if days is not None else None, currency=currency,
+    return await usage_page(actor, session, page, request, admin=False, days=int(days) if days is not None else None, currency=currency,
                             department_ids=[int(value) for value in actor.managed_department_ids])
 
 

@@ -3,7 +3,7 @@ import { Activity, ArrowLeftRight, BookOpen, Boxes, Building2, ChartNoAxesCombin
 
 import type { VNodeChild } from 'vue';
 import { useAuth } from '../auth';
-import { Badge, Button, ErrorNotice, Field, Modal, PageHeader, Panel } from '../components/ui';
+import { Badge, Button, ErrorNotice, Field, Modal, PageHeader, Panel, SelectValue } from '../components/ui';
 import { systemRead, systemSave } from '../lib/api';
 import type { DictionaryItem, DictionaryType, SystemCatalog, SystemMenu, SystemRole } from '../lib/api';
 
@@ -41,7 +41,7 @@ const Status = defineComponent((props: { value: number }) => {
 const StatusField = defineComponent((props: { value?: number; disabled?: boolean }) => {
 
     return () => {
-        return <label class="block"><span class="ui-field-label">状态</span><select name="status" v-initialValue={(props.value ?? 1)} disabled={(props.disabled ?? false)} class="ui-select"><option value="1">启用</option><option value="0">停用</option></select>{(props.disabled ?? false) && <input type="hidden" name="status" value={(props.value ?? 1)} />}</label>;
+        return <label class="block"><span class="ui-field-label">状态</span><select required name="status" v-initialValue={(props.value ?? 1)} disabled={(props.disabled ?? false)} class="ui-select"><SelectValue /><option value="1">启用</option><option value="0">停用</option></select>{(props.disabled ?? false) && <input type="hidden" name="status" value={(props.value ?? 1)} />}</label>;
     };
 }, { name: 'StatusField', inheritAttrs: false, props: ['value', 'disabled'] });
 
@@ -170,7 +170,7 @@ export const MenusPage = defineComponent(() => {
             <form class="system-filter-bar" onSubmit={event => { event.preventDefault(); query.value = { ...filters }; }}>
                 <label>菜单名称<input class="ui-input" placeholder="请输入（支持模糊查询）" value={filters.name} onInput={event => filters.name = (event.target as HTMLInputElement).value} /></label>
                 <label>权限标识<input class="ui-input" placeholder="请输入（支持模糊查询）" value={filters.permission} onInput={event => filters.permission = (event.target as HTMLInputElement).value} /></label>
-                <label>状态<select class="ui-select" value={filters.status} onChange={event => filters.status = (event.target as HTMLSelectElement).value}><option value="">全部</option><option value="1">启用</option><option value="0">停用</option></select></label>
+                <label>状态<select class="ui-select" value={filters.status} onChange={event => filters.status = (event.target as HTMLSelectElement).value}><SelectValue /><option value="">全部</option><option value="1">启用</option><option value="0">停用</option></select></label>
                 <div class="system-filter-actions"><Button type="submit"><Search size={14} />查询</Button>
                     <Button type="button" variant="secondary" onClick={() => { Object.assign(filters, { name: '', permission: '', status: '' }); query.value = { ...filters }; }}><RotateCcw size={14} />重置</Button></div>
             </form>
@@ -184,11 +184,11 @@ export const MenusPage = defineComponent(() => {
         </Panel>
         {editing.value && catalog.value && <Modal title={editing.value.detail ? '菜单详情' : editing.value?.item ? '编辑菜单' : '新增菜单'} busy={busy.value} error={error.value} onClose={() => editing.value = null}><form onSubmit={event => void save(event)}><fieldset disabled={busy.value || editing.value.detail} class="grid gap-4 md:grid-cols-2">
             <Field label="菜单名称" name="name" required maxlength={100} defaultValue={editing.value?.item?.name} />
-            <label><span class="ui-field-label">上级目录</span><select class="ui-select" name="parent_id" v-initialValue={editing.value?.item?.parent_id ?? newParent.value}><option value="0">根目录</option>{list.data.filter(item => item.kind === 1 && item.id !== editing.value?.item?.id).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-            <label><span class="ui-field-label">菜单类型</span><select class="ui-select" value={kind.value} onChange={event => kind.value = Number((event.target as HTMLSelectElement).value) as 1 | 2}><option value="1">目录</option><option value="2">页面</option></select></label>
-            {kind.value === 2 && <label><span class="ui-field-label">页面路由</span><select class="ui-select" name="path" required v-initialValue={editing.value?.item?.path ?? ''}><option value="" disabled>请选择已实现页面</option>{Object.keys(catalog.value.routes).map(path => <option key={path} value={path}>{path}</option>)}</select></label>}
-            <label><span class="ui-field-label">图标</span><select class="ui-select" name="icon" v-initialValue={editing.value?.item?.icon ?? 'menu'}>{catalog.value.icons.map(icon => <option key={icon} value={icon}>{icon}</option>)}</select></label><Field label="显示顺序" name="sort_order" type="number" min={0} max={100000} required defaultValue={editing.value?.item?.sort_order ?? 0} />
-            <label><span class="ui-field-label">可见性</span><select class="ui-select" name="visible" v-initialValue={editing.value?.item?.visible ?? 1}><option value="1">显示</option><option value="0">隐藏</option></select></label><StatusField value={editing.value?.item?.status} />
+            <label><span class="ui-field-label">上级目录</span><select required class="ui-select" name="parent_id" v-initialValue={editing.value?.item?.parent_id ?? newParent.value}><SelectValue /><option value="0">根目录</option>{list.data.filter(item => item.kind === 1 && item.id !== editing.value?.item?.id).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+            <label><span class="ui-field-label">菜单类型</span><select required class="ui-select" value={kind.value} onChange={event => kind.value = Number((event.target as HTMLSelectElement).value) as 1 | 2}><SelectValue /><option value="1">目录</option><option value="2">页面</option></select></label>
+            {kind.value === 2 && <label><span class="ui-field-label">页面路由</span><select class="ui-select" name="path" required v-initialValue={editing.value?.item?.path ?? ''}><SelectValue /><option value="" disabled>请选择已实现页面</option>{Object.keys(catalog.value.routes).map(path => <option key={path} value={path}>{path}</option>)}</select></label>}
+            <label><span class="ui-field-label">图标</span><select required class="ui-select" name="icon" v-initialValue={editing.value?.item?.icon ?? 'menu'}><SelectValue />{catalog.value.icons.map(icon => <option key={icon} value={icon}>{icon}</option>)}</select></label><Field label="显示顺序" name="sort_order" type="number" min={0} max={100000} required defaultValue={editing.value?.item?.sort_order ?? 0} />
+            <label><span class="ui-field-label">可见性</span><select required class="ui-select" name="visible" v-initialValue={editing.value?.item?.visible ?? 1}><SelectValue /><option value="1">显示</option><option value="0">隐藏</option></select></label><StatusField value={editing.value?.item?.status} />
             <p class="text-xs text-muted md:col-span-2">父目录隐藏或停用后，全部后代不显示。工作台和角色、菜单管理入口受保护。新增页面后需为普通角色配置菜单授权。</p>{!editing.value.detail && <div><Button type="submit" busy={busy.value}>保存菜单</Button></div>}
         </fieldset></form></Modal>}
     </>;

@@ -170,8 +170,7 @@ async def navigation(account: CurrentAccount, session: Database):
             parent = by_id[parent]["parent_id"]
         if parent == 0 and (account.admin or 30 not in ancestors):
             included.update(ancestors)
-    return [record(row) | ({"name": "我的授权"} if account.admin and row["path"] == "/applications" else {})
-            for row in rows if row["id"] in included]
+    return [record(row) for row in rows if row["id"] in included]
 
 
 @router.get("/menus", summary="读取全部菜单配置")

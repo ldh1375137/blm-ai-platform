@@ -3,7 +3,7 @@ import { ArrowUpRight, Boxes, CircleCheck, MessageSquare, RefreshCw, Send } from
 
 import { Redirect } from '../components/redirect';
 import { useAuth } from '../auth';
-import { Badge, Button, ErrorNotice, Field, PageHeader, Panel, PasswordField, Modal } from '../components/ui';
+import { Badge, Button, ErrorNotice, Field, PageHeader, Panel, PasswordField, Modal, SelectValue } from '../components/ui';
 import { api } from '../lib/api';
 import type { DebugChatResult, ProviderOverview } from '../lib/api';
 
@@ -53,7 +53,7 @@ const ProviderSettings = defineComponent((props: {
         <form onSubmit={event => void save(event)} class="mt-5"><fieldset disabled={props.busy} class="grid gap-4 md:grid-cols-2">
             <Field label="厂商名称" name="name" required maxlength={100} defaultValue={props.overview.name} />
             <Field label="官方基础地址" name="base_url" type="url" required maxlength={300} defaultValue={props.overview.base_url} hint="仅接受官方白名单地址；千问地址须与Key地域、业务空间一致" />
-            <div><label for="provider-status" class="ui-field-label">厂商状态</label><select id="provider-status" name="status" v-initialValue={props.overview.enabled ? '1' : '0'} class="ui-select"><option value="1">启用</option><option value="0">停用</option></select></div>
+            <div><label for="provider-status" class="ui-field-label">厂商状态</label><select id="provider-status" required name="status" v-initialValue={props.overview.enabled ? '1' : '0'} class="ui-select"><SelectValue /><option value="1">启用</option><option value="0">停用</option></select></div>
             <Field label="生成超时（秒）" name="timeout" type="number" required min={5} max={120} defaultValue={props.overview.timeout_seconds} />
             <PasswordField label="更新 API Key（可选）" name="api_key" maxlength={4096} autocomplete="new-password" hint="留空保持当前Key，提交后清空输入" />
             <div class="flex items-end"><Button type="submit" busy={props.busy}>保存厂商配置</Button></div>
@@ -133,7 +133,7 @@ const ProviderPanel = defineComponent((props: { provider: 'deepseek' | 'qwen'; o
             action={<Button variant="secondary" busy={loading.value} disabled={pending.value} onClick={() => void refresh()}>{!loading.value && <RefreshCw size={15} aria-hidden="true" />}刷新配置</Button>} />
         <Panel class="mb-4 p-4"><div class="flex flex-wrap items-center justify-between gap-4"><div class="flex items-center gap-4"><span class="flex h-12 w-12 items-center justify-center rounded bg-brand-soft text-brand"><Boxes size={25} strokeWidth={1.5} aria-hidden="true" /></span><div><div class="flex items-center gap-3"><h2 class="text-lg font-semibold">{overview.value?.name ?? name.value}</h2><Badge tone={overview.value?.status === 'connected' && !loading.value ? 'success' : 'neutral'}>{status.value}</Badge></div><p class="mt-1 text-xs text-muted">数据库托管配置 · 管理员接入调试</p></div></div>
             <a href={props.provider === 'qwen' ? 'https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope' : 'https://api-docs.deepseek.com/'} target="_blank" rel="noreferrer" class="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted hover:text-brand">官方文档<ArrowUpRight size={13} aria-hidden="true" /></a></div>
-            <dl class="mt-4 grid gap-4 border-t border-line pt-5 text-xs sm:grid-cols-3"><div><dt class="text-muted">服务端凭据</dt><dd class="mt-2 font-medium">{overview.value?.configured ? '已配置，密钥不回显' : overview.value ? '等待配置' : '等待确认'}</dd></div><div><dt class="text-muted">官方接口</dt><dd class="mt-2 break-all font-mono">{overview.value?.base_url ?? (props.provider === 'qwen' ? 'https://dashscope.aliyuncs.com/compatible-mode/v1' : 'https://api.deepseek.com')}</dd></div><div><dt class="text-muted">开放范围</dt><dd class="mt-2 font-medium">仅管理员接入调试</dd></div></dl>
+            <dl class="mt-4 grid gap-4 border-t border-line pt-5 text-sm sm:grid-cols-3"><div><dt class="text-muted">服务端凭据</dt><dd class="mt-2 font-medium">{overview.value?.configured ? '已配置，密钥不回显' : overview.value ? '等待配置' : '等待确认'}</dd></div><div><dt class="text-muted">官方接口</dt><dd class="mt-2 break-all font-mono">{overview.value?.base_url ?? (props.provider === 'qwen' ? 'https://dashscope.aliyuncs.com/compatible-mode/v1' : 'https://api.deepseek.com')}</dd></div><div><dt class="text-muted">开放范围</dt><dd class="mt-2 font-medium">仅管理员接入调试</dd></div></dl>
         </Panel>
         {overview.value && <ProviderSettings key={`${props.provider}-${overview.value.version}`} overview={overview.value} busy={pending.value || loading.value} persist={persist} error={connectionError.value} saved={saved.value} />}
         {saved.value && <p role="status" class="mb-4 rounded bg-brand-soft p-3 text-sm text-brand">{saved.value}</p>}
@@ -142,8 +142,8 @@ const ProviderPanel = defineComponent((props: { provider: 'deepseek' | 'qwen'; o
             <Panel><div class="border-b border-line px-4 py-3"><h2 class="text-sm font-semibold">已登记模型资源</h2><p class="mt-1 text-xs leading-5 text-muted">读取数据库配置，停用项不能调试；型号登记不代表员工已获授权或账户已开通。</p></div>
                 <fieldset class="space-y-3 p-5" disabled={pending.value || loading.value}><legend class="sr-only">选择调试模型</legend>
                     {overview.value?.models.map(model => <label key={model.id} class={`block cursor-pointer rounded border p-4 transition ${selectedModel.value === model.id ? 'border-brand/50 bg-brand-soft/50' : 'border-line hover:border-brand/30'}`}>
-                        <div class="flex items-center gap-3"><input type="radio" name="selected_model" value={model.id} checked={selectedModel.value === model.id} onInput={() => selectedModel.value = model.id} class="h-4 w-4 shrink-0 accent-brand" /><div class="min-w-0"><h3 class="break-all text-sm font-medium">{model.name || model.id}</h3>{model.name && <p class="mt-1 break-all font-mono text-[11px] text-muted">{model.id}</p>}</div></div>
-                        <dl class="mt-4 flex flex-wrap gap-x-6 gap-y-2 pl-7 text-[11px] text-muted"><div><dt>上下文窗口</dt><dd class="mt-1 font-mono text-ink">{model.context_window?.toLocaleString() ?? '未登记'}</dd></div><div><dt>单轮调试上限</dt><dd class="mt-1 font-mono text-ink">{model.max_output_tokens?.toLocaleString()}</dd></div><div><dt>状态</dt><dd class="mt-1 text-ink">{model.status === 1 ? '启用' : '停用'}</dd></div></dl>
+                        <div class="flex items-center gap-3"><input type="radio" name="selected_model" value={model.id} checked={selectedModel.value === model.id} onInput={() => selectedModel.value = model.id} class="h-4 w-4 shrink-0 accent-brand" /><div class="min-w-0"><h3 class="break-all text-sm font-medium">{model.name || model.id}</h3>{model.name && <p class="mt-1 break-all font-mono text-xs text-muted">{model.id}</p>}</div></div>
+                        <dl class="mt-4 flex flex-wrap gap-x-6 gap-y-2 pl-7 text-sm text-muted"><div><dt>上下文窗口</dt><dd class="mt-1 font-mono text-ink">{model.context_window?.toLocaleString() ?? '未登记'}</dd></div><div><dt>单轮调试上限</dt><dd class="mt-1 font-mono text-ink">{model.max_output_tokens?.toLocaleString()}</dd></div><div><dt>状态</dt><dd class="mt-1 text-ink">{model.status === 1 ? '启用' : '停用'}</dd></div></dl>
                     </label>)}
                     {!overview.value?.models.length && <div class="px-4 py-10 text-center text-sm leading-7 text-muted">{loading.value ? '正在读取可用模型…' : '暂无可用目录，请检查连接状态。'}</div>}
                 </fieldset>
@@ -159,9 +159,9 @@ const ProviderPanel = defineComponent((props: { provider: 'deepseek' | 'qwen'; o
                     {props.provider === 'qwen' && <p class="text-xs leading-6 text-muted">使用阿里云百炼兼容接口，关闭思考模式；API Key须匹配地域与业务空间。当前未提交收费生成请求，实际调用权限仍需确认。</p>}<ErrorNotice error={chatError.value} />
                 </form>
             </Panel>
-                {result.value && <Panel class="p-4"><div class="mb-5 flex flex-wrap items-center justify-between gap-3"><h2 class="flex items-center gap-2 text-sm font-semibold"><CircleCheck size={16} class="text-brand" aria-hidden="true" />模型回答</h2><span class="break-all font-mono text-[11px] text-muted">{result.value.model}</span></div>
+                {result.value && <Panel class="p-4"><div class="mb-5 flex flex-wrap items-center justify-between gap-3"><h2 class="flex items-center gap-2 text-sm font-semibold"><CircleCheck size={16} class="text-brand" aria-hidden="true" />模型回答</h2><span class="break-all font-mono text-xs text-muted">{result.value.model}</span></div>
                     <div role="status" class="text-sm leading-7 break-words whitespace-pre-wrap">{result.value.content || '模型返回了空文本。'}</div>
-                    <dl class="mt-4 grid grid-cols-3 gap-3 border-t border-line pt-4 text-xs"><div><dt class="text-muted">输入 Token</dt><dd class="mt-2 font-mono">{result.value.usage.prompt_tokens.toLocaleString()}</dd></div><div><dt class="text-muted">输出 Token</dt><dd class="mt-2 font-mono">{result.value.usage.completion_tokens.toLocaleString()}</dd></div><div><dt class="text-muted">合计 Token</dt><dd class="mt-2 font-mono">{result.value.usage.total_tokens.toLocaleString()}</dd></div></dl>
+                    <dl class="mt-4 grid grid-cols-3 gap-3 border-t border-line pt-4 text-sm"><div><dt class="text-muted">输入 Token</dt><dd class="mt-2 font-mono">{result.value.usage.prompt_tokens.toLocaleString()}</dd></div><div><dt class="text-muted">输出 Token</dt><dd class="mt-2 font-mono">{result.value.usage.completion_tokens.toLocaleString()}</dd></div><div><dt class="text-muted">合计 Token</dt><dd class="mt-2 font-mono">{result.value.usage.total_tokens.toLocaleString()}</dd></div></dl>
                     {result.value.finish_reason === 'length' && <p class="mt-4 text-xs leading-6 text-muted">回答已达到输出上限，可能不完整。</p>}
                 </Panel>}
             </div></Modal>}</div>

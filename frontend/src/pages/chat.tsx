@@ -8,6 +8,14 @@ import { api, ApiError } from '../lib/api';
 import type { ChatConversation, ChatDetail, ChatModel, ChatRun, ChatRunInput, Paged } from '../lib/api';
 import { requestKey } from '../lib/request-key';
 import { useAuth } from '../auth';
+import MarkdownIt from 'markdown-it';
+
+const markdown = new MarkdownIt({ html: false, breaks: true, linkify: true });
+// 仅允许正文中的换行标签，代码块和其他原始HTML仍按文本显示
+markdown.renderer.rules.text = (tokens, index) => markdown.utils.escapeHtml(tokens[index].content)
+    .replace(/&lt;br\s*\/?&gt;/gi, '<br>');
+markdown.renderer.rules.table_open = () => '<div class="chat-table-scroll"><table>';
+markdown.renderer.rules.table_close = () => '</table></div>';
 
 const running = (state?: string) => state === 'created' || state === 'running';
 const stateLabels: Record<string, string> = { created: '准备中', running: '生成中', succeeded: '已完成', failed: '失败', cancelled: '已停止', interrupted: '已中断' };
@@ -271,7 +279,9 @@ export const ChatPage = defineComponent(() => {
                                     {item.status !== 'succeeded' && <span class={['chat-message-status', !running(item.status) && 'is-warning']}>{stateName(item.status)}</span>}
                                     {!item.in_context && item.status === 'succeeded' && <span>历史版本</span>}
                                 </div>}
-                                <div class="chat-message-body">{item.content || (running(item.status) ? '正在等待模型回答…' : '未返回正文')}</div>
+                                {item.role === 'assistant' && item.content
+                                    ? <div class="chat-message-body chat-markdown" innerHTML={markdown.render(item.content)} />
+                                    : <div class="chat-message-body">{item.content || (running(item.status) ? '正在等待模型回答…' : '未返回正文')}</div>}
                                 <div class="chat-message-actions">
                                     {!!item.content && <button type="button" class="chat-icon" title={copiedId.value === item.id ? '已复制' : '复制消息'} aria-label={copiedId.value === item.id ? '已复制消息' : '复制消息'} onClick={() => void copyMessage(item.id, item.content)}>{copiedId.value === item.id ? <Check size={15} /> : <Copy size={15} />}</button>}
                                     {item.role === 'assistant' && item.id === detail.value?.messages.at(-1)?.id && <button type="button" class="chat-icon" title="重新生成回答" aria-label="重新生成回答" disabled={!!activeRun.value || !selectedModel.value || pending.value || !!uncertain.value} onClick={() => openDialog('regenerate')}><RotateCcw size={15} /></button>}

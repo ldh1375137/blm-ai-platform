@@ -3,7 +3,7 @@ import { Plus, RefreshCw } from '@lucide/vue';
 
 import { useAuth } from '../auth';
 import { AccessPagination } from '../components/model-access';
-import { Badge, Button, ErrorNotice, Field, PageHeader, Panel, Modal } from '../components/ui';
+import { Badge, Button, ErrorNotice, Field, PageHeader, Panel, Modal, SelectValue } from '../components/ui';
 import { api } from '../lib/api';
 import type { ModelCurrency, ModelDeployment, ModelProduct, Paged } from '../lib/api';
 
@@ -54,11 +54,11 @@ export const ModelPublishingPage = defineComponent(() => {
     }
     function pricingFields(current?: ModelProduct['price']) {
         return <div class="grid gap-4 md:grid-cols-2">
-            <div><label for="price-currency" class="ui-field-label">计价币种</label><select id="price-currency" name="price_currency" class="ui-select" v-initialValue={current?.currency ?? 'CNY'}><option value="CNY">CNY</option><option value="USD">USD</option></select></div>
+            <div><label for="price-currency" class="ui-field-label">计价币种</label><select id="price-currency" required name="price_currency" class="ui-select" v-initialValue={current?.currency ?? 'CNY'}><SelectValue /><option value="CNY">CNY</option><option value="USD">USD</option></select></div>
             <Field label="最大输出Token" name="price_max_output" type="number" required min={1} max={8192} defaultValue={current?.max_output_tokens} />
             <Field label="每百万输入Token价格" name="price_input" required pattern="[0-9]+(\.[0-9]{1,6})?" defaultValue={current?.input_per_million} />
             <Field label="每百万输出Token价格" name="price_output" required pattern="[0-9]+(\.[0-9]{1,6})?" defaultValue={current?.output_per_million} />
-            <Field label="费率依据" name="price_source" required maxlength={1000} defaultValue={current?.source} class="md:col-span-2" hint="填写型号、价格核对日期与来源；系统按请求自动冻结预算，完成后按实际用量结算。" />
+            <Field label="费率依据" name="price_source" maxlength={1000} defaultValue={current?.source} class="md:col-span-2" hint="填写型号、价格核对日期与来源；系统按请求自动冻结预算，完成后按实际用量结算。" />
         </div>;
     }
     async function savePrice(event: SubmitEvent) {
@@ -81,8 +81,8 @@ export const ModelPublishingPage = defineComponent(() => {
             <form onSubmit={event => void publish(event)}><fieldset disabled={pending.value || loading.value || !deployments.value.length} class="grid gap-4 md:grid-cols-2">
                 <Field label="逻辑模型编码" name="code" required pattern="[a-z][a-z0-9\-]{2,63}" minlength={3} maxlength={64} readonly={!!editing.value} defaultValue={editing.value?.code} placeholder="例如：general-chat" hint="3～64位小写字母、数字或连字符；发布后保持稳定" />
                 <Field label="显示名称" name="name" required maxlength={100} defaultValue={editing.value?.name} />
-                <div class="md:col-span-2"><label for="publish-resource" class="ui-field-label">真实主部署</label><select id="publish-resource" name="resource" required class="ui-select" v-initialValue={editing.value?.route?.resource_id ?? ''}><option value="" disabled>请选择当前启用的登记型号</option>{deployments.value.map(item => <option key={item.id} value={item.id}>{item.provider} / {item.model} · {item.name}</option>)}</select></div>
-                <div class="md:col-span-2"><label for="publish-policy" class="ui-field-label">数据发送范围说明</label><textarea id="publish-policy" class="ui-textarea" name="policy" required maxlength={2000} v-initialValue={editing.value?.route?.data_policy} placeholder="说明允许发送的数据等级及禁止发送的信息，供员工申请时确认" /></div>
+                <div class="md:col-span-2"><label for="publish-resource" class="ui-field-label">真实主部署</label><select id="publish-resource" name="resource" required class="ui-select" v-initialValue={editing.value?.route?.resource_id ?? ''}><SelectValue /><option value="" disabled>请选择当前启用的登记型号</option>{deployments.value.map(item => <option key={item.id} value={item.id}>{item.provider} / {item.model} · {item.name}</option>)}</select></div>
+                <div class="md:col-span-2"><label for="publish-policy" class="ui-field-label">数据发送范围说明</label><textarea id="publish-policy" class="ui-textarea" name="policy" maxlength={2000} v-initialValue={editing.value?.route?.data_policy} placeholder="说明允许发送的数据等级及禁止发送的信息，供员工申请时确认" /></div>
                 <div class="md:col-span-2"><label for="publish-system-prompt" class="ui-field-label">系统提示词</label><textarea id="publish-system-prompt" class="ui-textarea" name="system_prompt" maxlength={4000} v-initialValue={editing.value?.route?.system_prompt ?? ''} placeholder="可选，定义助手身份、回答风格及业务边界；留空则不注入" /><p class="mt-1 text-xs leading-6 text-muted">最多4000字，随发布版本保存，Chat和模型网关调用时前置发送给模型；占用输入上下文并计入厂商用量。请勿填写密钥或密码。</p></div>
                 <div class="md:col-span-2"><h3 class="mb-3 text-sm font-medium">模型费率</h3>{pricingFields(editing.value?.price)}</div>
                 <p class="text-xs leading-6 text-muted md:col-span-2">当前仅支持一个主部署，无自动降级。修改部署、发送范围或系统提示词会创建新版本；旧申请须撤回重提，旧授权仍绑定原版本。费率随本次发布保存并启用；普通员工仍需申请授权与预算，超管直接使用当前发布版本及公司预算。</p>

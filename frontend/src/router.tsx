@@ -12,7 +12,7 @@ import { CostTrendsPage } from './pages/cost-trends';
 import { BudgetSettingsPage } from './pages/budget-settings';
 import { IdentityAuditsPage } from './pages/identity-audits';
 import { LoginPage } from './pages/login';
-import { ApplicationsPage, ApprovalsPage } from './pages/model-applications';
+import { ApprovalsPage } from './pages/model-applications';
 import { ModelCatalogPage } from './pages/model-catalog';
 import { ModelPublishingPage } from './pages/model-publishing';
 import { ModelUsagePage } from './pages/model-usage';
@@ -39,7 +39,7 @@ export const router = createRouter({
                 { path: 'invocation-settings', component: CostTrendsPage },
                 { path: 'budget-settings', component: BudgetSettingsPage },
                 { path: 'model-catalog', component: ModelCatalogPage },
-                { path: 'applications', component: ApplicationsPage },
+                { path: 'applications', redirect: { path: '/model-catalog', query: { view: 'access' } } },
                 { path: 'approvals', component: ApprovalsPage },
                 { path: 'model-publishing', component: ModelPublishingPage },
                 { path: 'tools', component: CatalogPage, props: { kind: 'tools' } },

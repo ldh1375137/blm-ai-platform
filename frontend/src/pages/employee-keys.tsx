@@ -3,7 +3,7 @@ import { RouterLink } from 'vue-router';
 import { useAuth } from '../auth';
 import { api, type EmployeeKey, type Paged } from '../lib/api';
 import { AccessPagination, shanghaiTime } from '../components/model-access';
-import { Badge, Button, ErrorNotice, Field, Modal, PageHeader, Panel } from '../components/ui';
+import { Badge, Button, ErrorNotice, Field, Modal, PageHeader, Panel, SelectValue } from '../components/ui';
 
 const statusNames = { active: '有效', revoked: '已撤销', expired: '已过期' };
 
@@ -59,7 +59,7 @@ export const EmployeeKeysPage = defineComponent(() => {
                 <form onSubmit={search} class="mb-4 flex flex-wrap items-end gap-3">
                     <Field label="员工 ID" name="user_id" pattern="[1-9][0-9]{0,18}" maxlength={19} placeholder="输入完整员工 ID" disabled={busy.value} />
                     <Field label="密钥公开标识" name="public_id" pattern="[a-f0-9]{0,32}" maxlength={32} placeholder="支持公开标识前缀" disabled={busy.value} />
-                    <label class="text-sm">密钥状态<select name="status" class="ui-select mt-1" disabled={busy.value}><option value="">全部状态</option>{Object.entries(statusNames).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label>
+                    <label class="text-sm">密钥状态<select name="status" class="ui-select mt-1" disabled={busy.value}><SelectValue /><option value="">全部状态</option>{Object.entries(statusNames).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label>
                     <Button type="submit" disabled={busy.value || loading.value}>查询</Button>
                     <Button type="button" variant="secondary" disabled={busy.value} busy={loading.value} onClick={() => revision.value += 1}>刷新</Button>
                 </form>
@@ -67,7 +67,7 @@ export const EmployeeKeysPage = defineComponent(() => {
                     <thead><tr>{['序号', '员工', '部门', '公开标识', '领取 / 轮换时间', '最近调用', '有效期至', '状态', '操作'].map(title => <th key={title} class={title === '状态' || title === '操作' ? 'table-action' : undefined}>{title}</th>)}</tr></thead>
                     <tbody>{data.value?.items.map((item, index) => <tr key={item.user_id}>
                         <td class="table-index">{(page.value - 1) * 20 + index + 1}</td>
-                        <td>{item.employee?.display_name || '员工资料不可用'}<div class="text-xs text-muted">{item.employee?.username || item.user_id}{item.employee && item.employee.status !== 1 && ' · 账号不可用'}</div></td>
+                        <td>{item.employee?.display_name || '员工资料不可用'}<div class="text-xs text-muted">{item.employee?.username || '账号名称不可用'}{item.employee && item.employee.status !== 1 && ' · 账号不可用'}</div></td>
                         <td>{item.employee?.department_name || '未分配 / 不可用'}</td><td class="font-mono">{item.key.public_id}</td>
                         <td>{shanghaiTime(item.created_at)}</td><td>{item.last_used_at ? shanghaiTime(item.last_used_at) : '暂无调用'}</td><td>{shanghaiTime(item.key.valid_until)}</td>
                         <td class="table-action"><Badge tone={item.key.status === 'active' ? 'success' : 'neutral'}>{statusNames[item.key.status]}</Badge></td>
@@ -90,7 +90,7 @@ export const EmployeeKeysPage = defineComponent(() => {
                 </dl>
                 {operation.value === 'revoke' && <form onSubmit={event => void revoke(event)}><fieldset disabled={busy.value} class="space-y-3">
                     <p class="text-sm">撤销立即阻止后续新调用，不能恢复此密钥；员工可自行轮换领取新密钥。若需禁止员工继续使用模型，请同时处理其模型授权或账号状态。已发出的调用可能继续计费。</p>
-                    <Field label="撤销原因" name="reason" required maxlength={2000} placeholder="例如：密钥泄露、离职交接、违规使用" />
+                    <Field label="撤销原因" name="reason" maxlength={2000} placeholder="例如：密钥泄露、离职交接、违规使用" />
                     <label class="flex items-center gap-2 text-sm"><input type="checkbox" required />我已确认员工及密钥标识，并了解撤销的影响。</label>
                     <Button type="submit" busy={busy.value}>确认撤销</Button>
                 </fieldset></form>}

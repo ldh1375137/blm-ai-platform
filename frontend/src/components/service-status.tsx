@@ -76,20 +76,20 @@ export const ServiceStatus = defineComponent((props: { expanded?: boolean }) => 
                 return <div key={service.key} class="border-b border-line px-4 py-3 last:border-0 sm:px-4">
                     <div class="flex flex-wrap items-center gap-4">
                         <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded border border-line bg-surface"><Server size={18} class="text-muted" aria-hidden="true" /></span>
-                        <div class="min-w-0 flex-1"><h3 class="text-sm font-medium">{service.title}<span class="ml-2 hidden font-mono text-[11px] font-normal text-muted sm:inline">{service.name}</span></h3>
+                        <div class="min-w-0 flex-1"><h3 class="text-sm font-medium">{service.title}<span class="ml-2 hidden font-mono text-xs font-normal text-muted sm:inline">{service.name}</span></h3>
                             <p class="mt-1 text-xs text-muted">{service.detail}</p></div>
                         <Badge tone={loading.value ? 'neutral' : state?.ready ? 'success' : 'warning'}><span class={`h-1.5 w-1.5 rounded-full ${loading.value ? 'bg-muted' : state?.ready ? 'bg-brand' : 'bg-amber-500'}`} />{title}</Badge>
                     </div>
                     {(props.expanded ?? false) && <div class="mt-4 grid grid-cols-2 gap-2 sm:ml-14 sm:grid-cols-4">
-                        <div class="rounded bg-surface px-3 py-2.5"><p class="text-[11px] text-muted">存活状态</p><p class="mt-1 text-xs font-medium">{loading.value ? '检查中' : state?.alive ? '在线' : '无法确认'}</p></div>
+                        <div class="rounded bg-surface px-3 py-2.5"><p class="text-xs text-muted">存活状态</p><p class="mt-1 text-sm font-medium">{loading.value ? '检查中' : state?.alive ? '在线' : '无法确认'}</p></div>
                         {Object.entries(checkLabels).map(([key, label]) => <div key={key} class="rounded bg-surface px-3 py-2.5">
-                            <p class="text-[11px] text-muted">{label}</p><p class="mt-1 text-xs font-medium">{loading.value ? '检查中' : checkValues[state?.checks?.[key] ?? ''] ?? '无法确认'}</p>
+                            <p class="text-xs text-muted">{label}</p><p class="mt-1 text-sm font-medium">{loading.value ? '检查中' : checkValues[state?.checks?.[key] ?? ''] ?? '无法确认'}</p>
                         </div>)}
                     </div>}
                 </div>;
             })}
         </div>
-        <div class="flex gap-2 rounded-b border-t border-line bg-surface/50 px-4 py-3 text-[11px] leading-5 text-muted sm:px-4"><Activity size={13} class="mt-1 shrink-0" aria-hidden="true" />服务就绪仅表示基础存储可用，模型与工具能力以实际开放情况为准。</div>
+        <div class="flex gap-2 rounded-b border-t border-line bg-surface/50 px-4 py-3 text-xs leading-5 text-muted sm:px-4"><Activity size={13} class="mt-1 shrink-0" aria-hidden="true" />服务就绪仅表示基础存储可用，模型与工具能力以实际开放情况为准。</div>
     </Panel>;
     };
 }, { name: 'ServiceStatus', inheritAttrs: false, props: ['expanded'] });

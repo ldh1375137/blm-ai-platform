@@ -1,6 +1,6 @@
 import { defineComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { api, type ModelCurrency, type UsageTrend } from '../lib/api';
-import { Button, ErrorNotice, Panel } from './ui';
+import { Button, ErrorNotice, Panel, SelectValue } from './ui';
 import { formatMoney } from '../lib/money';
 
 type Point = UsageTrend['points'][number];
@@ -76,7 +76,7 @@ export const UsageTrends = defineComponent((props: {
         return <Panel class="usage-trends mb-3">
             <div class="usage-trends-toolbar"><div><h2>{props.mode === 'usage' ? '员工调用趋势' : '成本趋势'}</h2><p>{props.scope === 'company' ? '全公司' : '明确管理部门'} · 含今天，今日数据持续更新</p></div><div class="usage-trends-controls">
                 {([7, 30] as const).map(days => <Button key={days} type="button" variant={props.days === days ? 'primary' : 'secondary'} aria-pressed={props.days === days} onClick={() => props.onChange(days, props.currency)}>近 {days} 天</Button>)}
-                <select class="ui-select" aria-label="统计币种" value={props.currency} onChange={event => props.onChange(props.days, (event.target as HTMLSelectElement).value as ModelCurrency)}><option value={props.currency}>{props.currency} · 预算币种</option></select>
+                <select class="ui-select" aria-label="统计币种" value={props.currency} onChange={event => props.onChange(props.days, (event.target as HTMLSelectElement).value as ModelCurrency)}><SelectValue /><option value={props.currency}>{props.currency} · 预算币种</option></select>
                 <Button type="button" variant="secondary" busy={loading.value} onClick={() => refresh.value++}>刷新趋势</Button>
             </div></div>
             <ErrorNotice error={error.value} />

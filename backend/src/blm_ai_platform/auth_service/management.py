@@ -13,6 +13,7 @@ from blm_ai_platform.auth_service.models import (
     feishu_department, platform_user,
 )
 from blm_ai_platform.auth_service.permissions import audit_change, lock_admin, modification
+from blm_ai_platform.auth_service.system_models import dict_item, dict_type, system_menu
 from blm_ai_platform.auth_service.routes import Account, CurrentAccount, Database
 from blm_ai_platform.shared.browser_auth import protect_browser_request
 from blm_ai_platform.shared.errors import AppError
@@ -87,6 +88,7 @@ class AuditRecord(BaseModel):
     created_at: str
     request_id: str
     details: dict | None
+    target_name: str = ""
 
 
 def require_permission(account: Account, permission: str) -> None:
@@ -282,9 +284,31 @@ async def list_audits(
     require_permission(account, "audit:read")
     rows = (await session.execute(sa.select(auth_audit).where(
         auth_audit.c.tenant_id == 0, auth_audit.c.is_deleted == 0,
-    ).order_by(auth_audit.c.create_date.desc(), auth_audit.c.id.desc()).offset((page - 1) * 20).limit(20))).mappings()
+    ).order_by(auth_audit.c.create_date.desc(), auth_audit.c.id.desc()).offset((page - 1) * 20).limit(20))).mappings().all()
+    actor_ids = {row["create_user_id"] for row in rows}
+    actors = (await session.execute(sa.select(platform_user.c.id, platform_user.c.display_name).where(
+        platform_user.c.tenant_id == 0, platform_user.c.id.in_(actor_ids)))).all() if actor_ids else []
+    actor_names = dict(actors)
+    target_names = {}
+    for actions, table, column in (
+        (("user:", "auth:password:", "feishu:login", "feishu:provision"), platform_user, platform_user.c.display_name),
+        (("department:",), auth_department, auth_department.c.name),
+        (("system:role:",), auth_role, auth_role.c.name),
+        (("system:menu:",), system_menu, system_menu.c.name),
+        (("system:dictionary:save",), dict_type, dict_type.c.name),
+        (("system:dictionary:item:",), dict_item, dict_item.c.label),
+    ):
+        ids = {row["target_id"] for row in rows if row["action"].startswith(actions)}
+        if ids:
+            names = dict((await session.execute(sa.select(table.c.id, column).where(
+                table.c.tenant_id == 0, table.c.id.in_(ids)))).all())
+            target_names.update({row["id"]: names.get(row["target_id"], "") for row in rows
+                                 if row["action"].startswith(actions)})
     return [AuditRecord(
         id=str(row["id"]), action=row["action"], target_id=str(row["target_id"]),
-        actor_id=str(row["create_user_id"]), actor_name=row["create_user_name"],
+        actor_id=str(row["create_user_id"]), actor_name=actor_names.get(row["create_user_id"]) or row["create_user_name"],
+        target_name=("飞书组织架构" if row["action"] == "feishu:directory:sync" else
+                     target_names.get(row["id"]) or (row["details"] or {}).get("name") or
+                     (row["details"] or {}).get("label") or "历史对象名称不可用"),
         created_at=row["create_date"].isoformat() + "Z", request_id=row["request_id"], details=row["details"],
     ) for row in rows]

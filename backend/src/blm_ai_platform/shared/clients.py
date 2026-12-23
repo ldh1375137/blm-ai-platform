@@ -179,3 +179,24 @@ class InternalServiceClient:
             return TypeAdapter(dict[str, dict[str, str]]).validate_json(response.content)
         except ValidationError:
             raise AppError(502, "invalid_identity_response", "预算主体资料服务返回格式异常") from None
+
+
+    async def get_usage_user_names(self, session_cookie: SecretStr, user_ids: list[int]) -> dict[str, str]:
+        """按当前浏览器身份批量读取用量员工名称，不扩大员工目录可见范围"""
+        target = "auth-service"
+        token = issue_service_token(self.settings, target, frozenset({"auth:session:inspect"}))
+        headers = {"Authorization": f"Bearer {token}",
+                   "Cookie": f"{session_cookie_name(self.settings.environment)}={session_cookie.get_secret_value()}"}
+        url = str(self.settings.internal_targets[target].url).rstrip("/") + "/internal/v1/auth/session/usage-user-names"
+        try:
+            async with asyncio.timeout(self.settings.internal_timeout_seconds):
+                response = await self.client.post(url, headers=headers, json={"user_ids": user_ids},
+                                                  follow_redirects=False)
+        except (httpx.RequestError, TimeoutError):
+            raise AppError(503, "identity_service_unavailable", "员工资料服务暂时不可用") from None
+        if response.status_code != 200:
+            raise AppError(503, "identity_service_unavailable", "无法读取用量员工名称")
+        try:
+            return TypeAdapter(dict[str, str]).validate_json(response.content)
+        except ValidationError:
+            raise AppError(502, "invalid_identity_response", "员工资料服务返回格式异常") from None

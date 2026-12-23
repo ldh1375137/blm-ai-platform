@@ -33,7 +33,7 @@ export const App = defineComponent(() => {
             '/': '工作台', '/login': '登录', '/models': '模型资源', '/tools': '工具技能', '/chat': 'Chat 对话',
             '/accounts': '用户管理', '/security': '个人资料', '/services': '服务监控',
             '/organization': '部门管理', '/roles': '角色管理', '/menus': '菜单管理', '/dictionaries': '字典管理', '/identity-audits': '操作审计',
-            '/model-catalog': '模型目录', '/applications': auth.user?.admin ? '我的授权' : '我的申请', '/approvals': '使用审批', '/model-publishing': '模型发布',
+            '/model-catalog': '模型目录', '/approvals': '使用审批', '/model-publishing': '模型发布',
             '/api-keys': '访问密钥', '/employee-keys': '员工密钥', '/usage': '用量记录', '/team-usage': '员工用量', '/invocation-settings': '成本趋势', '/budget-settings': '预算配置',
         };
         document.title = `${titles[typeof route.meta.menuPath === 'string' ? route.meta.menuPath : pathname] ?? '页面未找到'} · BLM AI`;

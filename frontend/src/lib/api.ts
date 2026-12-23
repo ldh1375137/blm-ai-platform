@@ -36,7 +36,7 @@ export interface DirectorySyncResult {
 }
 export interface Role { id: number; name: string; permissions: string[]; data_scope: string }
 export interface IdentityAudit {
-    id: string; action: string; target_id: string; actor_id: string; actor_name: string;
+    id: string; action: string; target_id: string; actor_id: string; actor_name: string; target_name: string;
     created_at: string; request_id: string; details: Record<string, unknown> | null;
 }
 
@@ -87,7 +87,13 @@ export interface ModelRoute {
 export interface ModelProduct {
     id: string; code: string; name: string; status: number; version: number; available: boolean;
     route: ModelRoute | null;
+    access?: CatalogAccess;
     price?: { currency: ModelCurrency; input_per_million: string; output_per_million: string; max_output_tokens: number; source: string; status: number; version: number } | null;
+}
+export interface CatalogAccess {
+    application_status: Exclude<ApplicationStatus, ''> | null;
+    grant_status: 'active' | 'expired' | 'revoked' | null;
+    monthly_budget: string | null; currency: ModelCurrency | null; valid_until: string | null; current_version: boolean;
 }
 export interface ModelDeployment { id: string; name: string; model: string; provider: string }
 export interface CompanyModelBudget { currency: ModelCurrency; monthly_limit: string; status: number; version: number }
@@ -123,6 +129,7 @@ export interface EmployeeKey {
     created_at: string; last_used_at: string | null;
 }
 export interface UsageAttempt {
+    user_name: string; product_name: string;
     id: string; user_id: string; department_id: string; product_id: string; route_id: string; request_key: string;
     status: 'pending_reconciliation' | 'settled' | 'reconciled'; currency: ModelCurrency;
     reserved_amount: string; cost_amount: string; prompt_tokens: number; completion_tokens: number;
