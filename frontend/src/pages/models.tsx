@@ -44,6 +44,7 @@ const ProviderSettings = defineComponent((props: {
         const data = new FormData((event.currentTarget as HTMLFormElement));
         await props.persist(() => api.saveModel(props.overview.provider, model.id, {
             status: data.get('enabled') ? 1 : 0, debug_max_tokens: Number(data.get('limit')), version: model.version,
+            ...(data.get('context_window') ? { context_window: Number(data.get('context_window')) } : {}),
         }));
     }
     return () => {
@@ -62,6 +63,7 @@ const ProviderSettings = defineComponent((props: {
         <div class="mt-4 space-y-3">{props.overview.models.map(model => <form key={`${model.id}-${model.version}`} onSubmit={event => void saveModel(event, model)} class="rounded border border-line p-4"><fieldset disabled={props.busy} class="flex flex-wrap items-end gap-4">
             <label class="flex min-h-8 min-w-40 flex-1 items-center gap-3 text-sm"><input type="checkbox" name="enabled" v-initialChecked={model.status === 1} class="accent-brand" /><span class="break-all">{model.name || model.id}</span></label>
             <Field label="单轮输出上限" name="limit" type="number" required min={32} max={2048} defaultValue={model.max_output_tokens ?? 2048} />
+            <Field label="上下文窗口Token" name="context_window" type="number" min={1} max={2097152} defaultValue={model.context_window ?? undefined} hint="按厂商官方资料登记；兼容API会按完整输入与输出上限保守检查。" />
             <Button variant="secondary" type="submit" busy={props.busy}>保存模型配置</Button>
         </fieldset></form>)}</div>
     </Modal>}</>;

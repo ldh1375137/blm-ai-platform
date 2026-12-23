@@ -87,6 +87,7 @@ class ResourceInput(BaseModel):
     status: Literal[0, 1]
     debug_max_tokens: int = Field(ge=32, le=2048)
     version: int = Field(ge=0)
+    context_window: int | None = Field(default=None, ge=1, le=2097152)
 
 
 async def load_provider(session: AsyncSession, provider: str, *, locked: bool = False):
@@ -199,6 +200,7 @@ async def update_resource(
         raise AppError(409, "model_resource_changed", "模型配置已变更，请刷新后再保存")
     await session.execute(model_resource.update().where(model_resource.c.id == resource["id"]).values(
         status=body.status, debug_max_tokens=body.debug_max_tokens,
+        **({"context_window": body.context_window} if body.context_window is not None else {}),
         lock_version=model_resource.c.lock_version + 1, modify_date=sa.func.utc_timestamp(),
         modify_user_id=int(actor.id), modify_user_name=actor.username,
     ))
@@ -208,6 +210,7 @@ async def update_resource(
     await audit_config(session, request, actor, row["id"], "resource:update", {
         "old_status": resource["status"], "status": body.status,
         "old_debug_max_tokens": resource["debug_max_tokens"], "debug_max_tokens": body.debug_max_tokens,
+        "context_window": body.context_window if body.context_window is not None else resource["context_window"],
     }, resource["id"])
     await session.commit()
     return await overview(session, provider)

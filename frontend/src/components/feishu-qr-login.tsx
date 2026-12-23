@@ -22,7 +22,7 @@ export const FeishuQrLogin = defineComponent((props: { returnTo: string; purpose
         const dialog = loadingDialog.value;
         if (!dialog || !qrArea.value) return;
         if (busy.value || polling.value || verified.value) {
-            if (!dialog.open) dialog.showModal();
+            if (!dialog.open) dialog.show();
             positionLoading();
         } else dialog.close();
     }, { flush: 'post' });

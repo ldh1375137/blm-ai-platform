@@ -32,6 +32,11 @@ class PublishingPrice(AccessInput):
     source: str = Field(default="", max_length=1000)
 
 
+class PublishingFallback(AccessInput):
+    resource_id: PositiveId
+    price: PublishingPrice
+
+
 class PublishInput(AccessInput):
     code: str = Field(pattern=r"^[a-z][a-z0-9-]{2,63}$")
     name: str = Field(min_length=1, max_length=100)
@@ -41,6 +46,13 @@ class PublishInput(AccessInput):
 
     system_prompt: str = Field(default="", max_length=4000)
     price: PublishingPrice | None = None
+    fallback: PublishingFallback | None = None
+
+    @model_validator(mode="after")
+    def fallback_requires_policy(self):
+        if self.fallback and (self.fallback.resource_id == self.resource_id or not self.data_policy or not self.price):
+            raise ValueError("备用须与主部署不同，并明确数据发送范围及主备费率")
+        return self
 
 
 class BudgetInput(AccessInput):

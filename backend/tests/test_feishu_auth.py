@@ -138,6 +138,13 @@ class FeishuAuthTests(unittest.IsolatedAsyncioTestCase):
         self.session.rollback.assert_awaited()
 
     async def local_login(self, account):
+        result = MagicMock()
+        result.mappings.return_value.one_or_none.side_effect = [
+            {"status": account.status, "session_version": account.session_version},
+            {"password_hash": account.password_hash.get_secret_value(), "status": account.local_status,
+             "tenant_id": 0, "is_deleted": 0},
+        ]
+        self.session.execute.return_value = result
         with patch.object(routes, "load_account", new=AsyncMock(return_value=account)):
             return await self.client.post("/api/v1/auth/local/login",
                 json={"username": "local_fixture", "password": "synthetic-local-password"},

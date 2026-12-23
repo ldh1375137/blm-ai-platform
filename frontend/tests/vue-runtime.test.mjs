@@ -30,6 +30,15 @@ let qrStarts = 0;
 let qrCancels = 0;
 let qrPurpose = 'login';
 let applicationFailure = false;
+let rateAvailable = true;
+let chatConversation;
+let chatRun;
+let chatUncertain = false;
+let chatStreaming = false;
+const chatRequests = [];
+let qrPollDelay = 0;
+let testGrantAvailable = false;
+const modelTestRequests = [];
 const businessRequests = [];
 const fixtureKey = { id: '700', public_id: 'a'.repeat(32), status: 'active', valid_until: '2027-01-01T00:00:00Z', scope: 'models:invoke', retrievable: true };
 const unknownRequests = [];
@@ -90,6 +99,7 @@ before(async () => {
                 const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
                 let status = 200, data;
                 if (/model-|virtual-key/.test(path)) businessRequests.push({ path, method: request.method, search: new URL(request.url, 'http://fixture').search, body });
+                if (path.startsWith('/api/v1/chat/')) chatRequests.push({ path, method: request.method, body });
                 if (path === '/api/v1/me') { status = signedIn ? 200 : 401; data = signedIn ? user : { error: { code: 'login_required', message: '请登录' } }; }
                 else if (path === '/api/v1/auth/local/login') { signedIn = true; data = user; }
                 else if (path === '/api/v1/auth/feishu/qr/start') {
@@ -101,6 +111,7 @@ before(async () => {
                         user_code: 'TEST-CODE', expires_in: qrExpires, interval: 1 };
                 }
                 else if (path === '/api/v1/auth/feishu/qr/poll') {
+                    if (qrPollDelay) await new Promise(resolve => setTimeout(resolve, qrPollDelay));
                     if (qrComplete && qrPurpose === 'key_reveal') data = { status: 'verified', proof: 'fixture-proof-'.padEnd(43, 'a') };
                     else if (qrComplete) { signedIn = true; data = { status: 'complete', return_to: qrReturnTo }; }
                     else data = { status: 'pending', interval: 1 };
@@ -125,10 +136,57 @@ before(async () => {
                         disabled_users: 0, skipped_users: 1, missing_users: 1, missing_departments: 0, outside_parent_departments: 0 }; }
                 }
                 else if (path === '/api/v1/system/menus' && request.method === 'POST') { savedMenu = body; data = { id: '99' }; }
+                else if (path === '/api/v1/chat/models') data = { items: [{ code: 'fixture-chat', name: '隔离模型', actual_model: 'fixture', max_tokens: 16, currency: 'CNY' }] };
+                else if (path === '/api/v1/chat/conversations' && request.method === 'POST') {
+                    chatConversation = { id: '901', title: body.title, version: 0, active_run_id: null, updated_at: '2026-12-23T00:00:00Z', has_more: false, messages: [] };
+                    data = { id: chatConversation.id };
+                }
+                else if (path === '/api/v1/chat/conversations') data = { items: chatConversation ? [chatConversation] : [], total: chatConversation ? 1 : 0, page: 1 };
+                else if (path === '/api/v1/chat/conversations/901/runs') {
+                    if (chatUncertain) { status = 503; data = { error: { code: 'fixture_uncertain', message: '合成提交结果不明' } }; }
+                    else {
+                        const runId = String(902 + chatRequests.filter(item => item.path.endsWith('/runs')).length);
+                        if (!body.regenerate) chatConversation.messages.push({ id: runId + '1', sequence: chatConversation.messages.length + 1, role: 'user', content: body.content, run_id: runId, in_context: true, model: body.model, actual_model: 'fixture', status: 'succeeded' });
+                        chatRun = { id: runId, conversation_id: '901', message_id: runId + '2', status: chatStreaming ? 'running' : 'succeeded', content: chatStreaming ? '合成部分回答' : '合成回答<script>window.fixtureInjected=true</script>', model: body.model, actual_model: 'fixture', cancel_requested: false, attempt_id: runId, error_code: '', error_message: '', usage: { prompt_tokens: 10, completion_tokens: 2, cost_amount: chatStreaming ? null : '0.0001', currency: 'CNY', pending: chatStreaming } };
+                        chatConversation.active_run_id = chatStreaming ? runId : null;
+                        chatConversation.messages.push({ id: chatRun.message_id, sequence: chatConversation.messages.length + 1, role: 'assistant', content: chatRun.content, run_id: runId, in_context: !chatStreaming, model: body.model, actual_model: 'fixture', status: chatRun.status });
+                        data = { id: runId, replayed: false };
+                    }
+                }
+                else if (/^\/api\/v1\/chat\/runs\/\d+\/events$/.test(path)) {
+                    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+                    response.end(`event: message.delta\ndata: ${JSON.stringify(chatRun)}\n\n`);
+                    return;
+                }
+                else if (/^\/api\/v1\/chat\/runs\/\d+\/stop$/.test(path)) {
+                    chatRun.status = 'cancelled'; chatRun.cancel_requested = true;
+                    chatConversation.active_run_id = null;
+                    chatConversation.messages.at(-1).status = 'cancelled'; data = {};
+                }
+                else if (/^\/api\/v1\/chat\/runs\/\d+$/.test(path)) data = chatRun;
+                else if (path === '/api/v1/chat/conversations/901' && request.method === 'DELETE') { chatConversation = undefined; data = {}; }
+                else if (path === '/api/v1/chat/conversations/901') data = chatConversation;
+                else if (path === '/api/v1/budget-currency') data = { currency: 'CNY', usd_cny: rateAvailable ? '7' : '0', rate_available: rateAvailable, source: '隔离ECB参考汇率', rate_date: rateAvailable ? '2026-12-23' : null, version: 1 };
+                else if (path === '/api/v1/admin/company-model-budgets') data = [{ currency: 'CNY', monthly_limit: '70.00', status: 1, version: 1 }];
+                else if (path === '/api/v1/admin/model-products') data = { items: [], total: 0 };
+                else if (path === '/api/v1/admin/model-deployments') data = [
+                    { id: '801', provider: 'deepseek', model: 'deepseek-flash', name: '合成主部署' },
+                    { id: '802', provider: 'qwen', model: 'qwen-plus', name: '合成备用部署' },
+                ];
+                else if (path === '/api/v1/admin/model-products/publish') data = { id: '501', route_id: '601', route_version: 1 };
                 else if (path === '/api/v1/model-catalog') data = { items: [{ id: '501', code: 'fixture-chat', name: '隔离模型', available: true, route: { id: '601', version: 1, provider: 'fixture', model: 'fixture-chat', destination: 'https://fixture.invalid', data_policy: '合成文本', fallback: '无' } }], total: 1 };
                 else if (path === '/api/v1/model-applications' && request.method === 'POST') {
                     status = applicationFailure ? 401 : 201;
                     data = applicationFailure ? { error: { code: 'request_validation_failed', message: '合成申请校验错误' } } : { id: '701' };
+                }
+                else if (path === '/api/v1/model-grants' && testGrantAvailable) data = { total: 1, items: [{
+                    id: '900', product_code: 'fixture-chat', product_name: '合成测试模型', status: 'active', invocation_available: true,
+                    valid_until: '2027-01-01T00:00:00Z', route: { provider: 'fixture', model: 'fixture-chat', destination: 'https://fixture.invalid' },
+                }] };
+                else if (path === '/api/v1/virtual-key/test-context') data = { remaining_amount: '1', reserve_per_call: '0.1', currency: 'CNY', max_tokens: 8 };
+                else if (path === '/v1/chat/completions') {
+                    modelTestRequests.push({ body, bearerMatches: request.headers.authorization === 'Bearer synthetic-revealed-key', idempotency: request.headers['idempotency-key'] });
+                    data = { id: 'synthetic-completion', choices: [{ message: { content: 'OK' }, finish_reason: 'stop' }], usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 } };
                 }
                 else if (/^\/api\/v1\/(admin\/|department\/)?(model-applications|model-grants|model-usage)$/.test(path)) data = { items: [], total: 0 };
                 else if (path === '/api/v1/virtual-key') data = { version: 1, key: fixtureKey };
@@ -449,6 +507,171 @@ test('Employee Key re-view requires QR verification and clears plaintext when cl
         assert.equal(await evaluate("!!document.querySelector('#one-time-key')"), false);
         assert.equal(await evaluate("JSON.stringify(localStorage).includes('synthetic-revealed-key') || JSON.stringify(sessionStorage).includes('synthetic-revealed-key')"), false);
     } finally { qrComplete = false; user.admin = true; user.role_ids = [4]; }
+});
+
+test('Key QR close responds to a real pointer click while the callback request is pending', async () => {
+    user.admin = false; user.role_ids = [1]; qrComplete = false; qrPollDelay = 3000;
+    try {
+        await navigate('/api-keys', '访问密钥');
+        await waitFor("[...document.querySelectorAll('button')].some(button => button.textContent.trim() === '飞书扫码查看当前 Key' && !button.disabled)");
+        await click('飞书扫码查看当前 Key');
+        await waitFor("!!document.querySelector('.feishu-qr-loading[open]') && document.body.innerText.includes('正在等待飞书授权回调')");
+        const point = await evaluate("(() => { const box = document.querySelector('.ui-modal-footer button').getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()");
+        await command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 });
+        await command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
+        await new Promise(resolve => setTimeout(resolve, 150));
+        assert.equal(await evaluate("!!document.querySelector('.ui-modal')"), false, '关闭按钮必须在等待回调时仍可操作');
+    } finally {
+        qrPollDelay = 0;
+        await evaluate("document.querySelector('.feishu-qr-loading')?.close(); document.querySelector('.ui-modal-footer button')?.click()");
+        user.admin = true; user.role_ids = [4];
+    }
+});
+
+test('Key test sends nothing on opening, requires QR and confirmation, then clears proof after one request', async () => {
+    user.admin = false; user.role_ids = [1]; testGrantAvailable = true;
+    const before = modelTestRequests.length;
+    try {
+        await navigate('/api-keys', '访问密钥');
+        await waitFor("[...document.querySelectorAll('button')].some(button => button.textContent.trim() === '测试调用' && !button.disabled)");
+        await click('测试调用');
+        await waitFor("document.body.innerText.includes('当月可用预算')");
+        assert.equal(modelTestRequests.length, before);
+        assert.equal(await evaluate("[...document.querySelectorAll('button')].find(button => button.textContent.trim() === '发送测试请求').disabled"), true);
+        qrComplete = true;
+        await click('飞书扫码验证测试 Key');
+        await waitFor("document.body.innerText.includes('本人 Key 已验证')");
+        assert.equal(modelTestRequests.length, before);
+        assert.equal(await evaluate("[...document.querySelectorAll('button')].find(button => button.textContent.trim() === '发送测试请求').disabled"), true);
+        await evaluate("document.querySelector('.ui-modal input[type=checkbox]').click()");
+        await click('发送测试请求');
+        await waitFor("document.body.innerText.includes('调用成功') && !document.body.innerText.includes('本人 Key 已验证')");
+        assert.equal(modelTestRequests.length, before + 1);
+        const request = modelTestRequests.at(-1);
+        assert.equal(request.bearerMatches, true);
+        assert.match(request.idempotency, /^[0-9a-f-]{36}$/);
+        assert.deepEqual(request.body, { model: 'fixture-chat', messages: [{ role: 'user', content: '请回复 OK' }], max_tokens: 8, stream: false });
+        assert.equal(await evaluate("[...document.querySelectorAll('button')].find(button => button.textContent.trim() === '发送测试请求').disabled"), true);
+        await click('关闭', "document.querySelector('.ui-modal')");
+        assert.equal(await evaluate("JSON.stringify(localStorage).includes('synthetic-revealed-key') || JSON.stringify(sessionStorage).includes('synthetic-revealed-key')"), false);
+    } finally { qrComplete = false; testGrantAvailable = false; user.admin = true; user.role_ids = [4]; }
+});
+
+test('Budget configuration shows one shared amount in two currencies and only edits the accounting currency', async () => {
+    menus.push({ id: '208', parent_id: '20', path: '/budget-settings', name: '预算配置', kind: 2, icon: 'menu', visible: 1, status: 1 });
+    await navigate('/budget-settings', '自动汇率');
+    await waitFor("document.body.innerText.includes('CNY · 70.00') && document.body.innerText.includes('USD · 10.00')");
+    assert.equal(await evaluate("document.body.innerText.includes('同一份预算') && document.body.innerText.includes('2026-12-23')"), true);
+    assert.equal(await evaluate("[...document.querySelectorAll('button')].filter(button => button.textContent.trim() === '配置预算').length"), 1);
+    await click('配置预算');
+    await waitFor("!!document.querySelector('dialog[open] input[name=amount]')");
+    assert.equal(await evaluate("document.querySelector('dialog input[name=amount]').value"), '70.00');
+    await click('关闭', 'document.querySelector("dialog")');
+});
+
+test('Unavailable rate keeps the accounting amount and marks converted amount unavailable', async () => {
+    rateAvailable = false;
+    try {
+        await navigate('/budget-settings', '汇率暂不可用');
+        await waitFor("document.body.innerText.includes('CNY · 70.00') && document.body.innerText.includes('USD · 暂无法折算')");
+        assert.equal(await evaluate("[...document.querySelectorAll('button')].filter(button => button.textContent.trim() === '配置预算').length"), 1);
+    } finally { rateAvailable = true; }
+});
+
+test('Chat creates directly, sends with Enter, escapes HTML and refreshes without another model request', async () => {
+    menus.push({ id: '105', parent_id: '10', path: '/chat', name: 'Chat 对话', kind: 2, icon: 'menu', visible: 1, status: 1 });
+    chatRequests.length = 0;
+    await navigate('/chat', '今天有什么可以帮你');
+    await click('新建对话');
+    await waitFor("location.pathname === '/chat/901' && !!document.querySelector('.chat-composer textarea')");
+    assert.equal(await evaluate("!!document.querySelector('dialog[open]')"), false);
+    await waitFor("document.querySelector('#chat-model')?.value === 'fixture-chat'");
+    await fill('.chat-composer textarea', '合成问题');
+    for (const options of ["shiftKey: true", "isComposing: true"]) {
+        await evaluate(`document.querySelector('.chat-composer textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ${options}, bubbles: true }))`);
+        assert.equal(chatRequests.filter(item => item.path.endsWith('/runs')).length, 0);
+    }
+    await evaluate("document.querySelector('.chat-composer textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))");
+    await waitFor("document.querySelector('.chat-messages')?.innerText.includes('合成回答') && !document.querySelector('[aria-label=发送消息][aria-busy=true]')");
+    assert.equal(chatRequests.filter(item => item.path.endsWith('/runs')).length, 1);
+    assert.equal(await evaluate("window.fixtureInjected === true || !!document.querySelector('.chat-markdown script')"), false);
+    await evaluate("document.querySelector('[aria-label=刷新会话状态]').click()");
+    await waitFor("!document.querySelector('[aria-label=刷新会话状态]').disabled");
+    assert.equal(chatRequests.filter(item => item.path.endsWith('/runs')).length, 1);
+});
+
+test('Chat uncertain retry preserves the request key and regeneration makes a distinct request', async () => {
+    chatUncertain = true;
+    try {
+        await fill('.chat-composer textarea', '合成重试问题');
+        await evaluate("document.querySelector('.chat-composer').requestSubmit()");
+        await waitFor("document.body.innerText.includes('合成提交结果不明')");
+        const first = chatRequests.filter(item => item.path.endsWith('/runs')).at(-1).body;
+        chatUncertain = false;
+        await click('恢复本轮提交');
+        await waitFor("!document.querySelector('[aria-label=发送消息][aria-busy=true]') && document.querySelector('.chat-messages')?.innerText.includes('合成重试问题')");
+        assert.deepEqual(chatRequests.filter(item => item.path.endsWith('/runs')).at(-1).body, first);
+        await evaluate("document.querySelector('[aria-label=重新生成回答]').click()");
+        await waitFor("!!document.querySelector('dialog[open]')");
+        const before = chatRequests.filter(item => item.path.endsWith('/runs')).length;
+        await click('确认重新生成', 'document.querySelector("dialog")');
+        await waitFor("!document.querySelector('dialog[open]')");
+        const requests = chatRequests.filter(item => item.path.endsWith('/runs'));
+        assert.equal(requests.length, before + 1);
+        assert.equal(requests.at(-1).body.regenerate, true);
+        assert.notEqual(requests.at(-1).body.request_key, first.request_key);
+    } finally { chatUncertain = false; }
+});
+
+test('Chat stop requires confirmation and deletion removes the conversation through its own API', async () => {
+    chatStreaming = true;
+    try {
+        await waitFor("!!document.querySelector('.chat-composer textarea:not([disabled])')");
+        await fill('.chat-composer textarea', '合成停止问题');
+        await waitFor("!!document.querySelector('[aria-label=发送消息]:not([disabled])')");
+        await evaluate("document.querySelector('.chat-composer').requestSubmit()");
+        await waitFor("!!document.querySelector('[aria-label=停止生成]')");
+        await evaluate("document.querySelector('[aria-label=停止生成]').click()");
+        await waitFor("document.querySelector('dialog')?.innerText.includes('确认停止')");
+        assert.equal(chatRequests.some(item => item.path.endsWith('/stop')), false);
+        await click('确认停止', 'document.querySelector("dialog")');
+        await waitFor("!document.querySelector('dialog[open]') && !document.querySelector('[aria-label=停止生成]')");
+        assert.equal(chatRequests.filter(item => item.path.endsWith('/stop')).length, 1);
+        await evaluate("document.querySelector('[aria-label=删除会话]').click()");
+        await waitFor("!!document.querySelector('dialog[open]')");
+        await click('确认删除', 'document.querySelector("dialog")');
+        await waitFor("location.pathname === '/chat' && document.body.innerText.includes('今天有什么可以帮你')");
+        assert.equal(chatRequests.filter(item => item.method === 'DELETE').length, 1);
+    } finally { chatStreaming = false; }
+});
+
+test('Publishing submits independent approved backup prices and resets backup on the next model', async () => {
+    menus.push({ id: '202', parent_id: '20', path: '/model-publishing', name: '模型发布', kind: 2, icon: 'menu', visible: 1, status: 1 });
+    await navigate('/model-publishing', '模型发布');
+    await waitFor("[...document.querySelectorAll('button')].some(el => el.textContent.trim() === '发布逻辑模型' && !el.disabled)");
+    await click('发布逻辑模型');
+    await waitFor("!!document.querySelector('dialog[open]')");
+    await fill('input[name=code]', 'fixture-backup');
+    await fill('input[name=name]', '合成主备模型');
+    await evaluate("document.querySelector('[name=resource]').value = '801'; document.querySelector('dialog input[type=checkbox]').click()");
+    await waitFor("!!document.querySelector('[name=fallback_resource]')");
+    await evaluate("document.querySelector('[name=fallback_resource]').value = '802'; document.querySelector('[name=fallback_currency]').value = 'USD'");
+    for (const [name, value] of Object.entries({ price_input: '2', price_output: '4', price_max_output: '16',
+        fallback_input: '3', fallback_output: '5', fallback_max_output: '8' })) await fill(`[name=${name}]`, value);
+    await fill('[name=policy]', '合成文本允许发送至DeepSeek与千问');
+    await click('确认发布新版本');
+    await waitFor("!document.querySelector('dialog[open]') && document.body.innerText.includes('模型及费率已一并发布')");
+    const submitted = businessRequests.filter(item => item.path.endsWith('/model-products/publish')).at(-1).body;
+    assert.equal(submitted.resource_id, '801');
+    assert.deepEqual(submitted.fallback, { resource_id: '802', price: { currency: 'USD', input_per_million: '3',
+        output_per_million: '5', max_output_tokens: 8, source: '' } });
+    assert.equal(submitted.price.max_output_tokens, 16);
+    await waitFor("[...document.querySelectorAll('button')].some(el => el.textContent.trim() === '发布逻辑模型' && !el.disabled)");
+    await click('发布逻辑模型');
+    await waitFor("!!document.querySelector('dialog[open]')");
+    assert.equal(await evaluate("document.querySelector('dialog input[type=checkbox]').checked"), false);
+    assert.equal(await evaluate("!!document.querySelector('[name=fallback_resource]')"), false);
+    await evaluate("document.querySelector('dialog button[aria-label=关闭弹窗]').click()");
 });
 
 test('Browser run has no uncaught exceptions or requests outside the isolated fixtures', () => {

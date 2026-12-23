@@ -24,17 +24,18 @@ model_route = sa.Table(
     sa.Column("id", sa.BigInteger, primary_key=True, autoincrement=False, server_default="0", comment="不可变路由版本ID"),
     sa.Column("product_id", sa.BigInteger, nullable=False, server_default="0", comment="逻辑模型ID"),
     sa.Column("version", sa.Integer, nullable=False, server_default="0", comment="模型内递增发布版本"),
-    sa.Column("resource_id", sa.BigInteger, nullable=False, server_default="0", comment="唯一主部署资源ID，本阶段无降级"),
+    sa.Column("resource_id", sa.BigInteger, nullable=False, server_default="0", comment="主部署资源ID"),
     sa.Column("provider_id", sa.BigInteger, nullable=False, server_default="0", comment="厂商ID快照"),
     sa.Column("provider_code", sa.String(300), nullable=False, server_default="", comment="数据发送厂商代码快照"),
     sa.Column("model_code", sa.String(300), nullable=False, server_default="", comment="真实型号快照"),
     sa.Column("base_url", sa.String(300), nullable=False, server_default="", comment="经白名单校验的发送地址快照，不含凭据"),
     sa.Column("data_policy", sa.Text, nullable=True, comment="数据发送范围说明，发布后不可修改"),
     sa.Column("system_prompt", sa.Text, nullable=True, comment="系统提示词快照，发布后不可修改；空为不注入"),
+    sa.Column("fallback_snapshot", sa.JSON, nullable=True, comment="批准的单个备用部署及费率快照；空为不降级"),
     *audit_columns(),
     sa.UniqueConstraint("tenant_id", "product_id", "version", name="uq_fd_model_route_version"),
     sa.Index("fk_fd_model_route_product", "product_id"),
-    comment="公司共享单主部署路由快照，不保存厂商密钥",
+    comment="公司共享主部署及可选备用路由快照，不保存厂商密钥",
 )
 
 company_budget = sa.Table(

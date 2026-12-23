@@ -46,7 +46,7 @@ class InvocationInputTests(TestCase):
         self.assertEqual(len(body.messages), 4)
 
     def test_unsupported_client_features_are_rejected(self):
-        for values in ({"stream": True}, {"tools": []}, {"n": 2}, {"temperature": 0.5}, {"user_id": "999"}):
+        for values in ({"tools": []}, {"n": 2}, {"temperature": 0.5}, {"user_id": "999"}):
             with self.subTest(fields=list(values)), self.assertRaises(ValidationError):
                 CompletionInput.model_validate({**completion_body(), **values})
 
@@ -79,10 +79,11 @@ class InvocationInputTests(TestCase):
             with self.subTest(fields=list(values)), self.assertRaises(ValidationError):
                 KeyInput.model_validate({**body, **values})
 
-    def test_prices_require_decimal_strings_and_explicit_positive_reservation(self):
+    def test_prices_require_decimal_strings_and_allow_automatic_reservation(self):
         body = dict(currency="CNY", input_per_million="2", output_per_million="4", reserve_per_call="1",
                     max_output_tokens=16, status=1, source="synthetic fixture", version=0)
-        for values in ({"reserve_per_call": "0"}, {"input_per_million": 0.1}, {"max_output_tokens": 0}):
+        self.assertEqual(PriceInput.model_validate({**body, "reserve_per_call": "0"}).reserve_per_call, Decimal("0"))
+        for values in ({"reserve_per_call": "-1"}, {"input_per_million": 0.1}, {"max_output_tokens": 0}):
             with self.subTest(fields=list(values)), self.assertRaises(ValidationError):
                 PriceInput.model_validate({**body, **values})
 

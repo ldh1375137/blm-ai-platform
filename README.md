@@ -76,13 +76,73 @@ BLM AI Platform 是一个独立于业务系统的企业 AI 中台项目，围绕
 当前模型网关实现以下接口子集：
 
 - `GET /v1/models`：查询可用模型。
-- `POST /v1/chat/completions`：流式或非流式纯文本调用，要求显式提供 `max_tokens` 与 UUID 格式的 `Idempotency-Key`；`stream: true` 返回 SSE，可用 `stream_options.include_usage` 请求最终用量。
+- `POST /v1/chat/completions`：流式或非流式文本及客户端函数工具调用，面向 WorkBuddy 的 OpenAI 兼容协议。
+- `POST /v1/responses`：DeepSeek 原生无状态 Responses，面向 Codex；支持文本、function 与 apply_patch 自定义工具及工具结果，不转换成 Chat Completions。
+- 两个兼容入口均支持可选 UUID `Idempotency-Key`；未提供时每次 HTTP 请求独立计费，服务端返回生成的键。省略输出上限时使用已批准主部署的上限，最多8192 Token。含工具定义和系统提示词的完整输入最多256000字节、128条上下文，并保守检查已登记上下文窗口。
 
-流式调用收到完整结束标志与可信用量后结算，结算成功后才发送 `[DONE]`；断流、取消、超时或用量不确定时保留预占，供管理员核对。明确未建立厂商连接的失败按零费用释放预占。流式源码尚未执行测试或真实厂商验收。
+流式调用收到完整结束标志与可信用量后结算，结算成功后才发送 `[DONE]`；断流、取消、超时或用量不确定时保留预占，供管理员核对。明确未建立厂商连接的失败按零费用释放预占。2026-12-23已有功能定向隔离回归发生在本轮兼容改动之前，不覆盖新兼容入口与主备切换；真实数据库与厂商验收边界见下文。
 
-Chat 文本会话新增 `/chat` 页面与 `/api/v1/chat/*` 接口，使用浏览器登录身份，不要求领取个人 Key；复用当前模型授权和四层预算。本机已备份数据库、执行0013迁移及最小授权并重启服务，前端构建通过，已在浏览器核对页面与新建弹窗；尚未执行测试用例或收费模型调用，不代表完整功能或生产验收。
+Chat 文本会话新增 `/chat` 页面与 `/api/v1/chat/*` 接口，使用浏览器登录身份，不要求领取个人 Key；普通员工复用当前模型授权和四层预算，超管共用公司预算。本机已备份数据库、执行0013迁移及最小授权并重启服务；历史前端构建及页面核对记录与2026-12-23定向隔离回归见交付记录及下文，尚不代表完整功能或生产验收。
 
-Responses API、工具调用、多模态、自动降级、MCP 工具执行、Skills、RAG及钉钉登录尚未实现。现有接口不能视为完整的第三方客户端兼容承诺，项目尚未完成生产上线验收。
+### 2026-12-23 已有功能定向验收
+
+后端93项、前端78项隔离用例全部通过，共171项、0失败、0跳过。覆盖公开汇率校验/缓存/失败、双向换算及六位精度、冻结汇率快照结算、重复结算拒绝、未知用量保留预占、流式协议/断流/客户端取消、Chat幂等/多轮/重新生成/停止/过期恢复，以及浏览器预算双币展示、输入法与Enter发送、恢复原提交、正文HTML转义、删除和登录相关回归。修复扫码等待层阻断外层关闭按钮的实际鼠标点击问题，原6个未提交文件的既有变更保留。
+
+后端在`backend`目录设置`PYTHONPATH=tests;src`，执行`.venv/Scripts/python.exe -X utf8 -B -m unittest test_budget_currency test_model_stream test_chat test_model_invocation.InvocationInputTests test_model_invocation.KeyPrincipalTests test_feishu_qr test_feishu_auth -q`；前端在`frontend`目录使用现有Node24执行`node --test --test-concurrency=1 tests/proxy.test.mjs tests/vue-runtime.test.mjs tests/request-key.test.mjs`。
+
+后端数据库会话及厂商/公开汇率HTTP使用受控替身；前端为真实无头浏览器加合成API，不连接业务服务。没有执行MySQL集成套件、真实事务回滚/行锁并发验证、收费调用、构建、数据库修改、重启或部署。数据库集成套件仍需同步0015及自动冻结用例并获隔离建库授权后执行；上述通过数不能当作完整环境验收通过。
+
+### 2026-12-23 网关兼容与可靠性（隔离回归通过，环境验收待完成）
+
+模型发布弹窗可显式批准一个备用资源、独立费率及数据发送范围，快照随发布版本固定；旧授权仍绑定旧路由，旧路由没有备用。仅兼容 API 在明确连接失败、429、5xx或输出前超时时尝试一次备用；重新复核员工、Key、同一授权版本、部署、能力、上下文、费率及全部预算，再独立预占。超时/拒绝的原请求保留未知费用预占，不能挪给备用；明确未建立连接可零费用释放。权限/配置/参数/策略错误不切换，开始输出后不拼接其他模型。厂商鉴权错误会标记仍匹配版本的部署鉴权失败并审计，不发送外部通知。
+
+用量页展示真实部署及是否切换，可悬停查看根调用、路由版本、厂商请求ID及原因；每个 attempt 独立结算。非流式诊断头包含根/实际 attempt、路由ID及切换标识；SSE头提供根调用ID，实际切换以用量记录为准。Responses 的 completed/incomplete 事件、Chat 的最终 usage/DONE 均在结算提交后发送；失败、断流、取消保留预占，已取得的用量与请求ID写入元数据。平台私有文本 Chat 仍使用原文本适配器，本轮未增加 Chat 自动降级。
+
+部署前须审批执行 `20261223_0016` 迁移，再按正常流程重启；本轮未执行。迁移新增备用JSON快照，并登记默认停用、上下文未登记的 `deepseek-flash`、`deepseek-v4-pro`，不自动授权或发布。管理员须核实官方上下文、启用所需资源并发布费率；资源弹窗现在可维护上下文窗口。源码要求的 schema head 已同步，不能直接在旧库上重启新代码。
+
+兼容边界：当前登记资源为关闭思考模式，Responses 请求应使用 `reasoning.effort=none`；不支持图片/附件、服务端工具、加密推理上下文、推理摘要、verbosity、结构化输出、previous_response_id、conversation、store=true、WebSocket及服务端压缩/正文查询，明确返回422或501。`prompt_cache_key` 是唯一显式接受的可选提示：仅在账本保存摘要，并通过 `X-BLM-Prompt-Cache` 明示不提供缓存保证，不传给厂商。客户端函数工具由客户端执行，平台不会运行本地命令或业务MCP。
+
+Codex 优先核对配置示例（仅文档，不修改本机配置；逻辑编码/地址替换为实际值）：
+
+```toml
+model = "your-published-model"
+model_provider = "blm"
+model_reasoning_effort = "none"
+model_reasoning_summary = "none"
+web_search = "disabled"
+
+[model_providers.blm]
+name = "BLM AI"
+base_url = "https://your-platform-host/v1"
+wire_api = "responses"
+env_key = "BLM_AI_VIRTUAL_KEY"
+requires_openai_auth = false
+supports_websockets = false
+request_max_retries = 0
+stream_max_retries = 0
+```
+
+使用本地 API 模式；个人虚拟Key只放用户本机环境变量。客户端模型目录须使用逻辑编码并关闭 verbosity、加密推理、多模态和服务端工具声明；各客户端版本实际请求字段仍待核对，不能据此宣称 Codex 实机已通过。自动重试应关闭，避免标准客户端无幂等扩展头时将重试计为新调用。
+
+WorkBuddy 随后核对“设置→模型配置→自定义模型”：URL使用平台兼容地址、API Key使用个人虚拟Key、模型名称使用发布的逻辑编码；仅文本及function工具。实际版本的路径拼接、附加参数和重试行为尚未实机验收。未修改用户的 Codex / WorkBuddy 配置。
+
+协议依据：[Codex配置](https://developers.openai.com/codex/config-reference/)、[DeepSeek原生Responses](https://api-docs.deepseek.com/guides/responses_api/)、[WorkBuddy模型配置](https://www.codebuddy.cn/docs/workbuddy/From-Beginner-to-Expert-Guide/Function-Description/Model)、[千问函数工具](https://www.alibabacloud.com/help/en/model-studio/qwen-function-calling)。
+
+本轮经授权完成隔离测试：后端126项、前端79项，共205项通过，失败0、跳过0。其中新增后端兼容回归33项、前端主备发布表单回归1项。覆盖原生Responses与function/apply_patch上下文、WorkBuddy对应的Chat函数协议、终态与用量顺序、受控厂商错误、主备最多两次调用、输出后禁止切换、独立四级预算预占及换汇、权限/部署变化、幂等、取消关闭连接、实际ASGI路由及不支持特性的422/501。测试发现并修复Literal参数接受数字等价值及异常choices/结束原因触发非受控异常；发布弹窗的旧“无自动降级”说明已同步。
+
+复现命令（PowerShell，使用现有依赖）：
+
+```powershell
+# 在 backend 目录
+$env:PYTHONPATH='tests;src'
+./.venv/Scripts/python.exe -X utf8 -B -m unittest test_gateway_compatibility test_budget_currency test_model_stream test_chat test_model_invocation.InvocationInputTests test_model_invocation.KeyPrincipalTests test_feishu_qr test_feishu_auth -q
+# 在 frontend 目录，使用现有Node运行时
+node --test --test-concurrency=1 tests/proxy.test.mjs tests/vue-runtime.test.mjs tests/request-key.test.mjs
+```
+
+后端使用受控HTTP、身份和数据库会话替身；预算用例执行实际预占/结算函数并核对生成的SQL及快照，不证明MySQL真实事务、回滚、行锁或并发行为。前端使用真实无头浏览器及本地Vite合成API。测试阶段未执行MySQL集成套件、0016迁移、收费调用、独立编译/全量构建、业务服务重启或部署；未修改客户端配置。上述205项是测试时完整工作区的结果，包含交接时保留的未提交验收改动；本轮提交按片段排除这些原有改动，没有独立检出提交重新测试。Codex和WorkBuddy实机联调仍待完成，不能把协议隔离回归当作客户端完整兼容验收。
+
+多模态、MCP 工具执行、Skills、RAG及钉钉登录尚未实现。完整第三方客户端兼容及生产上线验收仍未完成。
 
 长期方向是将模型、工具与知识访问纳入统一的权限和审计体系，并逐步接入企业业务场景。
 

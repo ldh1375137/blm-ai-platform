@@ -11,7 +11,7 @@ import time
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_UP
 from typing import Annotated, Literal
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import anyio
 import sqlalchemy as sa
@@ -35,6 +35,7 @@ from blm_ai_platform.platform_gateway.invocation_schemas import (
     CompletionInput, KeyInput, PriceInput, ReconcileInput, SubjectBudgetInput,
 )
 from blm_ai_platform.platform_gateway.model_client import ProviderConnection
+from blm_ai_platform.platform_gateway.compat_schemas import CompatibleCompletionInput, CompatibleInput, ResponsesInput
 from blm_ai_platform.platform_gateway.models import model_credential, model_provider, model_resource
 from blm_ai_platform.shared.browser_auth import protect_browser_request, session_cookie_name
 from blm_ai_platform.shared.context import get_request_context
@@ -452,7 +453,8 @@ async def available_models(identity: KeyIdentity, session: Database, response: R
     return dict(object="list", data=result)
 
 
-async def reserve(session, actor, key, body, request_key, request):
+async def reserve(session, actor, key, body, request_key, request, *, fallback=False,
+                  root_attempt_id=None, fallback_reason="", expected_route_id=None):
     product = (await session.execute(sa.select(model_product).where(
         common_filter(model_product), model_product.c.code == body.model,
     ))).mappings().one_or_none()
@@ -479,19 +481,53 @@ async def reserve(session, actor, key, body, request_key, request):
     if inflight or recent >= 30:
         raise AppError(429, "invocation_rate_limited", "每位员工最多一个进行中请求，每分钟最多30次；未决请求请先核对")
     grant, route = await resolve_grant(session, actor, product, locked=True)
+    route = dict(route)
+    if fallback:
+        if route["id"] != expected_route_id:
+            raise AppError(409, "fallback_authorization_changed", "调用期间授权版本已变化，不切换新的发送范围")
+        backup = route.get("fallback_snapshot")
+        if not backup:
+            raise AppError(503, "fallback_not_approved", "授权版本没有批准的备用部署")
+        source = await resource_snapshot(session, backup["resource_id"], locked=True)
+        if not route_matches(backup, source):
+            raise AppError(409, "fallback_deployment_changed", "备用部署已变化，需要重新发布并申请")
+        route.update({name: backup[name] for name in (
+            "resource_id", "provider_id", "provider_code", "model_code", "base_url")})
     messages = provider_messages(body, route)
-    if len(messages) > 32 or sum(len(item["content"].encode("utf-8")) for item in messages) > 32000:
-        raise AppError(422, "model_context_too_large", "包含模型系统提示词后，输入不得超过32条消息或32000字节，请缩短输入或新建会话")
+    native = isinstance(body, CompatibleInput)
+    if (not native and len(messages) > 32) or sum(len(item["content"].encode("utf-8")) for item in messages) > (256000 if native else 32000):
+        raise AppError(422, "model_context_too_large", "包含系统提示词及工具定义后输入超限，请缩短输入或新建会话" if native else
+                       "包含模型系统提示词后，输入不得超过32条消息或32000字节，请缩短输入或新建会话")
     price = (await session.execute(sa.select(price_rule).where(common_filter(price_rule),
         price_rule.c.route_id == route["id"], price_rule.c.status == 1,
 
     ).with_for_update())).mappings().one_or_none()
-    if price is None or body.max_tokens > price["max_output_tokens"]:
+    if price is None:
         raise AppError(403, "price_or_output_limit", "路由费率未配置、已停用或输出超过上限")
+    price = dict(price)
+    if fallback:
+        backup_price = route["fallback_snapshot"]["price"]
+        price.update(backup_price)
+        price["currency"] = CURRENCIES[backup_price["currency"]]
+    if native and body.max_tokens is None:
+        body.set_output_limit(price["max_output_tokens"])
+        messages = provider_messages(body, route)
+    if body.max_tokens > price["max_output_tokens"]:
+        raise AppError(403, "price_or_output_limit", "输出超过批准部署的上限")
     resource = (await session.execute(sa.select(model_resource).where(
         common_filter(model_resource), model_resource.c.id == route["resource_id"]).with_for_update())).mappings().one()
-    if resource["thinking_mode"] != 2:
+    if native and isinstance(body, ResponsesInput):
+        if route["provider_code"] != "deepseek" or route["model_code"] not in {"deepseek-flash", "deepseek-v4-pro"}:
+            raise AppError(422, "responses_provider_unsupported", "Responses仅支持DeepSeek官方原生型号")
+        thinking = (body.reasoning or {}).get("effort", "none") != "none"
+        if resource["thinking_mode"] != (1 if thinking else 2):
+            raise AppError(422, "unsupported_model_mode", "请求推理模式与登记资源不一致")
+    elif resource["thinking_mode"] != 2:
         raise AppError(403, "unsupported_model_mode", "当前仅开放明确关闭思考的文本资源")
+    if native:
+        input_bound = len(json.dumps(messages, ensure_ascii=False).encode()) + 64 * len(messages) + 256
+        if resource["context_window"] <= 0 or input_bound + body.max_tokens > resource["context_window"]:
+            raise AppError(422, "model_context_too_large", "须登记上下文窗口，且完整输入与输出上限不得超过该窗口")
     provider = (await session.execute(sa.select(model_provider).where(
         common_filter(model_provider), model_provider.c.id == route["provider_id"]).with_for_update())).mappings().one()
     credential = (await session.execute(sa.select(model_credential).where(common_filter(model_credential),
@@ -532,6 +568,12 @@ async def reserve(session, actor, key, body, request_key, request):
         exchange=dict(source_currency=price["currency"], currency=grant["currency"], multiplier=str(multiplier),
             usd_cny=str(policy["usd_cny"]), version=policy["lock_version"], source=policy["source"],
             rate_date=policy["rate_date"], fetched_at=policy["fetched_at"]))
+    snapshot["routing"] = dict(requested_model=body.model, route_version=route["version"],
+        actual_deployment=dict(resource_id=str(route["resource_id"]), provider_id=str(route["provider_id"]),
+            provider_version=provider["lock_version"], provider=route["provider_code"], model=route["model_code"]),
+        fallback_reason=fallback_reason, root_attempt_id=str(root_attempt_id or attempt_id), provider_request_id="")
+    if getattr(body, "prompt_cache_key", None) is not None:
+        snapshot["routing"]["client_cache_key_digest"] = hashlib.sha256(body.prompt_cache_key.encode()).hexdigest()
     await session.execute(usage_attempt.insert().values(id=attempt_id, user_id=int(actor.id),
         department_id=int(actor.department_id), key_id=key["id"] if key else 0, product_id=product["id"], grant_id=grant["id"],
         route_id=route["id"], request_key=request_key,
@@ -564,39 +606,26 @@ async def settle(session, attempt_id, actor, cost, *, usage=None, manual=False):
     return row
 
 
-@compat_router.post("/chat/completions", summary="个人Key纯文本调用，支持SSE；必须提供Idempotency-Key UUID，不支持工具、图片")
-async def completion(body: CompletionInput, identity: KeyIdentity, session: Database, request: Request, response: Response):
-    response.headers["Cache-Control"] = "no-store"
-    actor, key = identity
-    try:
-        request_key = str(UUID(request.headers.get("Idempotency-Key", "")))
-    except ValueError:
-        raise AppError(422, "idempotency_key_required", "必须提供Idempotency-Key UUID；超时不可自动换键重试") from None
-    attempt_id, config, route, price = await reserve(session, actor, key, body, request_key, request)
-    response.headers["X-BLM-Attempt-ID"] = str(attempt_id)
-    if body.stream:
-        return CompletionStreamResponse(request, actor, body, attempt_id, config, route, price)
-    usage = None
-    try:
-        result = await request.app.state.model_client.complete_messages(
-            config, route["model_code"], provider_messages(body, route), body.max_tokens,
-        )
-        usage = result.usage
-        with anyio.CancelScope(shield=True):
-            row, cost = await settle_model_usage(session, attempt_id, actor, usage, price, body.max_tokens)
-    except (Exception, asyncio.CancelledError) as error:
-        await record_invocation_failure(session, request, attempt_id, actor, error, price, usage)
-        raise
-    response.headers["X-BLM-Estimated-Cost"] = str(cost)
-    response.headers["X-BLM-Currency"] = {1: "CNY", 2: "USD"}[row["currency"]]
-    return dict(id="chatcmpl-blm-" + str(attempt_id), object="chat.completion", created=int(time.time()), model=body.model,
-        choices=[dict(index=0, message=dict(role="assistant", content=result.content), finish_reason=result.finish_reason)],
-        usage=usage.model_dump())
+@compat_router.post("/chat/completions", summary="个人Key文本及客户端函数工具调用，支持SSE及批准的备用部署")
+async def completion(body: CompatibleCompletionInput, identity: KeyIdentity, session: Database, request: Request, response: Response):
+    from blm_ai_platform.platform_gateway.compatibility import invoke
+    return await invoke(body, identity, session, request, response, responses=False)
 
 
-@compat_router.post("/responses", summary="Responses尚未接入，明确拒绝，不宣称支持Codex")
-async def unsupported_responses(identity: KeyIdentity):
-    raise AppError(501, "responses_not_available", "当前仅支持纯文本Chat Completions，尚未支持Responses")
+@compat_router.post("/responses", summary="个人Key原生无状态Responses，支持客户端function及apply_patch工具")
+async def responses(body: ResponsesInput, identity: KeyIdentity, session: Database, request: Request, response: Response):
+    from blm_ai_platform.platform_gateway.compatibility import invoke
+    return await invoke(body, identity, session, request, response, responses=True)
+
+
+@compat_router.post("/responses/compact", summary="无状态网关不提供服务端压缩")
+async def unsupported_compaction(identity: KeyIdentity):
+    raise AppError(501, "compaction_not_supported", "网关不提供服务端压缩，请在客户端管理并重传上下文")
+
+
+@compat_router.get("/responses/{response_id}", summary="无状态网关不保存Responses正文")
+async def unsupported_stored_response(response_id: str, identity: KeyIdentity):
+    raise AppError(501, "stored_response_not_supported", "网关不保存Responses正文，请在客户端保留上下文")
 
 
 def usage_conditions(actor, *, admin, department_ids=None, days=None, currency=None):
@@ -679,6 +708,7 @@ async def usage_page(actor, session, page, request, *, admin, department_ids=Non
         cost_amount=str(row["cost_amount"]), source_currency={1: "CNY", 2: "USD"}[row["source_currency"]],
         source_cost_amount=str(row["source_cost_amount"]), source_reserved_amount=str(row["source_reserved_amount"]),
         exchange=(row["price_snapshot"] or {}).get("exchange"), prompt_tokens=row["prompt_tokens"], completion_tokens=row["completion_tokens"],
+        routing=(row["price_snapshot"] or {}).get("routing"),
         error_code=row["error_code"], version=row["lock_version"], created_at=iso_date(row["create_date"])) for row in rows],
         total=total, page=page, page_size=20)
 
@@ -740,6 +770,10 @@ async def record_invocation_failure(session, request, attempt_id, actor, error, 
         await session.rollback()
         code = error.code if isinstance(error, AppError) else "invocation_interrupted"
         values = dict(error_code=code, **modification(actor))
+        usage = usage or getattr(error, "usage", None)
+        if price.get("routing"):
+            values["price_snapshot"] = {**price, "routing": {**price["routing"],
+                "provider_request_id": getattr(error, "provider_request_id", "")}}
         if usage is not None:
             values.update(prompt_tokens=usage.prompt_tokens, completion_tokens=usage.completion_tokens)
         result = await session.execute(usage_attempt.update().where(usage_attempt.c.id == attempt_id,
@@ -751,6 +785,14 @@ async def record_invocation_failure(session, request, attempt_id, actor, error, 
                 price_rule.c.lock_version == price["version"]).values(status=0, **modification(actor)))
             await audit(session, request, actor, "invocation:price-suspended", int(price["id"]),
                         {"attempt_id": str(attempt_id), "reason": "reservation_bound_exceeded"})
+        if result.rowcount and code == "model_auth_failed" and price.get("routing"):
+            deployment = price["routing"]["actual_deployment"]
+            await session.execute(model_provider.update().where(
+                model_provider.c.id == int(deployment["provider_id"]),
+                model_provider.c.lock_version == deployment["provider_version"], common_filter(model_provider),
+            ).values(credential_status=2, checked_at=sa.func.utc_timestamp()))
+            await audit(session, request, actor, "invocation:deployment-auth-failed", int(deployment["provider_id"]),
+                        {"attempt_id": str(attempt_id), "reason": code})
         await session.commit()
 
 
@@ -848,6 +890,8 @@ class CompletionStreamResponse(StreamingResponse):
 
 def provider_messages(body, route) -> list[dict[str, str]]:
     """按授权路由版本前置模型系统提示词，保留客户端消息且不修改原请求"""
+    if isinstance(body, CompatibleInput):
+        return body.reservation_messages(route)
     messages = [item.model_dump() for item in body.messages]
     prompt = route.get("system_prompt")
     return [{"role": "system", "content": prompt}, *messages] if prompt else messages

@@ -83,6 +83,12 @@ export interface ModelRoute {
     id: string; version: number; resource_id: string; provider: string; model: string;
     destination: string; data_policy: string; fallback: string;
     system_prompt?: string;
+    fallback_snapshot?: { resource_id: string; provider_code: string; model_code: string; base_url: string;
+        price: ModelPriceInput } | null;
+}
+export interface ModelPriceInput {
+    currency: ModelCurrency; input_per_million: string; output_per_million: string;
+    max_output_tokens: number; source: string;
 }
 export interface ModelProduct {
     id: string; code: string; name: string; status: number; version: number; available: boolean;
@@ -136,6 +142,9 @@ export interface UsageAttempt {
     error_code: string; version: number; created_at: string;
     source_currency: ModelCurrency; source_reserved_amount: string; source_cost_amount: string;
     exchange: { multiplier: string; usd_cny: string; version: number; source: string } | null;
+    routing?: { requested_model: string; route_version: number; root_attempt_id: string;
+        actual_deployment: { resource_id: string; provider: string; model: string };
+        provider_request_id: string; fallback_reason: string } | null;
 }
 export interface BudgetCurrency {
     currency: ModelCurrency; usd_cny: string; source: string; version: number; currency_locked: boolean;
@@ -323,14 +332,14 @@ export const api = {
         name: string; base_url: string; status: number; timeout_seconds: number; version: number; api_key?: string;
     }) => request<ProviderOverview>(`/api/v1/admin/${provider}/config`, { method: 'PUT', body: JSON.stringify(body) }),
     saveModel: (provider: 'deepseek' | 'qwen', model: string, body: {
-        status: number; debug_max_tokens: number; version: number;
+        status: number; debug_max_tokens: number; version: number; context_window?: number;
     }) => request<ProviderOverview>(`/api/v1/admin/${provider}/models/${encodeURIComponent(model)}`, {
         method: 'PUT', body: JSON.stringify(body),
     }),
     modelCatalog: (page: number, signal?: AbortSignal) => request<Paged<ModelProduct>>(`/api/v1/model-catalog?page=${page}`, { signal }),
     modelProducts: (page: number, signal?: AbortSignal) => request<Paged<ModelProduct>>(`/api/v1/admin/model-products?page=${page}`, { signal }),
     modelDeployments: (signal?: AbortSignal) => request<ModelDeployment[]>('/api/v1/admin/model-deployments', { signal }),
-    publishModel: (body: { code: string; name: string; resource_id: string; data_policy: string; system_prompt?: string; version: number; price?: { currency: ModelCurrency; input_per_million: string; output_per_million: string; max_output_tokens: number; source: string } }) =>
+    publishModel: (body: { code: string; name: string; resource_id: string; data_policy: string; system_prompt?: string; version: number; price?: ModelPriceInput; fallback?: { resource_id: string; price: ModelPriceInput } }) =>
         request<{ id: string; route_id: string; route_version: number }>('/api/v1/admin/model-products/publish', { method: 'POST', body: JSON.stringify(body) }),
     deleteModelProduct: (id: string, version: number) =>
         request<{ id: string; status: string }>(`/api/v1/admin/model-products/${encodeURIComponent(id)}?version=${version}`, { method: 'DELETE' }),

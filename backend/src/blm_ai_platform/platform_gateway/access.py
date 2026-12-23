@@ -122,7 +122,12 @@ async def available_route(session: AsyncSession, product, route_id: int):
 def route_view(route, *, include_system_prompt=False) -> dict:
     return dict(id=str(route["id"]), version=route["version"], resource_id=str(route["resource_id"]),
                 provider=route["provider_code"], model=route["model_code"], destination=route["base_url"],
-                data_policy=route["data_policy"], fallback="无备用部署，不自动降级",
+                data_policy=route["data_policy"], fallback=(
+                    f'{route["fallback_snapshot"]["provider_code"]} / {route["fallback_snapshot"]["model_code"]}'
+                    if route.get("fallback_snapshot") else "无备用部署，不自动降级"),
+                fallback_snapshot=({**route["fallback_snapshot"], **{
+                    key: str(route["fallback_snapshot"][key]) for key in ("id", "resource_id", "provider_id")
+                }} if route.get("fallback_snapshot") else None),
                 **({"system_prompt": route.get("system_prompt") or ""} if include_system_prompt else {}))
 
 
@@ -223,7 +228,7 @@ async def deployments(actor: Administrator, session: Database) -> list[dict]:
     return [dict(id=str(row["id"]), name=row["name"], model=row["model_code"], provider=row["provider"]) for row in rows]
 
 
-@router.post("/admin/model-products/publish", summary="直接发布单主部署逻辑模型的新不可变版本，不自动授予使用权")
+@router.post("/admin/model-products/publish", summary="发布不可变主备部署及费率版本，不自动授予使用权")
 async def publish(body: PublishInput, actor: Administrator, session: Database, request: Request) -> dict:
     product = (await session.execute(sa.select(model_product).where(
         model_product.c.tenant_id == 0, model_product.c.code == body.code,
@@ -236,6 +241,11 @@ async def publish(body: PublishInput, actor: Administrator, session: Database, r
     if product is None:
         await session.execute(model_product.insert().values(id=product_id, code=body.code, name=body.name, **author(actor)))
     source = await resource_snapshot(session, body.resource_id, locked=True)
+    fallback = None
+    if body.fallback:
+        backup = await resource_snapshot(session, body.fallback.resource_id, locked=True)
+        fallback = {**dict(backup), "resource_id": backup["id"],
+                    "price": body.fallback.price.model_dump(mode="json")}
     version = (await session.scalar(sa.select(sa.func.max(model_route.c.version)).where(
         common_filter(model_route), model_route.c.product_id == product_id,
     )) or 0) + 1
@@ -243,7 +253,8 @@ async def publish(body: PublishInput, actor: Administrator, session: Database, r
     await session.execute(model_route.insert().values(
         id=route_id, product_id=product_id, version=version, resource_id=source["id"],
         provider_id=source["provider_id"], provider_code=source["provider_code"], model_code=source["model_code"],
-        base_url=source["base_url"], data_policy=body.data_policy, system_prompt=body.system_prompt, **author(actor),
+        base_url=source["base_url"], data_policy=body.data_policy, system_prompt=body.system_prompt,
+        fallback_snapshot=fallback, **author(actor),
     ))
     await session.execute(model_product.update().where(model_product.c.id == product_id).values(
         name=body.name, published_route_id=route_id, status=1, **modification(actor),
