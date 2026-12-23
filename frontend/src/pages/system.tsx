@@ -1,4 +1,5 @@
 import { computed, defineComponent, reactive, ref, toRefs, watch } from 'vue';
+import { Activity, ArrowLeftRight, BookOpen, Boxes, Building2, ChartNoAxesCombined, ClipboardList, KeyRound, LayoutDashboard, Menu, Minus, Plus, RotateCcw, Search, Settings2, ShieldCheck, Users } from '@lucide/vue';
 
 import type { VNodeChild } from 'vue';
 import { useAuth } from '../auth';
@@ -100,13 +101,36 @@ export const MenusPage = defineComponent(() => {
     const kind = ref<1 | 2>(2);
     const busy = ref(false);
     const error = ref<unknown>(null);
+    const filters = reactive({ name: '', permission: '', status: '' });
+    const query = ref({ ...filters });
+    const expandedIds = ref<string[]>([]);
+    const newParent = ref('0');
+    const menuIcons = { dashboard: LayoutDashboard, boxes: Boxes, users: Users, building: Building2,
+        shield: ShieldCheck, menu: Menu, book: BookOpen, audit: ClipboardList, activity: Activity,
+        chart: ChartNoAxesCombined, settings: Settings2, key: KeyRound, clipboard: ClipboardList };
+    const matchingIds = computed(() => {
+        const ids = new Set<string>();
+        for (const item of list.data) {
+            if (!item.name.toLowerCase().includes(query.value.name.trim().toLowerCase())
+                || !(catalog.value?.routes[item.path] ?? '').includes(query.value.permission.trim())
+                || (query.value.status !== '' && item.status !== Number(query.value.status))) continue;
+            ids.add(item.id);
+            let parent = list.data.find(menu => menu.id === item.parent_id);
+            while (parent && !ids.has(parent.id)) {
+                ids.add(parent.id);
+                parent = list.data.find(menu => menu.id === parent!.parent_id);
+            }
+        }
+        return ids;
+    });
+    const filtering = computed(() => !!(query.value.name.trim() || query.value.permission.trim() || query.value.status));
     watch(() => [allowed.value], (_value, _previous, onCleanup) => {
         if (!allowed.value) return;
         const controller = new AbortController();
         systemRead<SystemCatalog>('catalog', controller.signal).then(value => { if (!controller.signal.aborted) catalog.value = value; }).catch(failure => { if (!controller.signal.aborted) error.value = failure; });
         onCleanup(() => controller.abort());
     }, { immediate: true, flush: 'post' });
-    function open(item?: SystemMenu, detail = false) { error.value = null; kind.value = item?.kind ?? 2; editing.value = { item, detail }; }
+    function open(item?: SystemMenu, detail = false, parent = '0') { error.value = null; kind.value = item?.kind ?? 2; newParent.value = parent; editing.value = { item, detail }; }
     async function save(event: SubmitEvent) {
         event.preventDefault(); if (!editing.value) return;
         const values = new FormData((event.currentTarget as HTMLFormElement)); busy.value = true; error.value = null;
@@ -119,16 +143,48 @@ export const MenusPage = defineComponent(() => {
         } catch (failure) { error.value = failure; } finally { busy.value = false; }
     }
     function rows(parent = '0', depth = 0): VNodeChild {
-        return list.data.filter(item => item.parent_id === parent).flatMap(item => [<tr key={item.id}><td style={{ paddingLeft: `${16 + depth * 22}px` }}>{item.name}</td><td>{item.kind === 1 ? '目录' : '页面'}</td><td>{item.path || '—'}</td><td>{item.icon}</td><td>{item.sort_order}</td><td>{item.visible === 1 ? '显示' : '隐藏'}</td><td><Status value={item.status} /></td><td><Button variant="ghost" disabled={!catalog.value} onClick={() => open(item, true)}>详情</Button><Button variant="ghost" disabled={!catalog.value} onClick={() => open(item)}>编辑</Button></td></tr>, rows(item.id, depth + 1)]);
+        return list.data.filter(item => item.parent_id === parent && matchingIds.value.has(item.id)).flatMap(item => {
+            const hasChildren = list.data.some(child => child.parent_id === item.id);
+            const expanded = filtering.value || expandedIds.value.includes(item.id);
+            const Icon = menuIcons[item.icon as keyof typeof menuIcons] ?? Menu;
+            return [<tr key={item.id}>
+                <td><div class="system-tree-name" style={{ paddingLeft: `${depth * 22}px` }}>
+                    {hasChildren ? <button class="system-tree-toggle" aria-label={`${expanded ? '折叠' : '展开'}${item.name}`} aria-expanded={expanded}
+                        disabled={filtering.value} onClick={() => { expandedIds.value = expanded ? expandedIds.value.filter(id => id !== item.id) : [...expandedIds.value, item.id]; }}>
+                        {expanded ? <Minus size={12} /> : <Plus size={12} />}</button> : <span class="system-tree-spacer" />}{item.name}</div></td>
+                <td><Icon size={16} aria-label={item.icon} /></td><td>{catalog.value?.routes[item.path] || '—'}</td>
+                <td>{item.kind === 1 ? '目录' : '页面'}</td><td>{item.path || '—'}</td><td>{item.sort_order}</td>
+                <td>{item.visible === 1 ? '显示' : '隐藏'}</td><td><Status value={item.status} /></td>
+                <td class="table-action">{item.kind === 1 && <Button variant="ghost" disabled={!catalog.value} onClick={() => open(undefined, false, item.id)}>新增</Button>}
+                    <Button variant="ghost" disabled={!catalog.value} onClick={() => open(item)}>修改</Button>
+                    <Button variant="ghost" disabled={!catalog.value} onClick={() => open(item, true)}>详情</Button></td>
+            </tr>, expanded ? rows(item.id, depth + 1) : null];
+        });
     }
     return () => {
         if (!allowed.value) return <Panel class="p-4">没有菜单管理权限。</Panel>;
         return <>
-        <PageHeader eyebrow="SYSTEM" title="菜单管理" description="配置左侧目录树、名称、顺序、图标及可见性；仅能绑定已实现页面，不支持任意脚本或外部地址。" action={<div class="flex gap-2"><Button variant="secondary" busy={list.loading} onClick={list.reload}>刷新</Button><Button disabled={!catalog.value} onClick={() => open()}>新增菜单</Button></div>} />
-        <ErrorNotice error={list.error || (!editing.value && error.value)} /><ConfigTable columns={['菜单名称', '类型', '路由', '图标', '顺序', '显示', '状态', '操作']} empty={!list.data.length} loading={list.loading}>{rows()}</ConfigTable>
+        <h1 class="sr-only">菜单管理</h1>
+        <ErrorNotice error={list.error || (!editing.value && error.value)} />
+        <Panel class="system-management">
+            <form class="system-filter-bar" onSubmit={event => { event.preventDefault(); query.value = { ...filters }; }}>
+                <label>菜单名称<input class="ui-input" placeholder="请输入（支持模糊查询）" value={filters.name} onInput={event => filters.name = (event.target as HTMLInputElement).value} /></label>
+                <label>权限标识<input class="ui-input" placeholder="请输入（支持模糊查询）" value={filters.permission} onInput={event => filters.permission = (event.target as HTMLInputElement).value} /></label>
+                <label>状态<select class="ui-select" value={filters.status} onChange={event => filters.status = (event.target as HTMLSelectElement).value}><option value="">全部</option><option value="1">启用</option><option value="0">停用</option></select></label>
+                <div class="system-filter-actions"><Button type="submit"><Search size={14} />查询</Button>
+                    <Button type="button" variant="secondary" onClick={() => { Object.assign(filters, { name: '', permission: '', status: '' }); query.value = { ...filters }; }}><RotateCcw size={14} />重置</Button></div>
+            </form>
+            <div class="system-table-toolbar"><Button disabled={!catalog.value} onClick={() => open()}><Plus size={16} />新增</Button>
+                <Button variant="secondary" class="system-expand-button" disabled={filtering.value} onClick={() => {
+                    expandedIds.value = expandedIds.value.length ? [] : list.data.filter(item => item.kind === 1).map(item => item.id);
+                }}><ArrowLeftRight size={14} />展开/折叠</Button>
+                <Button variant="secondary" class="system-toolbar-refresh" busy={list.loading} onClick={list.reload} aria-label="刷新菜单"><RotateCcw size={14} /></Button></div>
+            <ConfigTable columns={['菜单名称', '图标', '权限标识', '类型', '路由', '顺序', '显示', '状态', '操作']} empty={!matchingIds.value.size} loading={list.loading}>{rows()}</ConfigTable>
+            <div class="system-table-footer">共 {list.data.length} 条菜单{filtering.value && ` · 筛选后含上级目录 ${matchingIds.value.size} 条`}</div>
+        </Panel>
         {editing.value && catalog.value && <Modal title={editing.value.detail ? '菜单详情' : editing.value?.item ? '编辑菜单' : '新增菜单'} busy={busy.value} error={error.value} onClose={() => editing.value = null}><form onSubmit={event => void save(event)}><fieldset disabled={busy.value || editing.value.detail} class="grid gap-4 md:grid-cols-2">
             <Field label="菜单名称" name="name" required maxlength={100} defaultValue={editing.value?.item?.name} />
-            <label><span class="ui-field-label">上级目录</span><select class="ui-select" name="parent_id" v-initialValue={editing.value?.item?.parent_id ?? '0'}><option value="0">根目录</option>{list.data.filter(item => item.kind === 1 && item.id !== editing.value?.item?.id).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+            <label><span class="ui-field-label">上级目录</span><select class="ui-select" name="parent_id" v-initialValue={editing.value?.item?.parent_id ?? newParent.value}><option value="0">根目录</option>{list.data.filter(item => item.kind === 1 && item.id !== editing.value?.item?.id).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
             <label><span class="ui-field-label">菜单类型</span><select class="ui-select" value={kind.value} onChange={event => kind.value = Number((event.target as HTMLSelectElement).value) as 1 | 2}><option value="1">目录</option><option value="2">页面</option></select></label>
             {kind.value === 2 && <label><span class="ui-field-label">页面路由</span><select class="ui-select" name="path" required v-initialValue={editing.value?.item?.path ?? ''}><option value="" disabled>请选择已实现页面</option>{Object.keys(catalog.value.routes).map(path => <option key={path} value={path}>{path}</option>)}</select></label>}
             <label><span class="ui-field-label">图标</span><select class="ui-select" name="icon" v-initialValue={editing.value?.item?.icon ?? 'menu'}>{catalog.value.icons.map(icon => <option key={icon} value={icon}>{icon}</option>)}</select></label><Field label="显示顺序" name="sort_order" type="number" min={0} max={100000} required defaultValue={editing.value?.item?.sort_order ?? 0} />
@@ -145,8 +201,13 @@ export const DictionariesPage = defineComponent(() => {
     const list = useConfiguration<DictionaryType>(() => 'dictionary-types', () => allowed.value);
     const editing = ref<{ item?: DictionaryType; detail?: boolean } | null>(null);
     const selected = ref<DictionaryType | null>(null);
+    const typeSearch = ref('');
+    const types = computed(() => list.data.filter(item => `${item.name} ${item.code}`.toLowerCase().includes(typeSearch.value.trim().toLowerCase())));
     const busy = ref(false);
     const error = ref<unknown>(null);
+    watch(() => list.data, items => {
+        selected.value = items.find(item => item.id === selected.value?.id) ?? items[0] ?? null;
+    });
     async function save(event: SubmitEvent) {
         event.preventDefault(); if (!editing.value) return;
         const values = new FormData((event.currentTarget as HTMLFormElement)); busy.value = true; error.value = null;
@@ -156,19 +217,33 @@ export const DictionariesPage = defineComponent(() => {
     return () => {
         if (!allowed.value) return <Panel class="p-4">没有字典管理权限。</Panel>;
         return <>
-        <PageHeader eyebrow="SYSTEM" title="字典管理" description="管理字典类型和整数值选项；启停不改历史含义，业务模块须明确接入字典，不替换固定权限和状态机。" action={<div class="flex gap-2"><Button variant="secondary" busy={list.loading} onClick={list.reload}>刷新</Button><Button onClick={() => { error.value = null; editing.value = {}; }}>新增字典</Button></div>} />
-        <ErrorNotice error={list.error || (!editing.value && error.value)} /><ConfigTable columns={['序号', '字典名称', '字典编码', '说明', '状态', '操作']} empty={!list.data.length} loading={list.loading}>{list.data.map((item, index) => <tr key={item.id}><td>{index + 1}</td><td>{item.name}</td><td>{item.code}</td><td>{item.remark || '—'}</td><td><Status value={item.status} /></td><td><Button variant="ghost" onClick={() => { error.value = null; editing.value = { item, detail: true }; }}>详情</Button><Button variant="ghost" onClick={() => { error.value = null; editing.value = { item }; }}>编辑</Button><Button variant="ghost" onClick={() => selected.value = item}>字典项</Button></td></tr>)}</ConfigTable>
+        <h1 class="sr-only">字典管理</h1>
+        <ErrorNotice error={list.error || (!editing.value && error.value)} />
+        <div class="system-dictionary-layout">
+            <Panel class="system-dictionary-sidebar">
+                <div class="system-type-search"><input class="ui-input" aria-label="搜索字典类型" placeholder="搜索" value={typeSearch.value} onInput={event => typeSearch.value = (event.target as HTMLInputElement).value} /><Search size={16} aria-hidden="true" /></div>
+                <div class="system-type-heading"><h2>字典类型</h2><Button onClick={() => { error.value = null; editing.value = {}; }}><Plus size={14} />新建</Button>
+                    <Button variant="secondary" busy={list.loading} onClick={list.reload} aria-label="刷新字典类型"><RotateCcw size={14} /></Button></div>
+                <div class="system-type-list" aria-label="字典类型">{types.value.map(item => <button key={item.id} class={['system-type-row', selected.value?.id === item.id && 'is-selected']} aria-pressed={selected.value?.id === item.id} onClick={() => selected.value = item}>
+                    <span>{item.name}{item.status === 0 && <span class="system-type-disabled">（停用）</span>}</span><span>{item.code}</span></button>)}
+                    {!types.value.length && <p class="system-list-empty">{list.loading ? '正在加载…' : typeSearch.value ? '没有匹配的字典类型' : '暂无字典类型，请点击新建'}</p>}</div>
+                {selected.value && <div class="system-type-actions"><Button variant="ghost" onClick={() => { error.value = null; editing.value = { item: selected.value!, detail: true }; }}>字典详情</Button><Button variant="ghost" onClick={() => { error.value = null; editing.value = { item: selected.value! }; }}>编辑字典</Button></div>}
+            </Panel>
+            {selected.value ? <DictionaryItems key={selected.value.id} type={selected.value} /> : <Panel class="system-dictionary-content"><p class="system-list-empty">{list.loading ? '正在加载…' : list.error ? '字典类型加载失败，请刷新重试' : '选择或新建字典类型后查看数据'}</p></Panel>}
+        </div>
         {editing.value && <Modal title={editing.value.detail ? '字典详情' : editing.value?.item ? '编辑字典' : '新增字典'} busy={busy.value} error={error.value} onClose={() => editing.value = null}><form onSubmit={event => void save(event)}><fieldset disabled={busy.value || editing.value.detail} class="grid gap-4 md:grid-cols-2"><Field label="字典名称" name="name" required maxlength={100} defaultValue={editing.value?.item?.name} /><Field label="字典编码" name="code" required minlength={3} maxlength={64} pattern="[a-z][a-z0-9_]*" readonly={!!editing.value?.item} defaultValue={editing.value?.item?.code} /><StatusField value={editing.value?.item?.status} /><Field label="说明" name="remark" maxlength={1000} defaultValue={editing.value?.item?.remark} />{!editing.value.detail && <div><Button type="submit" busy={busy.value}>保存字典</Button></div>}</fieldset></form></Modal>}
-        {selected.value && <DictionaryItems type={selected.value} onClose={() => selected.value = null} />}
     </>;
     };
 }, { name: 'DictionariesPage', inheritAttrs: false });
 
-const DictionaryItems = defineComponent((props: { type: DictionaryType; onClose: () => void }) => {
+const DictionaryItems = defineComponent((props: { type: DictionaryType }) => {
     const list = useConfiguration<DictionaryItem>(() => `dictionary-types/${props.type.id}/items`, () => true);
     const editing = ref<{ item?: DictionaryItem; detail?: boolean } | null>(null);
     const busy = ref(false);
     const error = ref<unknown>(null);
+    const label = ref('');
+    const query = ref('');
+    const items = computed(() => list.data.filter(item => item.label.toLowerCase().includes(query.value.trim().toLowerCase())));
     async function save(event: SubmitEvent) {
         event.preventDefault(); if (!editing.value) return;
         const values = new FormData((event.currentTarget as HTMLFormElement)); busy.value = true; error.value = null;
@@ -176,7 +251,18 @@ const DictionaryItems = defineComponent((props: { type: DictionaryType; onClose:
         catch (failure) { error.value = failure; } finally { busy.value = false; }
     }
     return () => {
-        return <><Modal title={`字典项 · ${props.type.name}`} busy={busy.value} error={list.error} onClose={props.onClose}><div class="mb-3 flex justify-between"><span class="text-sm text-muted">{props.type.code} · 数字值0保留为未设置</span><Button disabled={list.loading} onClick={() => { error.value = null; editing.value = {}; }}>新增字典项</Button></div><ConfigTable columns={['名称', '数字值', '顺序', '状态', '操作']} empty={!list.data.length} loading={list.loading}>{list.data.map(item => <tr key={item.id}><td>{item.label}</td><td>{item.value}</td><td>{item.sort_order}</td><td><Status value={item.status} /></td><td><Button variant="ghost" onClick={() => { error.value = null; editing.value = { item, detail: true }; }}>详情</Button><Button variant="ghost" onClick={() => { error.value = null; editing.value = { item }; }}>编辑</Button></td></tr>)}</ConfigTable></Modal>
+        return <><Panel class="system-management system-dictionary-content">
+            <h2 class="sr-only">{props.type.name}字典数据</h2><ErrorNotice error={list.error} />
+            <form class="system-filter-bar" onSubmit={event => { event.preventDefault(); query.value = label.value; }}>
+                <label>字典编码<input class="ui-input" value={props.type.code} readonly /></label>
+                <label>字典标签<input class="ui-input" placeholder="请输入" value={label.value} onInput={event => label.value = (event.target as HTMLInputElement).value} /></label>
+                <div class="system-filter-actions"><Button type="submit"><Search size={14} />查询</Button><Button type="button" variant="secondary" onClick={() => { label.value = ''; query.value = ''; }}><RotateCcw size={14} />重置</Button></div>
+            </form>
+            <div class="system-table-toolbar"><Button disabled={list.loading} onClick={() => { error.value = null; editing.value = {}; }}><Plus size={16} />新建</Button>
+                <Button class="system-toolbar-refresh" variant="secondary" busy={list.loading} onClick={list.reload} aria-label="刷新字典数据"><RotateCcw size={14} /></Button></div>
+            <ConfigTable columns={['序号', '数据名称', '数据代码', '顺序', '备注', '状态', '操作']} empty={!items.value.length} loading={list.loading}>{items.value.map((item, index) => <tr key={item.id}><td class="table-index">{index + 1}</td><td>{item.label}</td><td>{item.value}</td><td>{item.sort_order}</td><td class="system-remark">{item.remark || '—'}</td><td><Status value={item.status} /></td><td class="table-action"><Button variant="ghost" onClick={() => { error.value = null; editing.value = { item }; }}>编辑</Button><Button variant="ghost" onClick={() => { error.value = null; editing.value = { item, detail: true }; }}>详情</Button></td></tr>)}</ConfigTable>
+            <div class="system-table-footer">共 {items.value.length} 条{query.value && ` · 全部 ${list.data.length} 条`}</div>
+        </Panel>
         {editing.value && <Modal title={editing.value.detail ? '字典项详情' : editing.value?.item ? '编辑字典项' : '新增字典项'} busy={busy.value} error={error.value} onClose={() => editing.value = null}><form onSubmit={event => void save(event)}><fieldset disabled={busy.value || editing.value.detail} class="grid gap-4 md:grid-cols-2"><Field label="选项名称" name="label" required maxlength={100} defaultValue={editing.value?.item?.label} /><Field label="数字值" name="value" type="number" required min={1} max={2147483647} readonly={!!editing.value?.item} defaultValue={editing.value?.item?.value} /><Field label="显示顺序" name="sort_order" type="number" min={0} max={100000} required defaultValue={editing.value?.item?.sort_order ?? 0} /><StatusField value={editing.value?.item?.status} /><Field label="说明" name="remark" maxlength={1000} defaultValue={editing.value?.item?.remark} />{!editing.value.detail && <div><Button type="submit" busy={busy.value}>保存字典项</Button></div>}</fieldset></form></Modal>}</>;
     };
-}, { name: 'DictionaryItems', inheritAttrs: false, props: ['type', 'onClose'] });
+}, { name: 'DictionaryItems', inheritAttrs: false, props: ['type'] });

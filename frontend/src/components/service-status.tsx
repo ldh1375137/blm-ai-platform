@@ -82,7 +82,7 @@ export const ServiceStatus = defineComponent((props: { expanded?: boolean }) => 
                     </div>
                     {(props.expanded ?? false) && <div class="mt-4 grid grid-cols-2 gap-2 sm:ml-14 sm:grid-cols-4">
                         <div class="rounded bg-surface px-3 py-2.5"><p class="text-[11px] text-muted">存活状态</p><p class="mt-1 text-xs font-medium">{loading.value ? '检查中' : state?.alive ? '在线' : '无法确认'}</p></div>
-                        {Object.entries(checkLabels.value).map(([key, label]) => <div key={key} class="rounded bg-surface px-3 py-2.5">
+                        {Object.entries(checkLabels).map(([key, label]) => <div key={key} class="rounded bg-surface px-3 py-2.5">
                             <p class="text-[11px] text-muted">{label}</p><p class="mt-1 text-xs font-medium">{loading.value ? '检查中' : checkValues[state?.checks?.[key] ?? ''] ?? '无法确认'}</p>
                         </div>)}
                     </div>}
