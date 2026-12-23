@@ -15,12 +15,21 @@ def decimal_text(value):
 
 
 Money = Annotated[Decimal, BeforeValidator(decimal_text), Field(gt=0, max_digits=24, decimal_places=6)]
+BudgetMoney = Annotated[Decimal, BeforeValidator(decimal_text), Field(gt=0, max_digits=20, decimal_places=2)]
 PositiveId = Annotated[int, Field(gt=0, le=2**63 - 1)]
 Currency = Literal["CNY", "USD"]
 
 
 class AccessInput(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True, str_strip_whitespace=True)
+
+
+class PublishingPrice(AccessInput):
+    currency: Currency
+    input_per_million: Money
+    output_per_million: Money
+    max_output_tokens: int = Field(ge=1, le=8192)
+    source: str = Field(min_length=1, max_length=1000)
 
 
 class PublishInput(AccessInput):
@@ -30,9 +39,12 @@ class PublishInput(AccessInput):
     data_policy: str = Field(min_length=1, max_length=2000)
     version: int = Field(ge=0)
 
+    system_prompt: str = Field(default="", max_length=4000)
+    price: PublishingPrice | None = None
+
 
 class BudgetInput(AccessInput):
-    monthly_limit: Money
+    monthly_limit: BudgetMoney
     status: Literal[0, 1]
     version: int = Field(ge=0)
     reason: str = Field(min_length=1, max_length=2000)
@@ -41,7 +53,7 @@ class BudgetInput(AccessInput):
 class ApplicationInput(AccessInput):
     product_id: PositiveId
     route_id: PositiveId
-    requested_monthly_budget: Money
+    requested_monthly_budget: BudgetMoney
     currency: Currency
     valid_until: AwareDatetime
     reason: str = Field(min_length=1, max_length=2000)
@@ -56,7 +68,7 @@ class ApplicationInput(AccessInput):
 
 class DecisionInput(AccessInput):
     decision: Literal["approve", "reject"]
-    approved_monthly_budget: Money | None = None
+    approved_monthly_budget: BudgetMoney | None = None
     valid_until: AwareDatetime | None = None
     reason: str = Field(min_length=1, max_length=2000)
     request_key: UUID

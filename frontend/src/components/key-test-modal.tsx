@@ -1,3 +1,4 @@
+import { formatMoney } from '../lib/money';
 import { computed, defineComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import { api, type KeyTestContext, type KeyTestResult, type ModelGrant } from '../lib/api';
 import { requestKey } from '../lib/request-key';
@@ -103,7 +104,7 @@ export const KeyTestModal = defineComponent((props: { onClose: () => void }) => 
                         </dl>}
                         {contextLoading.value && <p role="status">正在读取预算与费率…</p>}
                         {context.value && <div class="space-y-2 text-sm">
-                            <p>当月可用预算：{context.value.remaining_amount} {context.value.currency}；单次预占：{context.value.reserve_per_call} {context.value.currency}；最多输出 {context.value.max_tokens} Token。</p>
+                            <p>当月可用预算：{formatMoney(context.value.remaining_amount)} {context.value.currency}；本次自动冻结估算：{formatMoney(context.value.reserve_per_call)} {context.value.currency}；最多输出 {context.value.max_tokens} Token。</p>
                             <p class="text-muted">可用预算为四层预算扣除已用及预占后的最小值，仅供参考；实际发送时重新校验。预占金额是管理员配置的保守值，费用按实际 Token 估算，不等于厂商账单。</p>
                             {insufficient.value && <p role="alert">当月可用预算不足以预占本次调用，请联系管理员调整预算或核对未决用量。</p>}
                         </div>}

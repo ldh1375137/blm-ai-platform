@@ -10,13 +10,14 @@ ON DUPLICATE KEY UPDATE parent_id=0,name='用量与成本',path='',icon='chart',
     modify_date=UTC_TIMESTAMP(),modify_user_name='local-menu-reorganize';
 
 UPDATE fd_system_menu
-SET parent_id=50,sort_order=CASE id WHEN 206 THEN 10 WHEN 204 THEN 20 END,
+SET parent_id=50,sort_order=CASE id WHEN 104 THEN 5 WHEN 206 THEN 10 WHEN 204 THEN 20 END,
+    name=CASE WHEN id=104 THEN '我的用量' ELSE name END,
     lock_version=lock_version+1,modify_date=UTC_TIMESTAMP(),modify_user_name='local-menu-reorganize'
-WHERE tenant_id=0 AND is_deleted=0 AND id IN (204,206);
+WHERE tenant_id=0 AND is_deleted=0 AND id IN (104,204,206);
 
 INSERT INTO auth_audit (id,action,target_id,details,create_user_name,modify_user_name)
 VALUES (UUID_SHORT(),'system:menu:reorganize',50,
-    JSON_OBJECT('parent_name','用量与成本','menu_ids',JSON_ARRAY(206,204),'role_grants_changed',FALSE),
+    JSON_OBJECT('parent_name','用量与成本','menu_ids',JSON_ARRAY(104,206,204),'role_grants_changed',FALSE),
     'local-menu-reorganize','local-menu-reorganize');
 
 COMMIT;

@@ -7,8 +7,10 @@ import { AccountsPage } from './pages/accounts';
 import { ApiKeysPage } from './pages/api-keys';
 import { EmployeeKeysPage } from './pages/employee-keys';
 import { CatalogPage } from './pages/catalog';
+import { ChatPage } from './pages/chat';
+import { CostTrendsPage } from './pages/cost-trends';
+import { BudgetSettingsPage } from './pages/budget-settings';
 import { IdentityAuditsPage } from './pages/identity-audits';
-import { InvocationSettingsPage } from './pages/invocation-settings';
 import { LoginPage } from './pages/login';
 import { ApplicationsPage, ApprovalsPage } from './pages/model-applications';
 import { ModelCatalogPage } from './pages/model-catalog';
@@ -27,12 +29,15 @@ export const router = createRouter({
         { path: '/', component: SessionGate, children: [
             { path: '', component: Layout, children: [
                 { path: '', component: OverviewPage },
+                { path: 'chat', component: ChatPage },
+                { path: 'chat/:conversationId(\\d+)', component: ChatPage, meta: { menuPath: '/chat' } },
                 { path: 'models', component: ModelsPage },
                 { path: 'api-keys', component: ApiKeysPage },
                 { path: 'employee-keys', component: EmployeeKeysPage },
                 { path: 'usage', component: ModelUsagePage },
                 { path: 'team-usage', component: ModelUsagePage, props: { team: true } },
-                { path: 'invocation-settings', component: InvocationSettingsPage },
+                { path: 'invocation-settings', component: CostTrendsPage },
+                { path: 'budget-settings', component: BudgetSettingsPage },
                 { path: 'model-catalog', component: ModelCatalogPage },
                 { path: 'applications', component: ApplicationsPage },
                 { path: 'approvals', component: ApprovalsPage },

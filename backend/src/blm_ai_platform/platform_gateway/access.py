@@ -18,6 +18,8 @@ from blm_ai_platform.platform_gateway.access_schemas import (
     RevokeInput, VersionInput,
 )
 from blm_ai_platform.platform_gateway.admin import require_browser_principal, require_model_admin
+from blm_ai_platform.platform_gateway.invocation_models import price_rule
+from blm_ai_platform.platform_gateway.currency import load_currency
 from blm_ai_platform.platform_gateway.models import model_provider, model_resource
 from blm_ai_platform.shared.browser_auth import BrowserPrincipal, protect_browser_request, session_cookie_name
 from blm_ai_platform.shared.context import get_request_context
@@ -79,9 +81,10 @@ async def audit(session: AsyncSession, request: Request, actor: BrowserPrincipal
     ))
 
 
-async def lock_product(session: AsyncSession, product_id: int):
+async def lock_product(session: AsyncSession, product_id: int, *, include_deleted: bool = False):
     row = (await session.execute(sa.select(model_product).where(
-        common_filter(model_product), model_product.c.id == product_id,
+        model_product.c.tenant_id == 0 if include_deleted else common_filter(model_product),
+        model_product.c.id == product_id,
     ).with_for_update())).mappings().one_or_none()
     if row is None:
         raise AppError(404, "model_product_missing", "逻辑模型不存在")
@@ -116,10 +119,11 @@ async def available_route(session: AsyncSession, product, route_id: int):
     return route
 
 
-def route_view(route) -> dict:
+def route_view(route, *, include_system_prompt=False) -> dict:
     return dict(id=str(route["id"]), version=route["version"], resource_id=str(route["resource_id"]),
                 provider=route["provider_code"], model=route["model_code"], destination=route["base_url"],
-                data_policy=route["data_policy"], fallback="无备用部署，不自动降级")
+                data_policy=route["data_policy"], fallback="无备用部署，不自动降级",
+                **({"system_prompt": route.get("system_prompt") or ""} if include_system_prompt else {}))
 
 
 async def resource_map(session: AsyncSession, ids) -> dict:
@@ -151,6 +155,15 @@ async def product_page(session: AsyncSession, page: int, *, admin: bool) -> dict
         common_filter(model_route), model_route.c.id.in_(route_ids),
     ))).mappings().all() if route_ids else []
     route_by_id = {item["id"]: item for item in routes}
+    prices = (await session.execute(sa.select(price_rule).where(
+        common_filter(price_rule), price_rule.c.route_id.in_(route_ids),
+    ))).mappings().all() if admin and route_ids else []
+    price_by_route = {item["route_id"]: dict(
+        currency={1: "CNY", 2: "USD"}[item["currency"]], input_per_million=str(item["input_per_million"]),
+        output_per_million=str(item["output_per_million"]), max_output_tokens=item["max_output_tokens"],
+        source=item["source"], status=item["status"], version=item["lock_version"],
+    ) for item in prices}
+
     resource_ids = [item["resource_id"] for item in routes]
     resource_by_id = await resource_map(session, resource_ids)
     items = []
@@ -159,7 +172,8 @@ async def product_page(session: AsyncSession, page: int, *, admin: bool) -> dict
         resource = resource_by_id.get(route["resource_id"]) if route else None
         available = product["status"] == 1 and route_matches(route, resource)
         items.append(dict(id=str(product["id"]), code=product["code"], name=product["name"], status=product["status"],
-                          version=product["lock_version"], available=available, route=route_view(route) if route else None))
+                          version=product["lock_version"], available=available, route=route_view(route, include_system_prompt=admin) if route else None,
+                          **({"price": price_by_route.get(product["published_route_id"])} if admin else {})))
     return dict(items=items, total=total, page=page, page_size=20)
 
 
@@ -186,8 +200,10 @@ async def deployments(actor: Administrator, session: Database) -> list[dict]:
 @router.post("/admin/model-products/publish", summary="直接发布单主部署逻辑模型的新不可变版本，不自动授予使用权")
 async def publish(body: PublishInput, actor: Administrator, session: Database, request: Request) -> dict:
     product = (await session.execute(sa.select(model_product).where(
-        common_filter(model_product), model_product.c.code == body.code,
+        model_product.c.tenant_id == 0, model_product.c.code == body.code,
     ).with_for_update())).mappings().one_or_none()
+    if product and product["is_deleted"]:
+        raise AppError(409, "model_product_deleted", "该编码的逻辑模型已删除，请使用新编码发布")
     if (product is None and body.version != 0) or (product and product["lock_version"] != body.version):
         raise AppError(409, "model_product_changed", "逻辑模型已变化，请刷新后发布")
     product_id = product["id"] if product else secrets.randbelow(2**63 - 1) + 1
@@ -201,11 +217,20 @@ async def publish(body: PublishInput, actor: Administrator, session: Database, r
     await session.execute(model_route.insert().values(
         id=route_id, product_id=product_id, version=version, resource_id=source["id"],
         provider_id=source["provider_id"], provider_code=source["provider_code"], model_code=source["model_code"],
-        base_url=source["base_url"], data_policy=body.data_policy, **author(actor),
+        base_url=source["base_url"], data_policy=body.data_policy, system_prompt=body.system_prompt, **author(actor),
     ))
     await session.execute(model_product.update().where(model_product.c.id == product_id).values(
         name=body.name, published_route_id=route_id, status=1, **modification(actor),
     ))
+    if body.price is not None:
+        price_id = secrets.randbelow(2**63 - 1) + 1
+        await session.execute(price_rule.insert().values(
+            id=price_id, route_id=route_id, currency=CURRENCIES[body.price.currency],
+            input_per_million=body.price.input_per_million, output_per_million=body.price.output_per_million,
+            max_output_tokens=body.price.max_output_tokens, source=body.price.source,
+            reserve_per_call=0, status=1, **author(actor),
+        ))
+        await audit(session, request, actor, "invocation:price", price_id, body.price.model_dump(mode="json"))
     await audit(session, request, actor, "model:publish", product_id, dict(route_id=str(route_id), version=version))
     await session.commit()
     return dict(id=str(product_id), route_id=str(route_id), route_version=version)
@@ -240,6 +265,9 @@ async def save_budget(currency: Currency, body: BudgetInput, actor: Administrato
     from sqlalchemy.dialects.mysql import insert
 
     code = CURRENCIES[currency]
+    policy = await load_currency(session, locked=True)
+    if code != policy["currency"]:
+        raise AppError(422, "budget_currency_mismatch", "公司预算必须使用统一预算币种")
     await session.execute(insert(company_budget).values(id=code, currency=code, **author(actor))
                           .on_duplicate_key_update(id=company_budget.c.id))
     row = (await session.execute(sa.select(company_budget).where(
@@ -276,7 +304,7 @@ async def application_views(session: AsyncSession, rows) -> list[dict]:
     if not rows:
         return []
     products = (await session.execute(sa.select(model_product).where(
-        common_filter(model_product), model_product.c.id.in_({row["product_id"] for row in rows}),
+        model_product.c.tenant_id == 0, model_product.c.id.in_({row["product_id"] for row in rows}),
     ))).mappings().all()
     routes = (await session.execute(sa.select(model_route).where(
         common_filter(model_route), model_route.c.id.in_({row["route_id"] for row in rows}),
@@ -308,6 +336,9 @@ async def apply(body: ApplicationInput, actor: Employee, session: Database, requ
         return (await application_views(session, [previous]))[0]
     if until <= now_utc():
         raise AppError(422, "invalid_valid_until", "申请有效期必须晚于当前时间")
+    policy = await load_currency(session, locked=True)
+    if CURRENCIES[body.currency] != policy["currency"]:
+        raise AppError(422, "budget_currency_mismatch", "模型申请必须使用统一预算币种")
     await available_route(session, product, body.route_id)
     pending = await session.scalar(sa.select(model_application.c.id).where(
         common_filter(model_application), model_application.c.applicant_id == int(actor.id),
@@ -363,7 +394,7 @@ async def lock_application(session: AsyncSession, application_id: int, actor: Br
         raise AppError(404, "model_application_missing", "申请不存在或无权访问")
     # 定位只读事务先结束，避免锁等待后仍从旧一致性快照读取幂等审批决定
     await session.rollback()
-    product = await lock_product(session, reference["product_id"])
+    product = await lock_product(session, reference["product_id"], include_deleted=True)
     row = (await session.execute(sa.select(model_application).where(*conditions).with_for_update())).mappings().one()
     return product, row
 
@@ -460,7 +491,7 @@ async def grant_page(actor: BrowserPrincipal, session: AsyncSession, page: int, 
     if not rows:
         return dict(items=[], total=total, page=page, page_size=20)
     products = (await session.execute(sa.select(model_product).where(
-        common_filter(model_product), model_product.c.id.in_({row["product_id"] for row in rows}),
+        model_product.c.tenant_id == 0, model_product.c.id.in_({row["product_id"] for row in rows}),
     ))).mappings().all()
     routes = (await session.execute(sa.select(model_route).where(
         common_filter(model_route), model_route.c.id.in_({row["route_id"] for row in rows}),
@@ -513,7 +544,7 @@ async def revoke_grant(grant_id: PathId, body: RevokeInput, actor: Administrator
     ))).mappings().one_or_none()
     if reference is None:
         raise AppError(404, "model_grant_missing", "授权不存在")
-    await lock_product(session, reference["product_id"])
+    await lock_product(session, reference["product_id"], include_deleted=True)
     row = (await session.execute(sa.select(model_grant).where(
         common_filter(model_grant), model_grant.c.id == grant_id,
     ).with_for_update())).mappings().one()
@@ -525,3 +556,18 @@ async def revoke_grant(grant_id: PathId, body: RevokeInput, actor: Administrator
     await audit(session, request, actor, "grant:revoke", grant_id, dict(reason=body.reason))
     await session.commit()
     return dict(id=str(grant_id), status="revoked")
+
+
+@router.delete("/admin/model-products/{product_id}", summary="管理员逻辑删除模型，保留历史授权、路由与调用账本")
+async def delete_product(product_id: PathId, version: Annotated[int, Query(ge=0)],
+                         actor: Administrator, session: Database, request: Request) -> dict:
+    product = await lock_product(session, product_id)
+    if product["lock_version"] != version:
+        raise AppError(409, "model_product_changed", "逻辑模型已变化，请刷新后删除")
+    await session.execute(model_product.update().where(model_product.c.id == product_id).values(
+        status=0, is_deleted=1, delete_user_id=int(actor.id), delete_user_name=actor.username,
+        delete_date=now_utc(), **modification(actor),
+    ))
+    await audit(session, request, actor, "model:delete", product_id, dict(code=product["code"]))
+    await session.commit()
+    return dict(id=str(product_id), status="deleted")

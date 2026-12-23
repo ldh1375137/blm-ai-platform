@@ -1,0 +1,315 @@
+import { formatMoney } from '../lib/money';
+import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
+import { RouterLink, useRoute, useRouter } from 'vue-router';
+import { Plus, RefreshCw, Send, Square, Pencil, Trash2, RotateCcw, PanelLeft, MessageSquare, Copy, Check, X, Sparkles } from '@lucide/vue';
+
+import { Button, ErrorNotice, Field, Modal } from '../components/ui';
+import { api, ApiError } from '../lib/api';
+import type { ChatConversation, ChatDetail, ChatModel, ChatRun, ChatRunInput, Paged } from '../lib/api';
+import { requestKey } from '../lib/request-key';
+import { useAuth } from '../auth';
+
+const running = (state?: string) => state === 'created' || state === 'running';
+const stateLabels: Record<string, string> = { created: '准备中', running: '生成中', succeeded: '已完成', failed: '失败', cancelled: '已停止', interrupted: '已中断' };
+const stateName = (state: string) => stateLabels[state] ?? state;
+
+export const ChatPage = defineComponent(() => {
+    const auth = useAuth();
+    const route = useRoute(); const router = useRouter();
+    const selectedId = computed(() => String(route.params.conversationId ?? ''));
+    const page = ref(1); const history = ref<Paged<ChatConversation> | null>(null);
+    const detail = ref<ChatDetail | null>(null); const models = ref<ChatModel[]>([]);
+    const model = ref(''); const draft = ref('');
+    const selectedModel = computed(() => models.value.find(item => item.code === model.value));
+    const snapshot = ref<ChatRun | null>(null); const usageDetail = ref<ChatRun | null>(null);
+    const activeRun = computed(() => {
+        const active = detail.value?.active_run_id;
+        if (snapshot.value && (!active || snapshot.value.id === active)) return running(snapshot.value.status) ? snapshot.value.id : null;
+        return active;
+    });
+    const loading = ref(false); const listLoading = ref(false); const pending = ref(false); const moreLoading = ref(false);
+    const error = ref<unknown>(null); const listError = ref<unknown>(null); const modalError = ref<unknown>(null);
+    const dialog = ref<'rename' | 'delete' | 'regenerate' | 'stop' | 'usage' | null>(null);
+    const dialogTitle = ref(''); const modalBusy = ref(false);
+    // 网络结果不明时保留原参数与幂等键，恢复按钮只重放原提交。
+    const uncertain = ref<{ conversationId: string; body: ChatRunInput } | null>(null);
+    const messagesBox = shallowRef<HTMLElement | null>(null);
+    const historyOpen = ref(false);
+    const copiedId = ref('');
+    const deleteTarget = ref<ChatConversation | null>(null);
+    let source: EventSource | null = null; let alive = true;
+    let listController: AbortController | null = null; let detailController: AbortController | null = null;
+    const modelController = new AbortController();
+
+    async function loadHistory() {
+        listController?.abort(); const controller = new AbortController(); listController = controller;
+        listLoading.value = true; listError.value = null;
+        try { const data = await api.chatConversations(page.value, controller.signal); if (!controller.signal.aborted) history.value = data; }
+        catch (failure) { if (!controller.signal.aborted) listError.value = failure; }
+        finally { if (!controller.signal.aborted) listLoading.value = false; }
+    }
+    async function loadDetail(id: string, signal?: AbortSignal, scroll = false) {
+        const data = await api.chatDetail(id, signal);
+        if (alive && !signal?.aborted && selectedId.value === id) {
+            detail.value = data;
+            if (scroll) { await nextTick(); messagesBox.value?.scrollTo({ top: messagesBox.value.scrollHeight }); }
+        }
+        return data;
+    }
+    function closeStream() { source?.close(); source = null; }
+    function applySnapshot(data: ChatRun) {
+        if (data.conversation_id !== selectedId.value) return;
+        const box = messagesBox.value;
+        const follow = !box || box.scrollHeight - box.scrollTop - box.clientHeight < 100;
+        snapshot.value = data;
+        const item = detail.value?.messages.find(entry => entry.id === data.message_id);
+        if (item) { item.content = data.content; item.status = data.status; item.actual_model = data.actual_model; item.in_context = data.status === 'succeeded'; }
+        if (follow) void nextTick(() => messagesBox.value?.scrollTo({ top: messagesBox.value.scrollHeight }));
+    }
+    async function subscribe(id: string, signal?: AbortSignal) {
+        closeStream();
+        const current = await api.chatRun(id, signal);
+        if (!alive || signal?.aborted || current.conversation_id !== selectedId.value) return;
+        applySnapshot(current);
+        if (!running(current.status)) { await loadDetail(current.conversation_id, signal); return; }
+        const events = new EventSource(`/api/v1/chat/runs/${encodeURIComponent(id)}/events`); source = events;
+        const update = (event: Event) => {
+            if (source !== events) return;
+            try {
+                const data = JSON.parse((event as MessageEvent<string>).data) as ChatRun;
+                applySnapshot(data);
+                if (!running(data.status)) {
+                    closeStream();
+                    void loadDetail(data.conversation_id, detailController?.signal).catch(failure => { if (alive && selectedId.value === data.conversation_id) error.value = failure; });
+                    void loadHistory();
+                }
+            } catch { closeStream(); error.value = '回答订阅格式异常，请刷新运行状态；刷新不会重新调用模型。'; }
+        };
+        for (const name of ['run.started', 'run.snapshot', 'model.selected', 'message.delta', 'usage.updated', 'run.completed', 'run.failed']) events.addEventListener(name, update);
+        events.onerror = () => {
+            if (source !== events) return;
+            if (events.readyState === EventSource.CLOSED) { closeStream(); error.value = '运行订阅已断开，请刷新状态；生成可能仍在继续。'; }
+        };
+    }
+    watch(page, () => void loadHistory(), { immediate: true });
+    watch(selectedId, (id, _previous, onCleanup) => {
+        closeStream(); detailController?.abort();
+        const controller = new AbortController(); detailController = controller;
+        detail.value = null; snapshot.value = null; draft.value = ''; error.value = null; dialog.value = null;
+        loading.value = !!id;
+        if (id) void loadDetail(id, controller.signal, true).then(async data => {
+            const latest = data.messages.at(-1)?.model;
+            if (!controller.signal.aborted && latest && models.value.some(item => item.code === latest)) model.value = latest;
+            if (!controller.signal.aborted && data.active_run_id) await subscribe(data.active_run_id, controller.signal);
+        }).catch(failure => { if (!controller.signal.aborted) error.value = failure; })
+            .finally(() => { if (!controller.signal.aborted) loading.value = false; });
+        onCleanup(() => { controller.abort(); closeStream(); });
+    }, { immediate: true });
+    onMounted(() => {
+        void api.chatModels(modelController.signal).then(data => {
+            if (modelController.signal.aborted) return;
+            models.value = data.items;
+            const latest = detail.value?.messages.at(-1)?.model;
+            model.value = data.items.find(item => item.code === latest)?.code ?? data.items[0]?.code ?? '';
+        }).catch(failure => { if (!modelController.signal.aborted) error.value = failure; });
+    });
+    onBeforeUnmount(() => { alive = false; closeStream(); listController?.abort(); detailController?.abort(); modelController.abort(); });
+
+    function openDialog(value: typeof dialog.value, target?: ChatConversation) {
+        modalError.value = null; dialogTitle.value = detail.value?.title ?? '新对话';
+        deleteTarget.value = value === 'delete' ? target ?? detail.value : null; dialog.value = value;
+    }
+    async function refresh() {
+        if (!selectedId.value) return;
+        loading.value = true; error.value = null;
+        try { const data = await loadDetail(selectedId.value, detailController?.signal); if (data.active_run_id) await subscribe(data.active_run_id, detailController?.signal); }
+        catch (failure) { if (alive) error.value = failure; }
+        finally { if (alive) loading.value = false; }
+    }
+    async function older() {
+        const id = selectedId.value; const first = detail.value?.messages[0]?.sequence;
+        if (!first) return;
+        moreLoading.value = true;
+        try {
+            const data = await api.chatDetail(id, detailController?.signal, first);
+            if (selectedId.value === id && detail.value) { detail.value.messages = [...data.messages, ...detail.value.messages]; detail.value.has_more = data.has_more; }
+        } catch (failure) { if (alive) error.value = failure; }
+        finally { if (alive) moreLoading.value = false; }
+    }
+    async function send(regenerate = false, retry = false) {
+        if (pending.value || !selectedId.value) return;
+        if (!retry && !selectedModel.value) {
+            const message = '请选择有效模型。';
+            if (regenerate) modalError.value = message; else error.value = message;
+            return;
+        }
+        const id = selectedId.value;
+        const body = retry && uncertain.value?.conversationId === id ? uncertain.value.body : {
+            request_key: requestKey(), model: model.value, max_tokens: selectedModel.value!.max_tokens,
+            content: regenerate ? '' : draft.value, regenerate,
+        };
+        pending.value = true; error.value = null; modalError.value = null;
+        let accepted = false;
+        try {
+            const result = await api.createChatRun(id, body);
+            accepted = true;
+            uncertain.value = null;
+            if (!alive || selectedId.value !== id) return;
+            draft.value = ''; dialog.value = null;
+            await loadDetail(id, detailController?.signal, true);
+            await subscribe(result.id, detailController?.signal);
+            void loadHistory();
+        } catch (failure) {
+            if (!alive) return;
+            if (accepted || !(failure instanceof ApiError) || failure.status === 0 || failure.status >= 500) uncertain.value = { conversationId: id, body };
+            if (selectedId.value === id) error.value = failure;
+            if (dialog.value === 'regenerate') modalError.value = failure;
+        } finally { if (alive) pending.value = false; }
+    }
+    async function saveDialog(event?: SubmitEvent) {
+        event?.preventDefault(); if (modalBusy.value) return;
+        const mode = dialog.value; const current = detail.value;
+        modalBusy.value = true; modalError.value = null;
+        try {
+            if (current && mode === 'rename') {
+                await api.renameChat(current.id, dialogTitle.value, current.version);
+                if (alive) { dialog.value = null; await refresh(); void loadHistory(); }
+            } else if (deleteTarget.value && mode === 'delete') {
+                const target = deleteTarget.value;
+                await api.deleteChat(target.id, target.version);
+                if (alive) {
+                    dialog.value = null; deleteTarget.value = null;
+                    if (uncertain.value?.conversationId === target.id) uncertain.value = null;
+                    if (selectedId.value === target.id) await router.push('/chat');
+                    if (history.value?.items.length === 1 && page.value > 1) page.value--;
+                    else void loadHistory();
+                }
+            } else if (mode === 'stop' && activeRun.value) {
+                await api.stopChatRun(activeRun.value);
+                if (alive) { dialog.value = null; await refresh(); }
+            }
+        } catch (failure) { if (alive) modalError.value = failure; }
+        finally { if (alive) modalBusy.value = false; }
+    }
+    async function showUsage(id: string) {
+        openDialog('usage'); usageDetail.value = null; modalBusy.value = true;
+        try { const data = await api.chatRun(id, detailController?.signal); if (alive && dialog.value === 'usage') usageDetail.value = data; }
+        catch (failure) { if (alive) modalError.value = failure; }
+        finally { if (alive) modalBusy.value = false; }
+    }
+    function usageView(data: ChatRun) {
+        return <div class="grid gap-2 text-sm"><p>状态：{stateName(data.status)}</p><p>逻辑模型：{data.model}</p><p>实际模型：{data.actual_model || (data.attempt_id ? '待核对' : '尚未调用')}</p>
+            <p class="break-all">调用记录：{data.attempt_id || '未预占'}</p>
+            {data.usage && <><p>输入 {data.usage.prompt_tokens} / 输出 {data.usage.completion_tokens} Token</p><p>{data.usage.pending ? '费用待核对，保留预算预占' : `估算成本：${formatMoney(data.usage.cost_amount!)} ${data.usage.currency}`}</p></>}
+            {data.error_message && <ErrorNotice error={data.error_message} />}<RouterLink to="/usage" class="text-brand">查看用量账本 →</RouterLink></div>;
+    }
+    async function copyMessage(id: string, content: string) {
+        try {
+            if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(content);
+            else {
+                const previousFocus = document.activeElement as HTMLElement | null;
+                const input = document.createElement('textarea');
+                input.value = content; input.readOnly = true;
+                input.style.cssText = 'position:fixed;left:-9999px;top:0';
+                document.body.append(input);
+                try { input.select(); if (!document.execCommand('copy')) throw new Error('Copy unavailable'); }
+                finally { input.remove(); previousFocus?.focus(); }
+            }
+            if (alive) copiedId.value = id;
+        } catch { error.value = '当前浏览器不支持复制，请选中消息正文复制。'; }
+    }
+    async function createConversation() {
+        if (pending.value || modalBusy.value) return;
+        modalBusy.value = true; error.value = null;
+        try {
+            const created = await api.createChat('新对话');
+            if (alive) { historyOpen.value = false; page.value = 1; await router.push(`/chat/${created.id}`); void loadHistory(); }
+        } catch (failure) { if (alive) error.value = failure; }
+        finally { if (alive) modalBusy.value = false; }
+    }
+    return () => <>
+        <section class={['chat-workspace', historyOpen.value && 'is-history-open']} aria-label="Chat 对话">
+            {historyOpen.value && <button type="button" class="chat-history-backdrop" aria-label="关闭历史会话" onClick={() => historyOpen.value = false} />}
+            <aside class="chat-history" aria-label="会话侧栏">
+                <div class="chat-history-heading"><h1>Chat 对话</h1><button type="button" class="chat-icon chat-mobile-history" aria-label="关闭历史会话" onClick={() => historyOpen.value = false}><X size={18} /></button></div>
+                <Button class="chat-new" variant="secondary" busy={modalBusy.value && !dialog.value} disabled={pending.value || modalBusy.value} onClick={() => void createConversation()}><Plus size={16} />新建对话</Button>
+                <div class="chat-history-label"><span>历史会话</span><button type="button" class="chat-icon" aria-label="刷新历史" disabled={listLoading.value} onClick={() => void loadHistory()}><RefreshCw size={14} class={listLoading.value ? 'animate-spin' : ''} /></button></div>
+                <ErrorNotice error={listError.value} />
+                <nav aria-label="历史会话" class="chat-history-list">
+                    {history.value?.items.map(item => <div key={item.id} class={['chat-history-row', selectedId.value === item.id && 'is-active']}>
+                        <RouterLink to={`/chat/${item.id}`} title={item.title}
+                            aria-current={selectedId.value === item.id ? 'page' : undefined} onClick={() => historyOpen.value = false}
+                            class="chat-history-link">
+                            <MessageSquare size={15} aria-hidden="true" /><span>{item.title}</span>{!!item.active_run_id && <span class="chat-live-dot" aria-label="生成中" />}
+                        </RouterLink>
+                        <button type="button" class="chat-icon" title="删除会话" aria-label={`删除会话：${item.title}`}
+                            disabled={pending.value || modalBusy.value || listLoading.value || !!item.active_run_id || (selectedId.value === item.id && !!activeRun.value)}
+                            onClick={() => openDialog('delete', selectedId.value === item.id ? detail.value ?? item : item)}><Trash2 size={15} /></button>
+                    </div>)}
+                    {!history.value?.items.length && <p class="chat-history-empty">{listLoading.value ? '正在加载…' : '你的对话会保存在这里'}</p>}
+                </nav>
+                <div class="chat-history-pagination"><Button variant="ghost" disabled={page.value <= 1 || listLoading.value} onClick={() => page.value--}>上一页</Button><span>{page.value}</span><Button variant="ghost" disabled={!history.value || page.value * 20 >= history.value.total || listLoading.value} onClick={() => page.value++}>下一页</Button></div>
+                <p class="chat-history-note">会话仅本人可见</p>
+            </aside>
+            <div class="chat-stage">
+                <header class="chat-stage-heading"><div class="chat-stage-title"><button type="button" class="chat-icon chat-mobile-history" aria-label="打开历史会话" aria-expanded={historyOpen.value} onClick={() => historyOpen.value = true}><PanelLeft size={19} /></button><h2 title={detail.value?.title}>{detail.value?.title || '新对话'}</h2></div><div class="chat-header-actions">
+                    {selectedId.value && <><button type="button" class="chat-icon" title="刷新会话状态" aria-label="刷新会话状态" disabled={loading.value || pending.value} onClick={() => void refresh()}><RefreshCw size={16} class={loading.value ? 'animate-spin' : ''} /></button>
+                    <button type="button" class="chat-icon" title="重命名会话" aria-label="重命名会话" disabled={!detail.value || !!activeRun.value || pending.value} onClick={() => openDialog('rename')}><Pencil size={16} /></button>
+                    <button type="button" class="chat-icon" title="删除会话" aria-label="删除会话" disabled={!detail.value || !!activeRun.value || pending.value} onClick={() => openDialog('delete')}><Trash2 size={16} /></button></>}
+                </div></header>
+                <div class="chat-notices"><ErrorNotice error={error.value} />
+                    {uncertain.value && uncertain.value.conversationId !== selectedId.value && <p role="alert">有一轮提交结果尚未确认，请先 <RouterLink to={`/chat/${uncertain.value.conversationId}`} class="text-brand">返回原会话恢复提交</RouterLink>。</p>}
+                </div>
+                {!selectedId.value ? <div class="chat-empty"><div class="chat-empty-mark"><Sparkles size={28} /></div><h2>今天有什么可以帮你？</h2><p>选择一个历史会话，或开启新的工作对话。</p><Button busy={modalBusy.value} disabled={pending.value} onClick={() => void createConversation()}><Plus size={16} />新建对话</Button><small>{auth.user?.admin ? '超管可直接使用已发布模型，费用计入公司预算。' : '使用已获批模型，费用计入统一预算。'}</small></div>
+                : !detail.value ? <div class="chat-empty"><p>{loading.value ? '正在读取会话…' : '会话读取失败，请刷新或返回历史列表。'}</p>{!loading.value && <Button variant="secondary" onClick={() => void refresh()}>重试读取</Button>}</div> : <>
+                    <div ref={messagesBox} role="log" aria-label="对话消息" aria-live="off" class="chat-messages">
+                        <div class="chat-reading-column">
+                            {detail.value.has_more && <div class="chat-older"><Button variant="ghost" busy={moreLoading.value} onClick={() => void older()}>加载更早消息</Button></div>}
+                            {!detail.value.messages.length && <div class="chat-conversation-empty"><Sparkles size={26} /><h3>从一个问题开始</h3><p>梳理思路、起草内容，或解决工作中的问题。</p></div>}
+                            {detail.value.messages.map(item => <article key={item.id} aria-label={item.role === 'user' ? '我的问题' : '助手回答'} class={['chat-message', item.role === 'user' ? 'chat-message--user' : 'chat-message--assistant']}>
+                                {item.role === 'assistant' && <div class="chat-assistant-heading"><span class="chat-assistant-mark"><Sparkles size={16} aria-hidden="true" /></span><strong>BLM AI</strong><span>{item.actual_model || item.model}</span>
+                                    {item.status !== 'succeeded' && <span class={['chat-message-status', !running(item.status) && 'is-warning']}>{stateName(item.status)}</span>}
+                                    {!item.in_context && item.status === 'succeeded' && <span>历史版本</span>}
+                                </div>}
+                                <div class="chat-message-body">{item.content || (running(item.status) ? '正在等待模型回答…' : '未返回正文')}</div>
+                                <div class="chat-message-actions">
+                                    {!!item.content && <button type="button" class="chat-icon" title={copiedId.value === item.id ? '已复制' : '复制消息'} aria-label={copiedId.value === item.id ? '已复制消息' : '复制消息'} onClick={() => void copyMessage(item.id, item.content)}>{copiedId.value === item.id ? <Check size={15} /> : <Copy size={15} />}</button>}
+                                    {item.role === 'assistant' && item.id === detail.value?.messages.at(-1)?.id && <button type="button" class="chat-icon" title="重新生成回答" aria-label="重新生成回答" disabled={!!activeRun.value || !selectedModel.value || pending.value || !!uncertain.value} onClick={() => openDialog('regenerate')}><RotateCcw size={15} /></button>}
+                                    {item.role === 'assistant' && <button type="button" class="chat-text-action" onClick={() => void showUsage(item.run_id)}>用量详情</button>}
+                                </div>
+                            </article>)}
+                        </div>
+                    </div>
+                    <footer class="chat-composer-area"><div class="chat-composer-column">
+                        {activeRun.value && <p role="status" class="chat-generation-state">{snapshot.value?.cancel_requested ? '已请求停止，正在保存回答及处理用量…' : '正在生成回答，离开页面后仍会继续。'}</p>}
+                        {snapshot.value && !running(snapshot.value.status) && snapshot.value.error_message && <ErrorNotice error={snapshot.value.error_message} />}
+                        {uncertain.value?.conversationId === selectedId.value && <div class="chat-recovery"><p>提交结果尚未确认。恢复会沿用原提交，不新增调用。</p><Button variant="secondary" busy={pending.value} onClick={() => void send(false, true)}>恢复本轮提交</Button></div>}
+                        {!models.value.length && <p class="chat-model-notice">{auth.user?.admin ? '暂无可用文本模型，请检查模型发布、资源启用及费率配置；超管无需申请。' : <>请先在 <RouterLink to="/model-catalog" class="text-brand">模型目录</RouterLink> 申请使用，由管理员配置费率及预算。</>}</p>}
+                        <form class="chat-composer" onSubmit={event => { event.preventDefault(); if (!activeRun.value && !uncertain.value) void send(); }}>
+                            <label for="chat-content" class="sr-only">发送给模型的文本</label><textarea id="chat-content" class="chat-textarea" rows={2} value={draft.value} maxlength={16000} required placeholder="向 BLM AI 提问…" disabled={!!activeRun.value || pending.value || !!uncertain.value} onInput={event => draft.value = (event.target as HTMLTextAreaElement).value}
+                                onKeydown={event => {
+                                    if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+                                    event.preventDefault();
+                                    if (!event.repeat && !activeRun.value && !pending.value && !uncertain.value && selectedModel.value && draft.value.trim()) (event.currentTarget as HTMLTextAreaElement).form?.requestSubmit();
+                                }} />
+                            <div class="chat-composer-toolbar"><div class="chat-composer-controls">
+                                <fieldset disabled={!!activeRun.value || pending.value || !!uncertain.value} class="chat-model-field"><label for="chat-model" class="sr-only">调用模型</label><select id="chat-model" class="chat-model-select" value={model.value} onChange={event => model.value = (event.target as HTMLSelectElement).value} required>
+                                    {!models.value.length && <option value="">暂无可调用模型</option>}{models.value.map(item => <option key={item.code} value={item.code}>{item.name} · {item.actual_model}</option>)}
+                                </select></fieldset>
+                                {activeRun.value ? <button type="button" class="chat-send" title="停止生成" aria-label="停止生成" disabled={snapshot.value?.cancel_requested} onClick={() => openDialog('stop')}><Square size={17} /></button> : <>
+                                    <button type="submit" class="chat-send" title="发送消息" aria-label="发送消息" aria-busy={pending.value} disabled={pending.value || !selectedModel.value || !draft.value.trim() || !!uncertain.value}><Send size={17} /></button>
+                                </>}
+                            </div></div>
+                        </form>
+                    </div></footer>
+                </>}
+            </div>
+        </section>
+        {dialog.value && <Modal title={{ rename: '重命名会话', delete: '删除会话', regenerate: '重新生成回答', stop: '停止生成', usage: '本轮调用与用量' }[dialog.value]} busy={modalBusy.value || pending.value} error={modalError.value} onClose={() => dialog.value = null}>
+            {dialog.value === 'rename' ? <form onSubmit={event => void saveDialog(event)} class="grid gap-4"><Field label="会话标题" defaultValue={detail.value?.title} required maxlength={100} onInput={event => dialogTitle.value = (event.target as HTMLInputElement).value} /><Button type="submit" busy={modalBusy.value}>保存</Button></form> : dialog.value === 'usage' ? usageDetail.value ? usageView(usageDetail.value) : <p>正在读取用量…</p> : <div class="grid gap-4 text-sm">
+                <p>{dialog.value === 'delete' ? `确认删除“${deleteTarget.value?.title ?? '新对话'}”？删除后立即清空本会话的消息正文和标题，无法恢复；调用及费用账本继续保留。` : dialog.value === 'stop' ? '将尽力停止上游生成并保存已收到的文本。厂商可能已产生费用，无法确认用量时预算仍会保留预占。' : '使用当前所选模型重新回答最后一条用户消息，将新增一次收费调用。旧回答保留为历史版本。'}</p>
+                <Button busy={modalBusy.value || pending.value} onClick={() => dialog.value === 'regenerate' ? void send(true) : void saveDialog()}>{dialog.value === 'delete' ? '确认删除' : dialog.value === 'stop' ? '确认停止' : '确认重新生成'}</Button>
+            </div>}
+        </Modal>}
+    </>;
+});

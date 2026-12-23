@@ -88,3 +88,25 @@ async def inspect_applicant(
     if applicant is None or applicant.status != 1 or applicant.credential_status != 1:
         raise AppError(409, "applicant_unavailable", "申请人已停用或不存在")
     return UserResponse.from_account(applicant)
+
+
+class BudgetSubjectsInput(BaseModel):
+    user_ids: list[Annotated[int, Field(gt=0, le=2**63 - 1)]] = Field(max_length=20)
+    department_ids: list[Annotated[int, Field(gt=0, le=2**63 - 1)]] = Field(max_length=20)
+
+
+@router.post("/session/budget-subjects", summary="管理员会话及服务认证后批量读取预算主体名称")
+async def budget_subjects(body: BudgetSubjectsInput, account: CurrentAccount, session: Database, response: Response):
+    if not account.admin:
+        raise AppError(403, "administrator_required", "仅平台管理员可查看预算主体资料")
+    response.headers["Cache-Control"] = "no-store"
+    result = {"users": {}, "departments": {}}
+    for ids, table, column, key in (
+        (body.user_ids, platform_user, platform_user.c.display_name, "users"),
+        (body.department_ids, auth_department, auth_department.c.name, "departments"),
+    ):
+        if ids:
+            rows = (await session.execute(sa.select(table.c.id, column).where(
+                table.c.tenant_id == 0, table.c.is_deleted == 0, table.c.id.in_(ids)))).all()
+            result[key] = {str(subject_id): name for subject_id, name in rows}
+    return result

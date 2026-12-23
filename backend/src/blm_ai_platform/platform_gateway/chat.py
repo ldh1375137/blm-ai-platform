@@ -1,0 +1,421 @@
+"""登录员工的私有文本Chat；运行与订阅分离，断线重连不会重新计费"""
+
+import asyncio
+from contextlib import aclosing
+from datetime import timedelta
+import hashlib
+import json
+import logging
+import time
+from uuid import UUID
+
+import anyio
+import sqlalchemy as sa
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from blm_ai_platform.platform_gateway.access import (
+    Database, Employee, Page, PathId, author, common_filter, iso_date, modification, now_utc,
+)
+from blm_ai_platform.platform_gateway.chat_models import conversation, message, run
+from blm_ai_platform.platform_gateway.invocation import (
+    budget_limits, identifier, provider_messages, record_invocation_failure, reserve, resolve_grant, settle_model_usage,
+)
+from blm_ai_platform.platform_gateway.access_models import model_product
+from blm_ai_platform.platform_gateway.currency import load_currency, exchange_multiplier
+from blm_ai_platform.platform_gateway.invocation_models import price_rule, usage_attempt
+from blm_ai_platform.platform_gateway.invocation_schemas import CompletionInput
+from blm_ai_platform.platform_gateway.models import model_resource
+from blm_ai_platform.shared.browser_auth import protect_browser_request
+from blm_ai_platform.shared.errors import AppError
+
+router = APIRouter(prefix="/api/v1/chat", tags=["chat"], dependencies=[Depends(protect_browser_request)])
+STATES = {1: "created", 2: "running", 3: "succeeded", 4: "failed", 5: "cancelled", 6: "interrupted"}
+
+
+class ConversationInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    title: str = Field(default="新对话", min_length=1, max_length=100)
+
+
+class RenameInput(ConversationInput):
+    version: int = Field(ge=0)
+
+
+class RunInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    request_key: str = Field(pattern=r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")
+    model: str = Field(min_length=1, max_length=64, pattern=r"^[a-z0-9][a-z0-9-]*$")
+    content: str = Field(default="", max_length=16000)
+    max_tokens: int = Field(ge=1, le=8192)
+    regenerate: bool = False
+
+
+def owned(table, actor):
+    return sa.and_(common_filter(table), table.c.owner_user_id == int(actor.id))
+
+
+async def require_conversation(session, actor, conversation_id, *, locked=False):
+    query = sa.select(conversation).where(owned(conversation, actor), conversation.c.id == conversation_id)
+    row = (await session.execute(query.with_for_update() if locked else query)).mappings().one_or_none()
+    if not row:
+        raise AppError(404, "chat_not_found", "会话不存在或不可访问")
+    return row
+
+
+def conversation_view(row):
+    return dict(id=str(row["id"]), title=row["title"], version=row["lock_version"],
+                active_run_id=str(row["active_run_id"]) if row["active_run_id"] else None,
+                updated_at=iso_date(row["modify_date"]))
+
+
+@router.get("/models", summary="员工获批模型或超管当前发布的文本模型，不依赖个人Key")
+async def models(actor: Employee, session: Database):
+    products = (await session.execute(sa.select(model_product).where(common_filter(model_product),
+        model_product.c.status == 1).order_by(model_product.c.code))).mappings().all()
+    items = []
+    for product in products:
+        try:
+            grant, route = await resolve_grant(session, actor, product)
+            if not actor.admin:
+                await budget_limits(session, actor, product, grant)
+            price = (await session.execute(sa.select(price_rule).where(common_filter(price_rule),
+                price_rule.c.route_id == route["id"], 
+                price_rule.c.status == 1))).mappings().one_or_none()
+            mode = await session.scalar(sa.select(model_resource.c.thinking_mode).where(
+                common_filter(model_resource), model_resource.c.id == route["resource_id"]))
+            if price:
+                exchange_multiplier(await load_currency(session), price["currency"])
+            if price and price["max_output_tokens"] > 0 and mode == 2:
+                items.append(dict(code=product["code"], name=product["name"],
+                    actual_model=route["model_code"], max_tokens=min(8192, price["max_output_tokens"]),
+                    currency={1: "CNY", 2: "USD"}[grant["currency"]]))
+        except AppError as error:
+            if error.status_code not in {403, 409} and error.code != "exchange_rate_unavailable":
+                raise
+    return {"items": items}
+
+
+@router.get("/conversations", summary="仅分页列出本人会话，部门负责人无正文特权")
+async def conversations(actor: Employee, session: Database, page: Page = 1):
+    total = await session.scalar(sa.select(sa.func.count()).select_from(conversation).where(owned(conversation, actor)))
+    rows = (await session.execute(sa.select(conversation).where(owned(conversation, actor)).order_by(
+        conversation.c.modify_date.desc(), conversation.c.id.desc()).offset((page - 1) * 20).limit(20))).mappings().all()
+    return dict(items=[conversation_view(row) for row in rows], total=total, page=page, page_size=20)
+
+
+@router.post("/conversations", summary="创建本人的空会话，不调用模型")
+async def create_conversation(body: ConversationInput, actor: Employee, session: Database):
+    title = body.title.strip()
+    if not title:
+        raise AppError(422, "chat_title_empty", "标题不能为空")
+    record_id = identifier()
+    await session.execute(conversation.insert().values(id=record_id, owner_user_id=int(actor.id), title=title, **author(actor)))
+    await session.commit()
+    return {"id": str(record_id)}
+
+
+@router.patch("/conversations/{conversation_id}", summary="带版本号重命名本人会话")
+async def rename_conversation(conversation_id: PathId, body: RenameInput, actor: Employee, session: Database):
+    row = await require_conversation(session, actor, conversation_id, locked=True)
+    if row["lock_version"] != body.version:
+        raise AppError(409, "chat_changed", "会话已变化，请刷新")
+    if not body.title.strip():
+        raise AppError(422, "chat_title_empty", "标题不能为空")
+    await session.execute(conversation.update().where(conversation.c.id == conversation_id).values(
+        title=body.title.strip(), **modification(actor)))
+    await session.commit()
+    return {"status": "renamed"}
+
+
+@router.delete("/conversations/{conversation_id}", summary="删除本人会话并立即清空正文，保留调用账本")
+async def delete_conversation(conversation_id: PathId, actor: Employee, session: Database, version: int = Query(ge=0)):
+    row = await require_conversation(session, actor, conversation_id, locked=True)
+    if row["lock_version"] != version or row["active_run_id"]:
+        raise AppError(409, "chat_changed", "会话已变化或仍在生成，请先停止并刷新")
+    deleted = dict(is_deleted=1, delete_user_id=int(actor.id), delete_user_name=actor.username,
+                   delete_date=now_utc(), **modification(actor))
+    await session.execute(message.update().where(owned(message, actor), message.c.conversation_id == conversation_id)
+                          .values(content=None, **deleted))
+    await session.execute(run.update().where(owned(run, actor), run.c.conversation_id == conversation_id).values(**deleted))
+    await session.execute(conversation.update().where(conversation.c.id == conversation_id).values(title="", **deleted))
+    await session.commit()
+    return {"status": "deleted"}
+
+
+async def recover_stale(session, actor, conversation_id):
+    # 进程异常后的运行不自动重调；账本保留预占，管理员按现有核对流程处理。
+    current = await require_conversation(session, actor, conversation_id, locked=True)
+    if current["active_run_id"]:
+        row = (await session.execute(sa.select(run).where(owned(run, actor),
+            run.c.id == current["active_run_id"]).with_for_update())).mappings().one()
+        if row["status"] <= 2 and row["modify_date"] < now_utc() - timedelta(seconds=180):
+            attempt_id = row["attempt_id"] or await session.scalar(sa.select(usage_attempt.c.id).where(
+                common_filter(usage_attempt), usage_attempt.c.user_id == int(actor.id),
+                usage_attempt.c.request_key == str(UUID(int=row["id"])))) or 0
+            await session.execute(run.update().where(run.c.id == row["id"]).values(status=6,
+                attempt_id=attempt_id, error_code="chat_worker_interrupted",
+                error_message="运行已中断，请核对用量后再决定是否重新生成", **modification(actor)))
+            if attempt_id:
+                await session.execute(usage_attempt.update().where(usage_attempt.c.id == attempt_id,
+                    usage_attempt.c.status == 1).values(error_code="chat_worker_interrupted", **modification(actor)))
+            await session.execute(conversation.update().where(conversation.c.id == conversation_id).values(
+                active_run_id=0, **modification(actor)))
+    await session.commit()
+
+
+@router.get("/conversations/{conversation_id}", summary="本人会话最近消息；支持向前分页，不自动触发生成")
+async def conversation_detail(conversation_id: PathId, actor: Employee, session: Database,
+                              before: int = Query(default=0, ge=0)):
+    await recover_stale(session, actor, conversation_id)
+    row = await require_conversation(session, actor, conversation_id)
+    conditions = [owned(message, actor), message.c.conversation_id == conversation_id]
+    if before:
+        conditions.append(message.c.sequence < before)
+    rows = (await session.execute(sa.select(message).where(*conditions).order_by(message.c.sequence.desc()).limit(51))).mappings().all()
+    more = len(rows) > 50
+    rows = list(reversed(rows[:50]))
+    runs = (await session.execute(sa.select(run).where(owned(run, actor),
+        run.c.id.in_([item["run_id"] for item in rows])))).mappings().all() if rows else []
+    by_id = {item["id"]: item for item in runs}
+    return dict(**conversation_view(row), has_more=more, messages=[dict(id=str(item["id"]), sequence=item["sequence"],
+        role="user" if item["role"] == 1 else "assistant", content=item["content"] or "", run_id=str(item["run_id"]),
+        in_context=bool(item["in_context"]), model=by_id[item["run_id"]]["model"],
+        actual_model=by_id[item["run_id"]]["actual_model"], status=STATES[by_id[item["run_id"]]["status"]]) for item in rows])
+
+
+@router.post("/conversations/{conversation_id}/runs", summary="提交一轮或重新生成；幂等重放返回原运行，不重复调用")
+async def submit_run(conversation_id: PathId, body: RunInput, actor: Employee, session: Database, request: Request):
+    current = await require_conversation(session, actor, conversation_id, locked=True)
+    digest = hashlib.sha256(json.dumps(body.model_dump(mode="json"), sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    previous = (await session.execute(sa.select(run).where(run.c.tenant_id == 0, run.c.owner_user_id == int(actor.id),
+        run.c.request_key == str(body.request_key)))).mappings().one_or_none()
+    if previous:
+        if previous["conversation_id"] != conversation_id or previous["payload_digest"] != digest or previous["is_deleted"]:
+            raise AppError(409, "chat_idempotency_conflict", "幂等键已用于其他请求")
+        return dict(id=str(previous["id"]), replayed=True)
+    if current["active_run_id"]:
+        raise AppError(409, "chat_run_active", "当前会话仍在生成，请等待或停止")
+    # 与网关保持相同的文本边界；取最近15轮完整文本，不包含失败和被替换的回答。
+    rows = list(reversed((await session.execute(sa.select(message).where(owned(message, actor),
+        message.c.conversation_id == conversation_id, message.c.in_context == 1).order_by(
+            message.c.sequence.desc()).limit(32))).mappings().all()))
+    if body.regenerate:
+        if body.content or not rows:
+            raise AppError(422, "chat_regenerate_invalid", "重新生成须使用会话中最后一条用户消息")
+        while rows and rows[-1]["role"] == 2:
+            rows.pop()
+        if not rows:
+            raise AppError(422, "chat_regenerate_invalid", "没有可重新生成的用户消息")
+        user_id = rows[-1]["id"]
+        await session.execute(message.update().where(owned(message, actor), message.c.conversation_id == conversation_id,
+            message.c.sequence > rows[-1]["sequence"]).values(in_context=0, **modification(actor)))
+    else:
+        if not body.content.strip():
+            raise AppError(422, "chat_content_empty", "请输入消息")
+        user_id = identifier()
+        rows.append(dict(role=1, content=body.content.strip()))
+    rows = rows[-31:]
+    while rows and rows[0]["role"] != 1:
+        rows.pop(0)
+    try:
+        completion = CompletionInput(model=body.model, max_tokens=body.max_tokens, stream=True,
+            messages=[dict(role="user" if item["role"] == 1 else "assistant", content=item["content"]) for item in rows])
+    except ValidationError:
+        raise AppError(422, "chat_context_too_large", "最近对话超过文本上下文限制（32000字节），请新建会话或缩短输入") from None
+    run_id, assistant_id = identifier(), identifier()
+    sequence = current["next_sequence"]
+    if not body.regenerate:
+        await session.execute(message.insert().values(id=user_id, conversation_id=conversation_id,
+            owner_user_id=int(actor.id), sequence=sequence, role=1, content=body.content.strip(), run_id=run_id,
+            in_context=1, **author(actor)))
+        sequence += 1
+    await session.execute(message.insert().values(id=assistant_id, conversation_id=conversation_id,
+        owner_user_id=int(actor.id), sequence=sequence, role=2, run_id=run_id, **author(actor)))
+    await session.execute(run.insert().values(id=run_id, conversation_id=conversation_id, owner_user_id=int(actor.id),
+        request_key=str(body.request_key), payload_digest=digest, user_message_id=user_id,
+        assistant_message_id=assistant_id, model=body.model, **author(actor)))
+    values = dict(active_run_id=run_id, next_sequence=sequence + 1, **modification(actor))
+    if current["next_sequence"] == 1 and current["title"] == "新对话":
+        values["title"] = body.content.strip().replace("\n", " ")[:40]
+    await session.execute(conversation.update().where(conversation.c.id == conversation_id).values(**values))
+    await session.commit()
+    request.app.state.chat_tasks.start_soon(run_task, request, actor, run_id, conversation_id, assistant_id, completion)
+    return dict(id=str(run_id), replayed=False)
+
+
+async def run_snapshot(session, actor, run_id):
+    row = (await session.execute(sa.select(run).where(owned(run, actor), run.c.id == run_id))).mappings().one_or_none()
+    if not row:
+        raise AppError(404, "chat_run_missing", "运行不存在或不可访问")
+    await require_conversation(session, actor, row["conversation_id"])
+    content = await session.scalar(sa.select(message.c.content).where(owned(message, actor), message.c.id == row["assistant_message_id"]))
+    attempt = (await session.execute(sa.select(usage_attempt).where(common_filter(usage_attempt),
+        usage_attempt.c.id == row["attempt_id"], usage_attempt.c.user_id == int(actor.id)))).mappings().one_or_none() if row["attempt_id"] else None
+    return dict(id=str(row["id"]), conversation_id=str(row["conversation_id"]), message_id=str(row["assistant_message_id"]),
+        status=STATES[row["status"]], content=content or "", model=row["model"], actual_model=row["actual_model"],
+        cancel_requested=bool(row["cancel_requested"]), attempt_id=str(row["attempt_id"]) if row["attempt_id"] else None,
+        error_code=row["error_code"], error_message=row["error_message"],
+        usage=dict(prompt_tokens=attempt["prompt_tokens"], completion_tokens=attempt["completion_tokens"],
+            cost_amount=str(attempt["cost_amount"]) if attempt["status"] != 1 else None,
+            currency={1: "CNY", 2: "USD"}[attempt["currency"]], pending=attempt["status"] == 1) if attempt else None)
+
+
+@router.get("/runs/{run_id}", summary="读取已有运行和用量，不触发模型")
+async def get_run(run_id: PathId, actor: Employee, session: Database):
+    snapshot = await run_snapshot(session, actor, run_id)
+    await recover_stale(session, actor, int(snapshot["conversation_id"]))
+    return await run_snapshot(session, actor, run_id)
+
+
+@router.post("/runs/{run_id}/stop", summary="停止已有运行；厂商可能已计费，未知用量保留预占")
+async def stop_run(run_id: PathId, actor: Employee, session: Database):
+    snapshot = await run_snapshot(session, actor, run_id)
+    await session.execute(run.update().where(owned(run, actor), run.c.id == run_id, run.c.status.in_([1, 2])).values(
+        cancel_requested=1, **modification(actor)))
+    await session.commit()
+    return {"status": snapshot["status"], "stop_requested": snapshot["status"] in {"created", "running"}}
+
+
+@router.get("/runs/{run_id}/events", summary="订阅已有运行快照；重连和刷新不发起新调用")
+async def run_events(run_id: PathId, actor: Employee, session: Database, request: Request):
+    snapshot = await run_snapshot(session, actor, run_id)
+    await recover_stale(session, actor, int(snapshot["conversation_id"]))
+    await session.rollback()
+
+    async def events():
+        previous = None
+        # 定期重连以重新校验登录和组织状态；浏览器只重新GET本运行。
+        for _ in range(120):
+            if await request.is_disconnected():
+                return
+            async with request.app.state.storage.session_factory() as db:
+                snapshot = await run_snapshot(db, actor, run_id)
+            if snapshot != previous:
+                events_to_send = []
+                if previous is None:
+                    events_to_send.append(("run.started" if snapshot["status"] in {"created", "running"} else "run.snapshot", snapshot))
+                if snapshot["actual_model"] and (previous is None or snapshot["actual_model"] != previous["actual_model"]):
+                    events_to_send.append(("model.selected", snapshot))
+                if snapshot["content"] and (previous is None or snapshot["content"] != previous["content"]):
+                    offset = len(previous["content"]) if previous else 0
+                    events_to_send.append(("message.delta", dict(snapshot, offset=offset, delta=snapshot["content"][offset:])))
+                if snapshot["usage"] and (previous is None or snapshot["usage"] != previous["usage"]):
+                    events_to_send.append(("usage.updated", snapshot))
+                if snapshot["status"] not in {"created", "running"}:
+                    events_to_send.append(("run.completed" if snapshot["status"] == "succeeded" else "run.failed", snapshot))
+                if not events_to_send:
+                    events_to_send.append(("run.snapshot", snapshot))
+                for event, data in events_to_send:
+                    yield f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+                previous = snapshot
+            else:
+                yield ": heartbeat\n\n"
+            if snapshot["status"] not in {"created", "running"}:
+                return
+            await asyncio.sleep(0.5)
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+async def run_task(request, actor, run_id, conversation_id, assistant_id, body):
+    try:
+        await execute_run(request, actor, run_id, conversation_id, assistant_id, body)
+    except Exception:
+        # 存储故障交给过期恢复，不让单个任务终止应用；不记录正文或SQL参数。
+        logging.getLogger(__name__).error("Chat worker persistence failed; run_id=%s", run_id)
+
+
+async def execute_run(request, actor, run_id, conversation_id, assistant_id, body):
+    """后台运行只在提交时创建；SSE断开不取消，显式停止和服务关闭才取消。"""
+    factory = request.app.state.storage.session_factory
+    attempt_id, price, usage = None, None, None
+    content, cancelled, settled = "", False, False
+    state, error_code, error_message = 4, "", ""
+    try:
+        async with factory() as db:
+            flag = await db.scalar(sa.select(run.c.cancel_requested).where(run.c.id == run_id))
+            if flag:
+                cancelled = True
+                raise AppError(409, "chat_cancelled", "已停止生成")
+            # 预占提交与attempt关联不可被取消拆开，之后才启动停止监听。
+            with anyio.CancelScope(shield=True):
+                attempt_id, config, route, price = await reserve(db, actor, None, body, str(UUID(int=run_id)), request)
+                await db.execute(run.update().where(run.c.id == run_id).values(status=2, attempt_id=attempt_id,
+                    actual_model=route["model_code"], **modification(actor)))
+                await db.commit()
+
+        async def monitor(tasks):
+            nonlocal cancelled
+            while True:
+                await asyncio.sleep(0.5)
+                async with factory() as db:
+                    flag = await db.scalar(sa.select(run.c.cancel_requested).where(run.c.id == run_id))
+                    await db.execute(run.update().where(run.c.id == run_id, run.c.status == 2).values(modify_date=now_utc()))
+                    await db.commit()
+                if flag:
+                    cancelled = True
+                    tasks.cancel_scope.cancel()
+                    return
+
+        async with anyio.create_task_group() as tasks:
+            tasks.start_soon(monitor, tasks)
+            try:
+                last_save = time.monotonic()
+                async with aclosing(request.app.state.model_client.stream_messages(config, route["model_code"],
+                    provider_messages(body, route), body.max_tokens)) as chunks:
+                    async for chunk in chunks:
+                        if chunk.usage is not None:
+                            usage = chunk.usage
+                        if chunk.choices and chunk.choices[0].delta.content:
+                            addition = chunk.choices[0].delta.content
+                            if len((content + addition).encode("utf-8")) > 64000:
+                                raise AppError(502, "chat_output_too_large", "模型回答超过文本限制，请核对用量")
+                            content += addition
+                        if time.monotonic() - last_save >= 0.3:
+                            async with factory() as db:
+                                await db.execute(message.update().where(owned(message, actor), message.c.id == assistant_id).values(content=content))
+                                await db.commit()
+                            last_save = time.monotonic()
+                if not content:
+                    raise AppError(502, "empty_model_response", "模型未返回文本，请核对用量")
+                with anyio.CancelScope(shield=True):
+                    async with factory() as db:
+                        await settle_model_usage(db, attempt_id, actor, usage, price, body.max_tokens)
+                    settled = True
+                    state = 3
+            finally:
+                tasks.cancel_scope.cancel()
+        if cancelled and not settled:
+            state, error_code, error_message = 5, "chat_cancelled", "已停止生成；未知用量保留预占，请查看用量记录"
+    except BaseException as error:
+        if isinstance(error, (KeyboardInterrupt, SystemExit)):
+            raise
+        if settled:
+            state = 3
+        elif cancelled:
+            state, error_code, error_message = 5, "chat_cancelled", "已停止生成；请核对用量记录"
+        elif isinstance(error, asyncio.CancelledError):
+            state, error_code, error_message = 6, "chat_worker_interrupted", "服务中断，请核对用量后再决定是否重新生成"
+        else:
+            # TaskGroup会包裹异常；只公开受控AppError，不泄露厂商或SQL错误正文。
+            cause = error
+            while isinstance(cause, BaseExceptionGroup) and cause.exceptions:
+                cause = cause.exceptions[0]
+            error_code = cause.code if isinstance(cause, AppError) else "chat_generation_failed"
+            error_message = cause.message if isinstance(cause, AppError) else "生成失败，请核对用量后再决定是否重新生成"
+    finally:
+        with anyio.CancelScope(shield=True):
+            async with factory() as db:
+                if attempt_id and not settled:
+                    await record_invocation_failure(db, request, attempt_id, actor,
+                        AppError(502, error_code or "chat_interrupted", error_message), price, usage, undispatched=True)
+                await require_conversation(db, actor, conversation_id, locked=True)
+                await db.execute(message.update().where(message.c.id == assistant_id).values(
+                    content=content, in_context=1 if state == 3 else 0, **modification(actor)))
+                await db.execute(run.update().where(run.c.id == run_id).values(status=state,
+                    attempt_id=attempt_id or 0, error_code=error_code, error_message=error_message, **modification(actor)))
+                await db.execute(conversation.update().where(conversation.c.id == conversation_id,
+                    conversation.c.active_run_id == run_id).values(active_run_id=0, **modification(actor)))
+                await db.commit()

@@ -14,7 +14,7 @@ const icons = { dashboard: LayoutDashboard, boxes: Boxes, users: Users, building
 export const Layout = defineComponent(() => {
     const { user, signOut } = toRefs(useAuth());
     const route = useRoute();
-    const pathname = computed(() => route.path);
+    const pathname = computed(() => typeof route.meta.menuPath === 'string' ? route.meta.menuPath : route.path);
     const router = useRouter();
     const leaving = ref(false);
     const error = ref<unknown>(null);
@@ -48,7 +48,7 @@ export const Layout = defineComponent(() => {
             .then(data => {
                 if (!controller.signal.aborted) {
                     closedGroups.value = data.filter(item => item.kind !== 2).map(item => item.id);
-                    menuData.value = data;
+                    menuData.value = data.filter(item => item.kind !== 2 || !router.resolve(item.path).matched.some(record => record.redirect));
                 }
             })
             .catch(failure => { if (!controller.signal.aborted) menuError.value = failure; })
@@ -166,7 +166,7 @@ export const Layout = defineComponent(() => {
                 </span>}
             </span>;
         })}</div></nav>
-            <main id="main-content" tabindex={-1} class="app-main"><ErrorNotice error={error.value} />{menuLoading.value ? <p role="status" class="p-4">正在加载工作空间…</p> : menuError.value ? <ErrorNotice error={menuError.value} /> : current.value ? <RouterView /> : <div class="ui-panel p-6"><p class="mb-3">当前角色未配置此页面菜单，或菜单已隐藏、停用。</p><RouterLink to={homePath.value} class="ui-button ui-button--secondary">返回首页</RouterLink></div>}</main>
+            <main id="main-content" tabindex={-1} class={['app-main', pathname.value === '/chat' && 'app-main--chat']}><ErrorNotice error={error.value} />{menuLoading.value ? <p role="status" class="p-4">正在加载工作空间…</p> : menuError.value ? <ErrorNotice error={menuError.value} /> : current.value ? <RouterView /> : <div class="ui-panel p-6"><p class="mb-3">当前角色未配置此页面菜单，或菜单已隐藏、停用。</p><RouterLink to={homePath.value} class="ui-button ui-button--secondary">返回首页</RouterLink></div>}</main>
         </div>
     </div>;
     };

@@ -5,9 +5,9 @@ from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from blm_ai_platform.platform_gateway.access_schemas import Money, Currency, VersionInput
+from blm_ai_platform.platform_gateway.access_schemas import Money, BudgetMoney, Currency, VersionInput
 
 
 class KeyInput(VersionInput):
@@ -27,7 +27,7 @@ class SubjectBudgetInput(VersionInput):
     scope: Literal[2, 3]
     subject_id: int = Field(gt=0, le=2**63 - 1)
     currency: Currency
-    monthly_limit: Money
+    monthly_limit: BudgetMoney
     status: Literal[0, 1]
     reason: str = Field(min_length=1, max_length=2000)
 
@@ -36,7 +36,7 @@ class PriceInput(VersionInput):
     currency: Currency
     input_per_million: Money
     output_per_million: Money
-    reserve_per_call: Money
+    reserve_per_call: Decimal = Field(default=Decimal("0"), ge=0, max_digits=24, decimal_places=6)
     max_output_tokens: int = Field(ge=1, le=8192)
     status: Literal[0, 1]
     source: str = Field(min_length=1, max_length=1000)
@@ -48,19 +48,25 @@ class TextMessage(BaseModel):
     content: str = Field(min_length=1, max_length=16000)
 
 
+class StreamOptions(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    include_usage: bool = False
+
+
 class CompletionInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
     model: str = Field(min_length=1, max_length=64, pattern=r"^[a-z0-9][a-z0-9-]*$")
     messages: list[TextMessage] = Field(min_length=1, max_length=32)
     max_tokens: int = Field(ge=1, le=8192)
-    stream: Literal[False] = False
+    stream: bool = False
     n: Literal[1] = 1
+    stream_options: StreamOptions | None = None
 
     @field_validator("stream", "n", mode="before")
     @classmethod
     def literal_types(cls, value, info):
         if info.field_name == "stream" and type(value) is not bool:
-            raise ValueError("stream必须为布尔值false")
+            raise ValueError("stream必须为布尔值")
         if info.field_name == "n" and type(value) is not int:
             raise ValueError("n必须为整数1")
         return value
@@ -71,6 +77,12 @@ class CompletionInput(BaseModel):
         if sum(len(item.content.encode("utf-8")) for item in value) > 32000:
             raise ValueError("文本输入不得超过32000字节")
         return value
+
+    @model_validator(mode="after")
+    def streaming_options(self):
+        if self.stream_options is not None and not self.stream:
+            raise ValueError("stream_options仅用于流式调用")
+        return self
 
 
 class ReconcileInput(VersionInput):

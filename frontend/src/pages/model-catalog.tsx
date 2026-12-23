@@ -10,6 +10,7 @@ import type { ModelCurrency, ModelProduct, Paged } from '../lib/api';
 
 export const ModelCatalogPage = defineComponent(() => {
     const page = ref(1);
+    const policy = ref<import('../lib/api').BudgetCurrency | null>(null);
     const data = ref<Paged<ModelProduct> | null>(null);
     const selected = ref<ModelProduct | null>(null);
     const loading = ref(false);
@@ -22,7 +23,7 @@ export const ModelCatalogPage = defineComponent(() => {
         active.value?.abort();
         const controller = new AbortController(); active.value = controller;
         loading.value = true; error.value = null; data.value = null;
-        try { const result = await api.modelCatalog(page.value, controller.signal); if (!controller.signal.aborted) data.value = result; }
+        try { const [result, config] = await Promise.all([api.modelCatalog(page.value, controller.signal), api.budgetCurrency(controller.signal)]); if (!controller.signal.aborted) { data.value = result; policy.value = config; } }
         catch (failure) { if (!controller.signal.aborted) error.value = failure; }
         finally { if (!controller.signal.aborted) loading.value = false; }
     };
@@ -57,8 +58,8 @@ export const ModelCatalogPage = defineComponent(() => {
         {selected.value?.route && <Modal title={`申请使用 · ${selected.value.name}`} busy={pending.value} error={error.value} onClose={() => selected.value = null}>
             <RouteDetails route={selected.value.route} />
             <form onSubmit={event => void submit(event)} class="mt-4"><fieldset disabled={pending.value} class="grid gap-4 md:grid-cols-2">
-                <Field label="申请月度金额" name="budget" inputmode="decimal" pattern="[0-9]+(\.[0-9]{1,6})?" required maxlength={25} placeholder="请输入大于0的金额" hint="按月金额上限，最多6位小数；不是预充值余额" />
-                <div><label for="apply-currency" class="ui-field-label">币种</label><select id="apply-currency" name="currency" class="ui-select"><option value="CNY">CNY · 人民币</option><option value="USD">USD · 美元</option></select></div>
+                <Field label="申请月度金额" name="budget" inputmode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" required maxlength={25} placeholder="请输入大于0的金额" hint="按月金额上限，最多2位小数；不是预充值余额" />
+                <div><label for="apply-currency" class="ui-field-label">币种</label><select id="apply-currency" name="currency" class="ui-select"><option value={policy.value?.currency}>{policy.value?.currency} · 统一预算币种</option></select></div>
                 <Field label="有效期至（当日结束）" name="until" type="date" min={inputDate(new Date().toISOString())} required />
                 <Field label="预计使用量" name="usage" required maxlength={1000} placeholder="例如：每天约20次文档或代码辅助" />
                 <div class="md:col-span-2"><label for="apply-reason" class="ui-field-label">使用用途</label><textarea id="apply-reason" name="reason" class="ui-textarea" maxlength={2000} required placeholder="请说明工作场景及使用目的" /></div>

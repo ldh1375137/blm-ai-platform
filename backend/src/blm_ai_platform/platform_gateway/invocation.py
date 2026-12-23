@@ -1,6 +1,7 @@
-"""个人Key及非流式文本网关，受当前身份、固定授权与四层预算共同约束"""
+"""个人Key及模型网关；超管共用公司预算，普通员工校验四层预算"""
 
 import asyncio
+from contextlib import aclosing
 import hashlib
 import hmac
 import json
@@ -15,6 +16,7 @@ from uuid import UUID, uuid4
 import anyio
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy.dialects.mysql import insert
 
@@ -24,6 +26,7 @@ from blm_ai_platform.platform_gateway.access import (
 )
 from blm_ai_platform.platform_gateway.access_models import company_budget, grant_budget, model_grant, model_product, model_route
 from blm_ai_platform.platform_gateway.access_schemas import RevokeInput, VersionInput
+from blm_ai_platform.platform_gateway.currency import load_currency, exchange_multiplier, converted_amount, currency_in_use
 from blm_ai_platform.platform_gateway.credentials import decrypt_credential, encrypt_credential
 from blm_ai_platform.platform_gateway.invocation_models import (
     key_account, key_command, price_rule, quota_bucket, subject_budget, usage_attempt, virtual_key,
@@ -238,16 +241,34 @@ async def admin_revoke_key(user_id: PathId, body: RevokeInput, actor: Administra
 
 
 @router.get("/admin/invocation-budgets", summary="平台管理员查看部门及员工跨模型月度预算")
-async def list_subject_budgets(actor: Administrator, session: Database, page: Page = 1):
+async def list_subject_budgets(actor: Administrator, session: Database, request: Request, response: Response, page: Page = 1):
+    response.headers["Cache-Control"] = "no-store"
     rows = (await session.execute(sa.select(subject_budget).where(common_filter(subject_budget))
         .order_by(subject_budget.c.id.desc()).offset((page - 1) * 20).limit(20))).mappings().all()
+    cookie = request.cookies.get(session_cookie_name(request.app.state.settings.environment), "")
+    names = await request.app.state.internal_client.get_budget_subjects(SecretStr(cookie),
+        [row["subject_id"] for row in rows if row["scope"] == 3],
+        [row["subject_id"] for row in rows if row["scope"] == 2]) if rows else {}
     return dict(items=[dict(id=str(row["id"]), scope=row["scope"], subject_id=str(row["subject_id"]),
+        subject_name=names.get("departments" if row["scope"] == 2 else "users", {}).get(str(row["subject_id"]), ""),
         currency={1: "CNY", 2: "USD"}[row["currency"]], monthly_limit=str(row["monthly_limit"]),
         status=row["status"], version=row["lock_version"]) for row in rows], page=page)
 
 
+@router.get("/budget-currency", summary="读取统一预算币种及自动获取的ECB最新参考汇率")
+async def read_budget_currency(actor: Employee, session: Database, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    policy = await load_currency(session)
+    return dict(currency={1: "CNY", 2: "USD"}[policy["currency"]], usd_cny=str(policy["usd_cny"]),
+        source=policy["source"], version=policy["lock_version"], currency_locked=await currency_in_use(session),
+        rate_date=policy["rate_date"], fetched_at=policy["fetched_at"], rate_available=policy["rate_available"])
+
+
 @router.put("/admin/invocation-budgets", summary="显式设置部门或员工跨模型上限，不重置历史用量")
 async def save_subject_budget(body: SubjectBudgetInput, actor: Administrator, session: Database, request: Request):
+    policy = await load_currency(session, locked=True)
+    if CURRENCIES[body.currency] != policy["currency"]:
+        raise AppError(422, "budget_currency_mismatch", "部门和员工预算必须使用统一预算币种")
     if body.scope == 3:
         await request.app.state.internal_client.get_key_principal(body.subject_id)
     code = CURRENCIES[body.currency]
@@ -279,7 +300,7 @@ async def list_prices(actor: Administrator, session: Database, page: Page = 1):
         version=row["lock_version"]) for row in rows], page=page)
 
 
-@router.put("/admin/invocation-prices/{route_id}", summary="设置路由估算费率和保守预占；历史调用保留旧费率快照")
+@router.put("/admin/invocation-prices/{route_id}", summary="设置路由估算费率；调用前自动计算冻结金额，历史调用保留旧快照")
 async def save_price(route_id: PathId, body: PriceInput, actor: Administrator, session: Database, request: Request):
     route = (await session.execute(sa.select(model_route).where(
         common_filter(model_route), model_route.c.id == route_id,
@@ -300,7 +321,7 @@ async def save_price(route_id: PathId, body: PriceInput, actor: Administrator, s
         raise AppError(409, "price_changed", "费率已变化，请刷新")
     await session.execute(price_rule.update().where(price_rule.c.id == row["id"]).values(
         currency=CURRENCIES[body.currency], input_per_million=body.input_per_million,
-        output_per_million=body.output_per_million, reserve_per_call=body.reserve_per_call,
+        output_per_million=body.output_per_million, reserve_per_call=0,
         max_output_tokens=body.max_output_tokens, status=body.status, source=body.source, **modification(actor),
     ))
     await audit(session, request, actor, "invocation:price", row["id"], body.model_dump(mode="json"))
@@ -309,6 +330,22 @@ async def save_price(route_id: PathId, body: PriceInput, actor: Administrator, s
 
 
 async def resolve_grant(session, actor, product, *, locked=False):
+    if actor.admin:
+        route = (await session.execute(sa.select(model_route).where(
+            common_filter(model_route), model_route.c.id == product["published_route_id"],
+            model_route.c.product_id == product["id"],
+        ))).mappings().one_or_none()
+        if product["status"] != 1 or route is None:
+            raise AppError(403, "model_not_authorized", "模型已停用或尚未发布")
+        source = await resource_snapshot(session, route["resource_id"], locked=locked)
+        if not route_matches(route, source):
+            raise AppError(403, "model_not_authorized", "模型部署已变化，请重新发布")
+        price = (await session.execute(sa.select(price_rule).where(
+            common_filter(price_rule), price_rule.c.route_id == route["id"], price_rule.c.status == 1,
+        ))).mappings().one_or_none()
+        if price is None:
+            raise AppError(403, "price_not_configured", "模型费率未配置或已停用")
+        return dict(id=0, currency=(await load_currency(session))["currency"]), route
     statement = sa.select(model_grant, grant_budget.c.currency, grant_budget.c.monthly_limit).select_from(
         model_grant.join(grant_budget, model_grant.c.id == grant_budget.c.grant_id)).where(
         common_filter(model_grant), common_filter(grant_budget), model_grant.c.user_id == int(actor.id),
@@ -330,17 +367,22 @@ async def resolve_grant(session, actor, product, *, locked=False):
 
 
 async def budget_limits(session, actor, product, grant, *, locked=False):
+    policy = await load_currency(session, locked=locked)
+    if grant["currency"] != policy["currency"]:
+        raise AppError(403, "budget_currency_mismatch", "模型授权币种与统一预算币种不一致，请重新申请")
     statements = [sa.select(company_budget).where(common_filter(company_budget), company_budget.c.currency == grant["currency"])]
-    for scope, subject in ((2, int(actor.department_id)), (3, int(actor.id))):
-        statements.append(sa.select(subject_budget).where(common_filter(subject_budget), subject_budget.c.scope == scope,
-                          subject_budget.c.subject_id == subject, subject_budget.c.currency == grant["currency"]))
+    if not actor.admin:
+        for scope, subject in ((2, int(actor.department_id)), (3, int(actor.id))):
+            statements.append(sa.select(subject_budget).where(common_filter(subject_budget), subject_budget.c.scope == scope,
+                              subject_budget.c.subject_id == subject, subject_budget.c.currency == grant["currency"]))
     limits = []
     for statement in statements:
         row = (await session.execute(statement.with_for_update() if locked else statement)).mappings().one_or_none()
         if row is None or row["status"] != 1 or row["monthly_limit"] <= 0:
-            raise AppError(403, "budget_not_configured", "公司、当前部门或员工同币种预算未配置或已停用")
+            raise AppError(403, "budget_not_configured", "公司同币种预算未配置或已停用" if actor.admin else "公司、当前部门或员工同币种预算未配置或已停用")
         limits.append(row["monthly_limit"])
-    limits.append(grant["monthly_limit"])
+    if not actor.admin:
+        limits.append(grant["monthly_limit"])
     return limits
 
 
@@ -356,8 +398,8 @@ async def key_test_context(actor: Employee, session: Database, response: Respons
     grant, route = await resolve_grant(session, actor, product)
     limits = await budget_limits(session, actor, product, grant)
     price = (await session.execute(sa.select(price_rule).where(common_filter(price_rule),
-        price_rule.c.route_id == route["id"], price_rule.c.currency == grant["currency"],
-        price_rule.c.status == 1, price_rule.c.reserve_per_call > 0,
+        price_rule.c.route_id == route["id"],
+        price_rule.c.status == 1,
     ))).mappings().one_or_none()
     if price is None or price["max_output_tokens"] < 1:
         raise AppError(403, "price_or_output_limit", "路由费率未配置、已停用或输出上限不可用")
@@ -367,7 +409,7 @@ async def key_test_context(actor: Employee, session: Database, response: Respons
         raise AppError(403, "unsupported_model_mode", "当前仅开放明确关闭思考的文本资源")
     period = datetime.now(timezone(timedelta(hours=8))).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     period = period.astimezone(UTC).replace(tzinfo=None)
-    scopes = [(1, 0, 0), (2, int(actor.department_id), 0), (3, int(actor.id), 0), (4, int(actor.id), product["id"])]
+    scopes = [(1, 0, 0)] if actor.admin else [(1, 0, 0), (2, int(actor.department_id), 0), (3, int(actor.id), 0), (4, int(actor.id), product["id"])]
     remaining = []
     for (scope, subject, product_id), limit in zip(scopes, limits):
         bucket = (await session.execute(sa.select(quota_bucket).where(common_filter(quota_bucket),
@@ -376,7 +418,11 @@ async def key_test_context(actor: Employee, session: Database, response: Respons
             quota_bucket.c.period_start == period,
         ))).mappings().one_or_none()
         remaining.append(max(Decimal(0), limit - bucket["used_amount"] - bucket["reserved_amount"]) if bucket else limit)
-    return dict(remaining_amount=str(min(remaining)), reserve_per_call=str(price["reserve_per_call"]),
+    test_body = CompletionInput(model=model, messages=[{"role": "user", "content": "请回复 OK"}],
+                                max_tokens=min(32, price["max_output_tokens"]))
+    amount = converted_amount(automatic_reservation(provider_messages(test_body, route), test_body.max_tokens, price),
+        exchange_multiplier(await load_currency(session), price["currency"]))
+    return dict(remaining_amount=str(min(remaining)), reserve_per_call=str(amount),
                 currency={1: "CNY", 2: "USD"}[grant["currency"]], max_tokens=min(32, price["max_output_tokens"]))
 
 
@@ -392,14 +438,16 @@ async def available_models(identity: KeyIdentity, session: Database, response: R
             grant, route = await resolve_grant(session, actor, product)
             await budget_limits(session, actor, product, grant)
             price = (await session.execute(sa.select(price_rule).where(common_filter(price_rule),
-                price_rule.c.route_id == route["id"], price_rule.c.currency == grant["currency"], price_rule.c.status == 1,
-                price_rule.c.reserve_per_call > 0))).mappings().one_or_none()
+                price_rule.c.route_id == route["id"],  price_rule.c.status == 1,
+                price_rule.c.max_output_tokens > 0))).mappings().one_or_none()
             mode = await session.scalar(sa.select(model_resource.c.thinking_mode).where(
                 common_filter(model_resource), model_resource.c.id == route["resource_id"]))
+            if price:
+                exchange_multiplier(await load_currency(session), price["currency"])
             if price and mode == 2:
                 result.append(dict(id=product["code"], object="model", created=0, owned_by="blm"))
         except AppError as error:
-            if error.status_code not in {403, 409}:
+            if error.status_code not in {403, 409} and error.code != "exchange_rate_unavailable":
                 raise
     return dict(object="list", data=result)
 
@@ -412,12 +460,13 @@ async def reserve(session, actor, key, body, request_key, request):
         raise AppError(403, "model_not_authorized", "模型不可用或未获授权")
     await session.rollback()
     account = await lock_key_account(session, actor)
-    current = (await session.execute(sa.select(virtual_key).where(
-        common_filter(virtual_key), virtual_key.c.id == key["id"], virtual_key.c.status == 1,
-        virtual_key.c.valid_until > now_utc(),
-    ).with_for_update())).mappings().one_or_none()
-    if not current or account["primary_key_id"] != key["id"]:
-        raise AppError(401, "invalid_virtual_key", "个人Key已失效")
+    if key is not None:
+        current = (await session.execute(sa.select(virtual_key).where(
+            common_filter(virtual_key), virtual_key.c.id == key["id"], virtual_key.c.status == 1,
+            virtual_key.c.valid_until > now_utc(),
+        ).with_for_update())).mappings().one_or_none()
+        if not current or account["primary_key_id"] != key["id"]:
+            raise AppError(401, "invalid_virtual_key", "个人Key已失效")
     product = await lock_product(session, product["id"])
     previous = await session.scalar(sa.select(usage_attempt.c.id).where(common_filter(usage_attempt),
         usage_attempt.c.user_id == int(actor.id), usage_attempt.c.request_key == request_key))
@@ -430,12 +479,15 @@ async def reserve(session, actor, key, body, request_key, request):
     if inflight or recent >= 30:
         raise AppError(429, "invocation_rate_limited", "每位员工最多一个进行中请求，每分钟最多30次；未决请求请先核对")
     grant, route = await resolve_grant(session, actor, product, locked=True)
+    messages = provider_messages(body, route)
+    if len(messages) > 32 or sum(len(item["content"].encode("utf-8")) for item in messages) > 32000:
+        raise AppError(422, "model_context_too_large", "包含模型系统提示词后，输入不得超过32条消息或32000字节，请缩短输入或新建会话")
     price = (await session.execute(sa.select(price_rule).where(common_filter(price_rule),
         price_rule.c.route_id == route["id"], price_rule.c.status == 1,
-        price_rule.c.currency == grant["currency"], price_rule.c.reserve_per_call > 0,
+
     ).with_for_update())).mappings().one_or_none()
     if price is None or body.max_tokens > price["max_output_tokens"]:
-        raise AppError(403, "price_or_output_limit", "路由费率未配置、已停用、币种不一致或输出超过上限")
+        raise AppError(403, "price_or_output_limit", "路由费率未配置、已停用或输出超过上限")
     resource = (await session.execute(sa.select(model_resource).where(
         common_filter(model_resource), model_resource.c.id == route["resource_id"]).with_for_update())).mappings().one()
     if resource["thinking_mode"] != 2:
@@ -455,8 +507,11 @@ async def reserve(session, actor, key, body, request_key, request):
     period = datetime.now(timezone(timedelta(hours=8))).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     period = period.astimezone(UTC).replace(tzinfo=None)
     bucket_ids = []
-    scopes = [(1, 0, 0), (2, int(actor.department_id), 0), (3, int(actor.id), 0), (4, int(actor.id), product["id"])]
-    amount = price["reserve_per_call"]
+    scopes = [(1, 0, 0)] if actor.admin else [(1, 0, 0), (2, int(actor.department_id), 0), (3, int(actor.id), 0), (4, int(actor.id), product["id"])]
+    policy = await load_currency(session, locked=True)
+    multiplier = exchange_multiplier(policy, price["currency"])
+    source_amount = automatic_reservation(messages, body.max_tokens, price)
+    amount = converted_amount(source_amount, multiplier)
     for (scope, subject, product_id), limit in zip(scopes, limits):
         await session.execute(insert(quota_bucket).values(id=identifier(), scope=scope, subject_id=subject,
             product_id=product_id, currency=grant["currency"], period_start=period, **author(actor))
@@ -466,19 +521,24 @@ async def reserve(session, actor, key, body, request_key, request):
             quota_bucket.c.currency == grant["currency"], quota_bucket.c.period_start == period,
         ).with_for_update())).mappings().one()
         if bucket["used_amount"] + bucket["reserved_amount"] + amount > limit:
-            raise AppError(429, "monthly_budget_exceeded", "公司、部门、个人或模型当月可用预算不足")
+            raise AppError(429, "monthly_budget_exceeded", "公司当月可用预算不足" if actor.admin else "公司、部门、个人或模型当月可用预算不足")
         await session.execute(quota_bucket.update().where(quota_bucket.c.id == bucket["id"]).values(
             reserved_amount=quota_bucket.c.reserved_amount + amount, **modification(actor)))
         bucket_ids.append(bucket["id"])
     attempt_id = identifier()
     snapshot = dict(id=str(price["id"]), version=price["lock_version"], input_per_million=str(price["input_per_million"]),
-        output_per_million=str(price["output_per_million"]), source=price["source"], basis="conservative_input_output_estimate")
+        output_per_million=str(price["output_per_million"]), source=price["source"], basis="conservative_input_output_estimate",
+        reservation_basis="utf8_bytes_plus_message_overhead_and_output_limit",
+        exchange=dict(source_currency=price["currency"], currency=grant["currency"], multiplier=str(multiplier),
+            usd_cny=str(policy["usd_cny"]), version=policy["lock_version"], source=policy["source"],
+            rate_date=policy["rate_date"], fetched_at=policy["fetched_at"]))
     await session.execute(usage_attempt.insert().values(id=attempt_id, user_id=int(actor.id),
-        department_id=int(actor.department_id), key_id=key["id"], product_id=product["id"], grant_id=grant["id"],
+        department_id=int(actor.department_id), key_id=key["id"] if key else 0, product_id=product["id"], grant_id=grant["id"],
         route_id=route["id"], request_key=request_key,
         payload_digest=hashlib.sha256(json.dumps(body.model_dump(), sort_keys=True, ensure_ascii=False).encode()).hexdigest(),
         request_id=get_request_context(request).request_id, currency=grant["currency"], period_start=period,
-        reserved_amount=amount, price_snapshot=snapshot, bucket_ids=bucket_ids, **author(actor)))
+        reserved_amount=amount, source_currency=price["currency"], source_reserved_amount=source_amount,
+        price_snapshot=snapshot, bucket_ids=bucket_ids, **author(actor)))
     await session.commit()
     return attempt_id, connection, route, snapshot
 
@@ -488,6 +548,7 @@ async def settle(session, attempt_id, actor, cost, *, usage=None, manual=False):
         usage_attempt.c.id == attempt_id).with_for_update())).mappings().one()
     if row["status"] != 1:
         raise AppError(409, "attempt_already_settled", "调用已结算，不可重复扣减")
+    budget_cost = converted_amount(cost, (row["price_snapshot"] or {}).get("exchange", {}).get("multiplier", "1"))
     for bucket_id in row["bucket_ids"]:
         bucket = (await session.execute(sa.select(quota_bucket).where(common_filter(quota_bucket),
             quota_bucket.c.id == bucket_id).with_for_update())).mappings().one()
@@ -495,15 +556,15 @@ async def settle(session, attempt_id, actor, cost, *, usage=None, manual=False):
             raise AppError(409, "reservation_inconsistent", "预算预占不一致，需核对")
         await session.execute(quota_bucket.update().where(quota_bucket.c.id == bucket_id).values(
             reserved_amount=quota_bucket.c.reserved_amount - row["reserved_amount"],
-            used_amount=quota_bucket.c.used_amount + cost, **modification(actor)))
-    values = dict(status=3 if manual else 2, cost_amount=cost, **modification(actor))
+            used_amount=quota_bucket.c.used_amount + budget_cost, **modification(actor)))
+    values = dict(status=3 if manual else 2, cost_amount=budget_cost, source_cost_amount=cost, **modification(actor))
     if usage:
         values.update(prompt_tokens=usage.prompt_tokens, completion_tokens=usage.completion_tokens)
     await session.execute(usage_attempt.update().where(usage_attempt.c.id == attempt_id).values(**values))
     return row
 
 
-@compat_router.post("/chat/completions", summary="个人Key非流式纯文本调用；必须提供Idempotency-Key UUID，不支持工具、图片、流式")
+@compat_router.post("/chat/completions", summary="个人Key纯文本调用，支持SSE；必须提供Idempotency-Key UUID，不支持工具、图片")
 async def completion(body: CompletionInput, identity: KeyIdentity, session: Database, request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
     actor, key = identity
@@ -513,38 +574,18 @@ async def completion(body: CompletionInput, identity: KeyIdentity, session: Data
         raise AppError(422, "idempotency_key_required", "必须提供Idempotency-Key UUID；超时不可自动换键重试") from None
     attempt_id, config, route, price = await reserve(session, actor, key, body, request_key, request)
     response.headers["X-BLM-Attempt-ID"] = str(attempt_id)
+    if body.stream:
+        return CompletionStreamResponse(request, actor, body, attempt_id, config, route, price)
     usage = None
     try:
         result = await request.app.state.model_client.complete_messages(
-            config, route["model_code"], [message.model_dump() for message in body.messages], body.max_tokens,
+            config, route["model_code"], provider_messages(body, route), body.max_tokens,
         )
         usage = result.usage
-        if usage.total_tokens != usage.prompt_tokens + usage.completion_tokens or usage.completion_tokens > body.max_tokens:
-            raise AppError(502, "invalid_model_usage", "用量不符合请求约束，已保留预占等待核对")
-        cost = ((Decimal(usage.prompt_tokens) * Decimal(price["input_per_million"]) +
-                 Decimal(usage.completion_tokens) * Decimal(price["output_per_million"])) / Decimal(1000000))
-        cost = cost.quantize(Decimal("0.000001"), rounding=ROUND_UP)
-        row = (await session.execute(sa.select(usage_attempt).where(usage_attempt.c.id == attempt_id))).mappings().one()
-        if cost > row["reserved_amount"]:
-            raise AppError(502, "reservation_bound_exceeded", "估算成本超过保守预占，需管理员核对并调整预占规则")
         with anyio.CancelScope(shield=True):
-            await settle(session, attempt_id, actor, cost, usage=usage)
-            await session.commit()
+            row, cost = await settle_model_usage(session, attempt_id, actor, usage, price, body.max_tokens)
     except (Exception, asyncio.CancelledError) as error:
-        with anyio.CancelScope(shield=True):
-            await session.rollback()
-            values = dict(error_code=error.code if isinstance(error, AppError) else "invocation_interrupted",
-                          **modification(actor))
-            if usage is not None:
-                values.update(prompt_tokens=usage.prompt_tokens, completion_tokens=usage.completion_tokens)
-            await session.execute(usage_attempt.update().where(usage_attempt.c.id == attempt_id,
-                usage_attempt.c.status == 1).values(**values))
-            if isinstance(error, AppError) and error.code == "reservation_bound_exceeded":
-                await session.execute(price_rule.update().where(price_rule.c.id == int(price["id"]),
-                    price_rule.c.lock_version == price["version"]).values(status=0, **modification(actor)))
-                await audit(session, request, actor, "invocation:price-suspended", int(price["id"]),
-                            {"attempt_id": str(attempt_id), "reason": "reservation_bound_exceeded"})
-            await session.commit()
+        await record_invocation_failure(session, request, attempt_id, actor, error, price, usage)
         raise
     response.headers["X-BLM-Estimated-Cost"] = str(cost)
     response.headers["X-BLM-Currency"] = {1: "CNY", 2: "USD"}[row["currency"]]
@@ -555,7 +596,7 @@ async def completion(body: CompletionInput, identity: KeyIdentity, session: Data
 
 @compat_router.post("/responses", summary="Responses尚未接入，明确拒绝，不宣称支持Codex")
 async def unsupported_responses(identity: KeyIdentity):
-    raise AppError(501, "responses_not_available", "当前仅支持非流式纯文本Chat Completions，尚未支持Responses")
+    raise AppError(501, "responses_not_available", "当前仅支持纯文本Chat Completions，尚未支持Responses")
 
 
 def usage_conditions(actor, *, admin, department_ids=None, days=None, currency=None):
@@ -627,7 +668,9 @@ async def usage_page(actor, session, page, *, admin, department_ids=None, days=N
         product_id=str(row["product_id"]), route_id=str(row["route_id"]), request_key=row["request_key"],
         status={1: "pending_reconciliation", 2: "settled", 3: "reconciled"}[row["status"]],
         currency={1: "CNY", 2: "USD"}[row["currency"]], reserved_amount=str(row["reserved_amount"]),
-        cost_amount=str(row["cost_amount"]), prompt_tokens=row["prompt_tokens"], completion_tokens=row["completion_tokens"],
+        cost_amount=str(row["cost_amount"]), source_currency={1: "CNY", 2: "USD"}[row["source_currency"]],
+        source_cost_amount=str(row["source_cost_amount"]), source_reserved_amount=str(row["source_reserved_amount"]),
+        exchange=(row["price_snapshot"] or {}).get("exchange"), prompt_tokens=row["prompt_tokens"], completion_tokens=row["completion_tokens"],
         error_code=row["error_code"], version=row["lock_version"], created_at=iso_date(row["create_date"])) for row in rows],
         total=total, page=page, page_size=20)
 
@@ -666,3 +709,145 @@ async def reconcile(attempt_id: PathId, body: ReconcileInput, actor: Administrat
     await audit(session, request, actor, "invocation:reconcile", attempt_id, body.model_dump(mode="json"))
     await session.commit()
     return {"status": "reconciled"}
+
+
+async def settle_model_usage(session, attempt_id, actor, usage, price, max_tokens):
+    """流式与非流式共用用量约束、费率快照和原预算桶结算"""
+    if usage is None or usage.total_tokens != usage.prompt_tokens + usage.completion_tokens or usage.completion_tokens > max_tokens:
+        raise AppError(502, "invalid_model_usage", "用量不符合请求约束，已保留预占等待核对")
+    cost = ((Decimal(usage.prompt_tokens) * Decimal(price["input_per_million"]) +
+             Decimal(usage.completion_tokens) * Decimal(price["output_per_million"])) / Decimal(1000000))
+    cost = cost.quantize(Decimal("0.000001"), rounding=ROUND_UP)
+    row = (await session.execute(sa.select(usage_attempt).where(usage_attempt.c.id == attempt_id))).mappings().one()
+    if cost > row["source_reserved_amount"]:
+        raise AppError(502, "reservation_bound_exceeded", "估算成本超过自动冻结金额，需管理员核对厂商用量及费率")
+    await settle(session, attempt_id, actor, cost, usage=usage)
+    await session.commit()
+    return row, converted_amount(cost, (row["price_snapshot"] or {}).get("exchange", {}).get("multiplier", "1"))
+
+
+async def record_invocation_failure(session, request, attempt_id, actor, error, price, usage=None, *, undispatched=False):
+    """保留不确定费用；仅流式确认未建立厂商连接时允许零费用释放预占"""
+    with anyio.CancelScope(shield=True):
+        await session.rollback()
+        code = error.code if isinstance(error, AppError) else "invocation_interrupted"
+        values = dict(error_code=code, **modification(actor))
+        if usage is not None:
+            values.update(prompt_tokens=usage.prompt_tokens, completion_tokens=usage.completion_tokens)
+        result = await session.execute(usage_attempt.update().where(usage_attempt.c.id == attempt_id,
+            usage_attempt.c.status == 1).values(**values))
+        if result.rowcount and undispatched and code in {"model_not_dispatched", "model_endpoint_invalid"}:
+            await settle(session, attempt_id, actor, Decimal(0))
+        if result.rowcount and code == "reservation_bound_exceeded":
+            await session.execute(price_rule.update().where(price_rule.c.id == int(price["id"]),
+                price_rule.c.lock_version == price["version"]).values(status=0, **modification(actor)))
+            await audit(session, request, actor, "invocation:price-suspended", int(price["id"]),
+                        {"attempt_id": str(attempt_id), "reason": "reservation_bound_exceeded"})
+        await session.commit()
+
+
+class CompletionStreamResponse(StreamingResponse):
+    """在断开或发送失败时关闭厂商流并独立记账，避免依赖请求会话的清理时机"""
+
+    def __init__(self, request, actor, body, attempt_id, config, route, price):
+        self.request = request
+        self.actor = actor
+        self.input = body
+        self.attempt_id = attempt_id
+        self.config = config
+        self.route = route
+        self.price = price
+        self.usage = None
+        self.started = False
+        self.finalized = False
+        self.created = int(time.time())
+        super().__init__(self.events(), media_type="text/event-stream", headers={
+            "Cache-Control": "no-store", "X-Accel-Buffering": "no", "X-BLM-Attempt-ID": str(attempt_id),
+        })
+
+    async def __call__(self, scope, receive, send):
+        try:
+            # 同时监听断开，客户端取消后不继续等待上游生成或超时
+            async with anyio.create_task_group() as tasks:
+                async def stream():
+                    try:
+                        await self.stream_response(send)
+                    except OSError:
+                        pass
+                    finally:
+                        tasks.cancel_scope.cancel()
+
+                tasks.start_soon(stream)
+                await self.listen_for_disconnect(receive)
+                tasks.cancel_scope.cancel()
+        finally:
+            with anyio.CancelScope(shield=True):
+                try:
+                    await self.body_iterator.aclose()
+                finally:
+                    if not self.finalized:
+                        code = "invocation_interrupted" if self.started else "model_not_dispatched"
+                        await self.record_failure(AppError(499, code,
+                            "客户端取消或连接中断，已保留预占等待核对"))
+
+    def chunk(self, choices, usage=None):
+        value = dict(id="chatcmpl-blm-" + str(self.attempt_id), object="chat.completion.chunk",
+                     created=self.created, model=self.input.model, choices=choices)
+        if self.input.stream_options and self.input.stream_options.include_usage:
+            value["usage"] = usage.model_dump() if usage is not None else None
+        return "data: " + json.dumps(value, ensure_ascii=False) + "\n\n"
+
+    async def record_failure(self, error):
+        with anyio.CancelScope(shield=True):
+            async with self.request.app.state.storage.session_factory() as session:
+                await record_invocation_failure(session, self.request, self.attempt_id, self.actor,
+                                                error, self.price, self.usage, undispatched=True)
+            self.finalized = True
+
+    async def events(self):
+        self.started = True
+        try:
+            text_seen = False
+            async with aclosing(self.request.app.state.model_client.stream_messages(
+                self.config, self.route["model_code"], provider_messages(self.input, self.route),
+                self.input.max_tokens,
+            )) as chunks:
+                async for chunk in chunks:
+                    if chunk.usage is not None:
+                        self.usage = chunk.usage
+                    if chunk.choices:
+                        choice = chunk.choices[0]
+                        text_seen = text_seen or bool(choice.delta.content)
+                        yield self.chunk([dict(index=0, delta=choice.delta.model_dump(exclude_none=True),
+                                               finish_reason=choice.finish_reason)])
+            if not text_seen:
+                raise AppError(502, "empty_model_response", "厂商未返回文本，已保留预占等待核对")
+            with anyio.CancelScope(shield=True):
+                async with self.request.app.state.storage.session_factory() as session:
+                    await settle_model_usage(session, self.attempt_id, self.actor, self.usage,
+                                             self.price, self.input.max_tokens)
+                self.finalized = True
+            if self.input.stream_options and self.input.stream_options.include_usage:
+                yield self.chunk([], self.usage)
+            yield "data: [DONE]\n\n"
+        except Exception as error:
+            await self.record_failure(error)
+            code = error.code if isinstance(error, AppError) else "invocation_interrupted"
+            message = "模型流未正常完成，请核对用量记录后再决定是否重试"
+            yield "data: " + json.dumps({"error": {"code": code, "message": message},
+                                         "attempt_id": str(self.attempt_id)}, ensure_ascii=False) + "\n\n"
+
+
+def provider_messages(body, route) -> list[dict[str, str]]:
+    """按授权路由版本前置模型系统提示词，保留客户端消息且不修改原请求"""
+    messages = [item.model_dump() for item in body.messages]
+    prompt = route.get("system_prompt")
+    return [{"role": "system", "content": prompt}, *messages] if prompt else messages
+
+
+def automatic_reservation(messages: list[dict[str, str]], max_tokens: int, price) -> Decimal:
+    """以完整消息UTF-8字节数、消息开销及最大输出估算本次冻结，不依赖手工预占配置"""
+    input_bound = len(json.dumps(messages, ensure_ascii=False).encode("utf-8")) + len(messages) * 64 + 256
+    amount = (Decimal(input_bound) * Decimal(price["input_per_million"]) +
+              Decimal(max_tokens) * Decimal(price["output_per_million"])) / Decimal(1000000)
+    return amount.quantize(Decimal("0.000001"), rounding=ROUND_UP)

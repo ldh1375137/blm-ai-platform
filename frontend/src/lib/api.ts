@@ -82,10 +82,12 @@ export interface Paged<T> { items: T[]; total: number; page: number; page_size: 
 export interface ModelRoute {
     id: string; version: number; resource_id: string; provider: string; model: string;
     destination: string; data_policy: string; fallback: string;
+    system_prompt?: string;
 }
 export interface ModelProduct {
     id: string; code: string; name: string; status: number; version: number; available: boolean;
     route: ModelRoute | null;
+    price?: { currency: ModelCurrency; input_per_million: string; output_per_million: string; max_output_tokens: number; source: string; status: number; version: number } | null;
 }
 export interface ModelDeployment { id: string; name: string; model: string; provider: string }
 export interface CompanyModelBudget { currency: ModelCurrency; monthly_limit: string; status: number; version: number }
@@ -125,17 +127,23 @@ export interface UsageAttempt {
     status: 'pending_reconciliation' | 'settled' | 'reconciled'; currency: ModelCurrency;
     reserved_amount: string; cost_amount: string; prompt_tokens: number; completion_tokens: number;
     error_code: string; version: number; created_at: string;
+    source_currency: ModelCurrency; source_reserved_amount: string; source_cost_amount: string;
+    exchange: { multiplier: string; usd_cny: string; version: number; source: string } | null;
+}
+export interface BudgetCurrency {
+    currency: ModelCurrency; usd_cny: string; source: string; version: number; currency_locked: boolean;
+    rate_date: string | null; fetched_at: string | null; rate_available: boolean;
 }
 export interface UsageTrend {
     days: 7 | 30; currency: ModelCurrency; timezone: string;
     points: { date: string; calls: number; input_tokens: number; output_tokens: number; cost: string; cumulative_cost: string; pending: string; pending_calls: number }[];
 }
 export interface InvocationBudget {
-    id: string; scope: 2 | 3; subject_id: string; currency: ModelCurrency; monthly_limit: string; status: number; version: number;
+    id: string; scope: 2 | 3; subject_id: string; subject_name: string; currency: ModelCurrency; monthly_limit: string; status: number; version: number;
 }
 export interface InvocationPrice {
     id: string; route_id: string; currency: ModelCurrency; input_per_million: string; output_per_million: string;
-    reserve_per_call: string; max_output_tokens: number; status: number; source: string; version: number;
+    reserve_per_call?: string; max_output_tokens: number; status: number; source: string; version: number;
 }
 
 export interface KeyTestContext {
@@ -146,6 +154,25 @@ export interface KeyTestResult {
     usage: { prompt_tokens: number; completion_tokens: number; total_tokens: number };
     estimated_cost: string | null; currency: string | null;
 }
+
+export interface ChatModel {
+    code: string; name: string; actual_model: string; max_tokens: number; currency: string;
+}
+export interface ChatConversation {
+    id: string; title: string; version: number; active_run_id: string | null; updated_at: string;
+}
+export interface ChatMessage {
+    id: string; sequence: number; role: 'user' | 'assistant'; content: string; run_id: string;
+    in_context: boolean; model: string; actual_model: string; status: string;
+}
+export interface ChatDetail extends ChatConversation { has_more: boolean; messages: ChatMessage[] }
+export interface ChatRun {
+    id: string; conversation_id: string; message_id: string; status: string; content: string;
+    model: string; actual_model: string; cancel_requested: boolean; attempt_id: string | null;
+    error_code: string; error_message: string;
+    usage: { prompt_tokens: number; completion_tokens: number; cost_amount: string | null; currency: string; pending: boolean } | null;
+}
+export interface ChatRunInput { request_key: string; model: string; content: string; max_tokens: number; regenerate: boolean }
 
 export class ApiError extends Error {
     status: number;
@@ -195,6 +222,15 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
 }
 
 export const api = {
+    chatModels: (signal?: AbortSignal) => request<{ items: ChatModel[] }>('/api/v1/chat/models', { signal }),
+    chatConversations: (page: number, signal?: AbortSignal) => request<Paged<ChatConversation>>(`/api/v1/chat/conversations?page=${page}`, { signal }),
+    createChat: (title: string) => request<{ id: string }>('/api/v1/chat/conversations', { method: 'POST', body: JSON.stringify({ title }) }),
+    chatDetail: (id: string, signal?: AbortSignal, before = 0) => request<ChatDetail>(`/api/v1/chat/conversations/${encodeURIComponent(id)}?before=${before}`, { signal }),
+    renameChat: (id: string, title: string, version: number) => request<void>(`/api/v1/chat/conversations/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ title, version }) }),
+    deleteChat: (id: string, version: number) => request<void>(`/api/v1/chat/conversations/${encodeURIComponent(id)}?version=${version}`, { method: 'DELETE' }),
+    createChatRun: (id: string, body: ChatRunInput) => request<{ id: string; replayed: boolean }>(`/api/v1/chat/conversations/${encodeURIComponent(id)}/runs`, { method: 'POST', body: JSON.stringify(body) }),
+    chatRun: (id: string, signal?: AbortSignal) => request<ChatRun>(`/api/v1/chat/runs/${encodeURIComponent(id)}`, { signal }),
+    stopChatRun: (id: string) => request<void>(`/api/v1/chat/runs/${encodeURIComponent(id)}/stop`, { method: 'POST' }),
     keyTestContext: (model: string, signal?: AbortSignal) => request<KeyTestContext>(`/api/v1/virtual-key/test-context?model=${encodeURIComponent(model)}`, { signal }),
     async testVirtualKey(secret: string, model: string, maxTokens: number, idempotencyKey: string, signal: AbortSignal): Promise<KeyTestResult> {
         let response: Response;
@@ -230,7 +266,7 @@ export const api = {
     modelUsage: (scope: 'self' | 'company' | 'department', page: number, signal?: AbortSignal, days?: 7 | 30, currency?: ModelCurrency) => request<Paged<UsageAttempt>>(`/api/v1/${scope === 'company' ? 'admin/' : scope === 'department' ? 'department/' : ''}model-usage?page=${page}${days ? `&days=${days}&currency=${currency}` : ''}`, { signal }),
     reconcileUsage: (id: string, body: { version: number; cost_amount: string; reason: string }) => request<void>(`/api/v1/admin/model-usage/${encodeURIComponent(id)}/reconcile`, { method: 'POST', body: JSON.stringify(body) }),
     invocationBudgets: (page: number, signal?: AbortSignal) => request<{ items: InvocationBudget[] }>('/api/v1/admin/invocation-budgets?page=' + page, { signal }),
-    saveInvocationBudget: (body: Omit<InvocationBudget, 'id'> & { reason: string }) => request<void>('/api/v1/admin/invocation-budgets', { method: 'PUT', body: JSON.stringify(body) }),
+    saveInvocationBudget: (body: Omit<InvocationBudget, 'id' | 'subject_name'> & { reason: string }) => request<void>('/api/v1/admin/invocation-budgets', { method: 'PUT', body: JSON.stringify(body) }),
     invocationPrices: (page: number, signal?: AbortSignal) => request<{ items: InvocationPrice[] }>('/api/v1/admin/invocation-prices?page=' + page, { signal }),
     saveInvocationPrice: (routeId: string, body: Omit<InvocationPrice, 'id' | 'route_id'>) => request<void>(`/api/v1/admin/invocation-prices/${encodeURIComponent(routeId)}`, { method: 'PUT', body: JSON.stringify(body) }),
     me: (signal?: AbortSignal) => request<User>('/api/v1/me', { signal }),
@@ -287,11 +323,14 @@ export const api = {
     modelCatalog: (page: number, signal?: AbortSignal) => request<Paged<ModelProduct>>(`/api/v1/model-catalog?page=${page}`, { signal }),
     modelProducts: (page: number, signal?: AbortSignal) => request<Paged<ModelProduct>>(`/api/v1/admin/model-products?page=${page}`, { signal }),
     modelDeployments: (signal?: AbortSignal) => request<ModelDeployment[]>('/api/v1/admin/model-deployments', { signal }),
-    publishModel: (body: { code: string; name: string; resource_id: string; data_policy: string; version: number }) =>
+    publishModel: (body: { code: string; name: string; resource_id: string; data_policy: string; system_prompt?: string; version: number; price?: { currency: ModelCurrency; input_per_million: string; output_per_million: string; max_output_tokens: number; source: string } }) =>
         request<{ id: string; route_id: string; route_version: number }>('/api/v1/admin/model-products/publish', { method: 'POST', body: JSON.stringify(body) }),
+    deleteModelProduct: (id: string, version: number) =>
+        request<{ id: string; status: string }>(`/api/v1/admin/model-products/${encodeURIComponent(id)}?version=${version}`, { method: 'DELETE' }),
     modelProductStatus: (id: string, status: number, version: number) =>
         request<void>(`/api/v1/admin/model-products/${encodeURIComponent(id)}/status`, { method: 'PUT', body: JSON.stringify({ status, version }) }),
     companyModelBudgets: (signal?: AbortSignal) => request<CompanyModelBudget[]>('/api/v1/admin/company-model-budgets', { signal }),
+    budgetCurrency: (signal?: AbortSignal) => request<BudgetCurrency>('/api/v1/budget-currency', { signal }),
     saveCompanyModelBudget: (currency: ModelCurrency, body: { monthly_limit: string; status: number; version: number; reason: string }) =>
         request<CompanyModelBudget>(`/api/v1/admin/company-model-budgets/${currency}`, { method: 'PUT', body: JSON.stringify(body) }),
     modelApplications: (admin: boolean, page: number, status: ApplicationStatus, signal?: AbortSignal) =>

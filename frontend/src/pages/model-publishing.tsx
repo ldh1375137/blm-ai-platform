@@ -5,18 +5,18 @@ import { useAuth } from '../auth';
 import { AccessPagination } from '../components/model-access';
 import { Badge, Button, ErrorNotice, Field, PageHeader, Panel, Modal } from '../components/ui';
 import { api } from '../lib/api';
-import type { CompanyModelBudget, ModelCurrency, ModelDeployment, ModelProduct, Paged } from '../lib/api';
+import type { ModelCurrency, ModelDeployment, ModelProduct, Paged } from '../lib/api';
 
 export const ModelPublishingPage = defineComponent(() => {
     const { user } = toRefs(useAuth());
     const page = ref(1);
     const products = ref<Paged<ModelProduct> | null>(null);
     const deployments = ref<ModelDeployment[]>([]);
-    const budgets = ref<CompanyModelBudget[]>([]);
     const editing = ref<ModelProduct | null>(null);
     const creating = ref(false);
     const statusTarget = ref<ModelProduct | null>(null);
-    const budgetCurrency = ref<ModelCurrency | null>(null);
+    const deleteTarget = ref<ModelProduct | null>(null);
+    const priceTarget = ref<ModelProduct | null>(null);
     const loading = ref(false);
     const pending = ref(false);
     const error = ref<unknown>(null);
@@ -25,10 +25,10 @@ export const ModelPublishingPage = defineComponent(() => {
     const load = async () => {
         if (!user.value?.admin) return;
         active.value?.abort(); const controller = new AbortController(); active.value = controller;
-        loading.value = true; error.value = null; products.value = null; deployments.value = []; budgets.value = []; editing.value = null; creating.value = false; budgetCurrency.value = null; statusTarget.value = null;
+        loading.value = true; error.value = null; products.value = null; deployments.value = []; editing.value = null; creating.value = false; statusTarget.value = null; deleteTarget.value = null; priceTarget.value = null;
         try {
-            const [models, sources, limits] = await Promise.all([api.modelProducts(page.value, controller.signal), api.modelDeployments(controller.signal), api.companyModelBudgets(controller.signal)]);
-            if (!controller.signal.aborted) { products.value = models; deployments.value = sources; budgets.value = limits; }
+            const [models, sources] = await Promise.all([api.modelProducts(page.value, controller.signal), api.modelDeployments(controller.signal)]);
+            if (!controller.signal.aborted) { products.value = models; deployments.value = sources; }
         } catch (failure) { if (!controller.signal.aborted) error.value = failure; }
         finally { if (!controller.signal.aborted) loading.value = false; }
     };
@@ -44,22 +44,36 @@ export const ModelPublishingPage = defineComponent(() => {
     async function publish(event: SubmitEvent) {
         event.preventDefault(); const fields = new FormData((event.currentTarget as HTMLFormElement));
         await mutate(() => api.publishModel({ code: String(fields.get('code')), name: String(fields.get('name')),
-            resource_id: String(fields.get('resource')), data_policy: String(fields.get('policy')), version: editing.value?.version ?? 0 }),
-        '逻辑模型新版本已发布，员工可申请；旧授权不会自动扩展到新版本。');
+            resource_id: String(fields.get('resource')), data_policy: String(fields.get('policy')), system_prompt: String(fields.get('system_prompt')), version: editing.value?.version ?? 0, price: pricingInput(fields) }),
+        '模型及费率已一并发布，旧授权不会自动扩展到新版本。');
     }
-    async function saveBudget(event: SubmitEvent, currency: ModelCurrency, current?: CompanyModelBudget) {
-        event.preventDefault(); const fields = new FormData((event.currentTarget as HTMLFormElement));
-        await mutate(() => api.saveCompanyModelBudget(currency, { monthly_limit: String(fields.get('amount')),
-            status: Number(fields.get('status')), version: current?.version ?? 0, reason: String(fields.get('reason')) }),
-        `${currency} 公司预算规则已保存。`);
+    function pricingInput(fields: FormData) {
+        return { currency: String(fields.get('price_currency')) as ModelCurrency,
+            input_per_million: String(fields.get('price_input')), output_per_million: String(fields.get('price_output')),
+            max_output_tokens: Number(fields.get('price_max_output')), source: String(fields.get('price_source')) };
+    }
+    function pricingFields(current?: ModelProduct['price']) {
+        return <div class="grid gap-4 md:grid-cols-2">
+            <div><label for="price-currency" class="ui-field-label">计价币种</label><select id="price-currency" name="price_currency" class="ui-select" v-initialValue={current?.currency ?? 'CNY'}><option value="CNY">CNY</option><option value="USD">USD</option></select></div>
+            <Field label="最大输出Token" name="price_max_output" type="number" required min={1} max={8192} defaultValue={current?.max_output_tokens} />
+            <Field label="每百万输入Token价格" name="price_input" required pattern="[0-9]+(\.[0-9]{1,6})?" defaultValue={current?.input_per_million} />
+            <Field label="每百万输出Token价格" name="price_output" required pattern="[0-9]+(\.[0-9]{1,6})?" defaultValue={current?.output_per_million} />
+            <Field label="费率依据" name="price_source" required maxlength={1000} defaultValue={current?.source} class="md:col-span-2" hint="填写型号、价格核对日期与来源；系统按请求自动冻结预算，完成后按实际用量结算。" />
+        </div>;
+    }
+    async function savePrice(event: SubmitEvent) {
+        event.preventDefault(); const target = priceTarget.value; if (!target?.route) return;
+        const fields = new FormData(event.currentTarget as HTMLFormElement);
+        await mutate(() => api.saveInvocationPrice(target.route!.id, { ...pricingInput(fields), status: 1,
+            version: target.price?.version ?? 0 }), '当前版本费率已保存并启用。');
     }
     return () => {
-        if (!user.value?.admin) return <Panel class="p-8 text-center">仅平台管理员可发布模型或调整公司预算。</Panel>;
+        if (!user.value?.admin) return <Panel class="p-8 text-center">仅平台管理员可发布模型。</Panel>;
         return <>
-        <PageHeader eyebrow="MODEL PUBLISHING" title="模型发布" description="将登记型号发布为员工可申请的逻辑模型；公司预算必须显式配置，默认无可用预算。"
+        <PageHeader eyebrow="MODEL PUBLISHING" title="模型发布" description="管理逻辑模型的发布版本、系统提示词与调用费率；共享额度请在预算配置中设置。"
             action={<div class="flex gap-2"><Button variant="secondary" busy={loading.value} disabled={pending.value} onClick={() => void load()}><RefreshCw size={14} />刷新</Button><Button disabled={pending.value || loading.value || !products.value} onClick={() => { creating.value = true; editing.value = null; }}><Plus size={14} />发布逻辑模型</Button></div>} />
         <ErrorNotice error={error.value} />{success.value && <p role="status" class="mb-3 rounded bg-brand-soft p-3 text-sm text-brand">{success.value}</p>}
-        <Panel class="pt-4"><div class="table-scroll"><table class="ui-table min-w-[850px]"><caption class="sr-only">公司逻辑模型</caption><thead><tr>{['序号', '名称', '编码', '发布版本', '真实部署', '状态', '操作'].map(title => <th key={title} class={title === '状态' || title === '操作' ? 'table-action' : undefined}>{title}</th>)}</tr></thead><tbody>{products.value?.items.map((product, index) => <tr key={product.id}><td class="table-index">{(page.value - 1) * 20 + index + 1}</td><td>{product.name}</td><td>{product.code}</td><td>{product.route ? `v${product.route.version}` : '未发布'}</td><td>{product.route ? `${product.route.provider} / ${product.route.model}` : '—'}</td><td class="table-action"><Badge tone={product.available ? 'success' : 'warning'}>{product.status === 0 ? '已停用' : product.available ? '已发布' : '部署不可用'}</Badge></td><td class="table-action"><Button variant="ghost" disabled={pending.value || loading.value} onClick={() => { editing.value = product; creating.value = false; }}>发布新版本</Button><Button variant="ghost" disabled={pending.value || loading.value} onClick={() => { error.value = null; statusTarget.value = product; }}>{product.status === 1 ? '停用' : '启用'}</Button></td></tr>)}</tbody></table></div>
+        <Panel class="pt-4"><div class="table-scroll"><table class="ui-table min-w-[850px]"><caption class="sr-only">公司逻辑模型</caption><thead><tr>{['序号', '名称', '编码', '发布版本', '真实部署', '状态', '操作'].map(title => <th key={title} class={title === '状态' || title === '操作' ? 'table-action' : undefined}>{title}</th>)}</tr></thead><tbody>{products.value?.items.map((product, index) => <tr key={product.id}><td class="table-index">{(page.value - 1) * 20 + index + 1}</td><td>{product.name}</td><td>{product.code}</td><td>{product.route ? `v${product.route.version}` : '未发布'}</td><td>{product.route ? `${product.route.provider} / ${product.route.model}` : '—'}</td><td class="table-action"><Badge tone={product.available ? 'success' : 'warning'}>{product.status === 0 ? '已停用' : product.available ? '已发布' : '部署不可用'}</Badge></td><td class="table-action"><Button variant="ghost" disabled={pending.value || loading.value} onClick={() => { editing.value = product; creating.value = false; }}>发布新版本</Button><Button variant="ghost" disabled={pending.value || loading.value || !product.route} onClick={() => { error.value = null; priceTarget.value = product; }}>{product.price?.status === 1 ? '配置费率' : '补配费率'}</Button><Button variant="ghost" disabled={pending.value || loading.value} onClick={() => { error.value = null; statusTarget.value = product; }}>{product.status === 1 ? '停用' : '启用'}</Button><Button variant="ghost" disabled={pending.value || loading.value} onClick={() => { error.value = null; deleteTarget.value = product; }}>删除</Button></td></tr>)}</tbody></table></div>
             {!products.value?.items.length && <p role="status" class="p-10 text-center text-sm text-muted">{loading.value ? '正在读取逻辑模型…' : error.value ? '读取失败，请刷新重试' : '暂无已发布逻辑模型，请选择已登记型号发布'}</p>}
             <AccessPagination page={page.value} total={products.value?.total ?? 0} loading={pending.value || loading.value || !products.value} onPage={(value => { page.value = value; })} />
         </Panel>
@@ -69,21 +83,21 @@ export const ModelPublishingPage = defineComponent(() => {
                 <Field label="显示名称" name="name" required maxlength={100} defaultValue={editing.value?.name} />
                 <div class="md:col-span-2"><label for="publish-resource" class="ui-field-label">真实主部署</label><select id="publish-resource" name="resource" required class="ui-select" v-initialValue={editing.value?.route?.resource_id ?? ''}><option value="" disabled>请选择当前启用的登记型号</option>{deployments.value.map(item => <option key={item.id} value={item.id}>{item.provider} / {item.model} · {item.name}</option>)}</select></div>
                 <div class="md:col-span-2"><label for="publish-policy" class="ui-field-label">数据发送范围说明</label><textarea id="publish-policy" class="ui-textarea" name="policy" required maxlength={2000} v-initialValue={editing.value?.route?.data_policy} placeholder="说明允许发送的数据等级及禁止发送的信息，供员工申请时确认" /></div>
-                <p class="text-xs leading-6 text-muted md:col-span-2">当前仅支持一个主部署，无自动降级。修改部署或发送范围会创建新版本；旧申请须撤回重提，旧授权仍绑定原版本。发布不等于员工获权，仍需个人Key、费率及四层预算才能调用。</p>
+                <div class="md:col-span-2"><label for="publish-system-prompt" class="ui-field-label">系统提示词</label><textarea id="publish-system-prompt" class="ui-textarea" name="system_prompt" maxlength={4000} v-initialValue={editing.value?.route?.system_prompt ?? ''} placeholder="可选，定义助手身份、回答风格及业务边界；留空则不注入" /><p class="mt-1 text-xs leading-6 text-muted">最多4000字，随发布版本保存，Chat和模型网关调用时前置发送给模型；占用输入上下文并计入厂商用量。请勿填写密钥或密码。</p></div>
+                <div class="md:col-span-2"><h3 class="mb-3 text-sm font-medium">模型费率</h3>{pricingFields(editing.value?.price)}</div>
+                <p class="text-xs leading-6 text-muted md:col-span-2">当前仅支持一个主部署，无自动降级。修改部署、发送范围或系统提示词会创建新版本；旧申请须撤回重提，旧授权仍绑定原版本。费率随本次发布保存并启用；普通员工仍需申请授权与预算，超管直接使用当前发布版本及公司预算。</p>
                 <div><Button type="submit" busy={pending.value}>确认发布新版本</Button></div>
             </fieldset></form>{!deployments.value.length && <p class="mt-3 text-sm text-muted">暂无可发布资源，请先在模型资源中登记并启用厂商与型号。</p>}
         </Modal>}
+        {priceTarget.value && <Modal title={`模型费率 · ${priceTarget.value.name} · v${priceTarget.value.route?.version}`} busy={pending.value} error={error.value} onClose={() => priceTarget.value = null}>
+            <form onSubmit={event => void savePrice(event)}><fieldset disabled={pending.value} class="space-y-4">{pricingFields(priceTarget.value.price)}<Button type="submit" busy={pending.value}>保存并启用费率</Button></fieldset></form>
+        </Modal>}
         {statusTarget.value && <Modal title="确认模型状态变更" busy={pending.value} error={error.value} onClose={() => statusTarget.value = null}><p class="mb-4 text-sm">确认{statusTarget.value.status === 1 ? '停用' : '启用'}逻辑模型“{statusTarget.value.name}”？</p><Button busy={pending.value} onClick={() => { const target = statusTarget.value; if (target) void mutate(() => api.modelProductStatus(target.id, target.status === 1 ? 0 : 1, target.version), '逻辑模型状态已更新。'); }}>确认变更</Button></Modal>}
-        <Panel class="mt-3 p-4"><h2 class="mb-2 text-sm font-medium">公司共享月度金额上限</h2><p class="mb-4 text-xs leading-6 text-muted">未配置或停用的币种不能批准使用申请。批准额度不是预分配余额，审批不会提高公司上限；员工API调用按公司、部门、个人与模型四层预占，成功后结算估算成本；其他调用入口尚未接入该账本。</p>
-            <div class="grid gap-4 xl:grid-cols-2">{(['CNY', 'USD'] as const).map(currency => {
-                const current = budgets.value.find(item => item.currency === currency);
-                return <div key={currency} class="rounded border border-line p-4"><div class="mb-3 flex items-center justify-between"><span>{currency} · {current?.monthly_limit ?? '未配置'}</span><Button disabled={pending.value || loading.value} variant="secondary" onClick={() => budgetCurrency.value = currency}>配置预算</Button></div>{budgetCurrency.value === currency && <Modal title={`公司共享预算 · ${currency}`} busy={pending.value} error={error.value} onClose={() => budgetCurrency.value = null}><form key={`${currency}-${current?.version ?? 'empty'}`} onSubmit={event => void saveBudget(event, currency, current)} class="rounded border border-line p-4"><fieldset disabled={pending.value || loading.value || !products.value} class="space-y-4"><div class="flex justify-between"><h3 class="text-sm font-medium">{currency}</h3><Badge>{current ? current.status === 1 ? '已启用' : '已停用' : '未配置'}</Badge></div>
-                    <Field label="月度共享金额上限" name="amount" required inputmode="decimal" pattern="[0-9]+(\.[0-9]{1,6})?" maxlength={25} defaultValue={current?.monthly_limit} />
-                    <div><label for={`budget-status-${currency}`} class="ui-field-label">规则状态</label><select id={`budget-status-${currency}`} name="status" class="ui-select" v-initialValue={current?.status ?? 1}><option value="1">启用</option><option value="0">停用</option></select></div>
-                    <Field label="调整原因" name="reason" required maxlength={2000} placeholder="请输入配置或调整原因" /><Button variant="secondary" type="submit" busy={pending.value}>保存 {currency} 预算规则</Button>
-                </fieldset></form></Modal>}</div>;
-            })}</div>
-        </Panel>
+        {deleteTarget.value && <Modal title="删除逻辑模型" busy={pending.value} error={error.value} onClose={() => deleteTarget.value = null}>
+            <p class="mb-3 text-sm">确认删除“{deleteTarget.value.name}”（{deleteTarget.value.code}）？</p>
+            <p class="mb-4 text-sm text-muted">删除后不再展示，不能新申请或调用。历史授权、用量及费用保留，进行中的调用继续结算。页面不支持恢复，模型编码不可复用。</p>
+            <Button busy={pending.value} onClick={() => { const target = deleteTarget.value; if (target) void mutate(() => api.deleteModelProduct(target.id, target.version), '逻辑模型已删除，历史记录已保留。'); }}>确认删除</Button>
+        </Modal>}
     </>;
     };
 }, { name: 'ModelPublishingPage', inheritAttrs: false });

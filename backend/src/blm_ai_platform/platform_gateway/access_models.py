@@ -30,6 +30,7 @@ model_route = sa.Table(
     sa.Column("model_code", sa.String(300), nullable=False, server_default="", comment="真实型号快照"),
     sa.Column("base_url", sa.String(300), nullable=False, server_default="", comment="经白名单校验的发送地址快照，不含凭据"),
     sa.Column("data_policy", sa.Text, nullable=True, comment="数据发送范围说明，发布后不可修改"),
+    sa.Column("system_prompt", sa.Text, nullable=True, comment="系统提示词快照，发布后不可修改；空为不注入"),
     *audit_columns(),
     sa.UniqueConstraint("tenant_id", "product_id", "version", name="uq_fd_model_route_version"),
     sa.Index("fk_fd_model_route_product", "product_id"),

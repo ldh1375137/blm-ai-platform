@@ -97,6 +97,9 @@ usage_attempt = sa.Table(
     column("period_start", sa.DateTime, "绑定发起账期UTC", sa.text("'1970-01-01 00:00:00'")),
     column("reserved_amount", sa.Numeric(24, 6), "原始预占金额", "0.000000"),
     column("cost_amount", sa.Numeric(24, 6), "结算估算成本或人工核对金额", "0.000000"),
+    column("source_currency", sa.Integer, "厂商计价币种：1=CNY/2=USD"),
+    column("source_reserved_amount", sa.Numeric(24, 6), "厂商币种原始冻结估算金额", "0.000000"),
+    column("source_cost_amount", sa.Numeric(24, 6), "厂商币种原始结算金额", "0.000000"),
     column("prompt_tokens", sa.BigInteger, "厂商实际输入Token"),
     column("completion_tokens", sa.BigInteger, "厂商实际输出Token"),
     column("error_code", sa.String(300), "受控错误码，不保存上游正文", ""),
@@ -107,3 +110,11 @@ usage_attempt = sa.Table(
 sa.Index("uq_od_model_usage_request", usage_attempt.c.tenant_id, usage_attempt.c.user_id,
          usage_attempt.c.request_key, unique=True, mysql_length={"request_key": 36})
 sa.Index("idx_od_model_usage_user", usage_attempt.c.tenant_id, usage_attempt.c.user_id, usage_attempt.c.create_date)
+
+budget_currency = sa.Table(
+    "fn_model_budget_currency", metadata, identity(),
+    column("currency", sa.Integer, "统一预算币种：1=CNY/2=USD"),
+    column("usd_cny", sa.Numeric(24, 6), "1USD折合CNY金额，0表示未配置", "0.000000"),
+    column("source", sa.String(1000), "管理员配置的汇率依据", ""),
+    *audit_columns(), comment="单公司统一预算币种及手工汇率；调用时保存快照",
+)

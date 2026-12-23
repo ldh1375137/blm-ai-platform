@@ -8,11 +8,13 @@ PERMISSIONS = {
 }
 ADMIN_ONLY = {"role:assign", "model:manage", "system:role:manage", "system:menu:manage"}
 ROUTES = {
+    "/chat": "",
     "/": "", "/model-catalog": "", "/applications": "", "/usage": "", "/team-usage": "", "/api-keys": "", "/security": "", "/tools": "",
     "/models": "model:manage", "/approvals": "model:manage", "/model-publishing": "model:manage", "/employee-keys": "model:manage",
     "/invocation-settings": "model:manage", "/accounts": "user:read", "/organization": "department:read",
     "/roles": "system:role:manage", "/menus": "system:menu:manage", "/dictionaries": "system:dict:manage",
     "/identity-audits": "audit:read", "/services": "model:manage",
+    "/budget-settings": "model:manage",
 }
 ICONS = ["dashboard", "boxes", "users", "building", "shield", "menu", "book", "audit", "activity", "settings", "key", "clipboard", "chart"]
 DEFAULT_MENUS = [
@@ -22,13 +24,14 @@ DEFAULT_MENUS = [
     (30, 0, "系统管理", "", "settings", 1, 30),
     (40, 0, "个人中心", "", "users", 1, 40),
     (101, 10, "工作台", "/", "dashboard", 2, 10),
+    (105, 10, "Chat 对话", "/chat", "book", 2, 15),
     (102, 10, "模型目录", "/model-catalog", "boxes", 2, 20),
     (103, 10, "我的申请", "/applications", "clipboard", 2, 30),
-    (104, 10, "用量记录", "/usage", "activity", 2, 40),
+    (104, 50, "我的用量", "/usage", "activity", 2, 5),
     (201, 20, "模型接入", "/models", "boxes", 2, 10),
     (202, 20, "模型发布", "/model-publishing", "boxes", 2, 20),
     (203, 20, "使用审批", "/approvals", "clipboard", 2, 30),
-    (204, 50, "预算费率", "/invocation-settings", "settings", 2, 20),
+    (204, 50, "成本趋势", "/invocation-settings", "chart", 2, 20),
     (205, 20, "工具技能", "/tools", "settings", 2, 50),
     (206, 50, "员工用量", "/team-usage", "activity", 2, 10),
     (207, 20, "员工密钥", "/employee-keys", "key", 2, 70),
@@ -41,4 +44,5 @@ DEFAULT_MENUS = [
     (307, 30, "服务监控", "/services", "activity", 2, 70),
     (401, 40, "访问密钥", "/api-keys", "key", 2, 10),
     (402, 40, "个人资料", "/security", "shield", 2, 20),
+    (208, 20, "预算配置", "/budget-settings", "settings", 2, 25),
 ]
