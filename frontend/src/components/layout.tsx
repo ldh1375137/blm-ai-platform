@@ -77,8 +77,8 @@ export const Layout = defineComponent(() => {
                 <Icon size={16} strokeWidth={1.6} aria-hidden="true" /><span>{item.name}</span></RouterLink>;
             const open = search.value.trim() !== '' || !closedGroups.value.includes(item.id);
             return <div key={item.id} class="app-menu-group"><button type="button" class="app-menu-group-title"
-                title={item.name} aria-expanded={open} style={!collapsed.value ? { paddingLeft: `${20 + depth * 18}px` } : undefined}
-                onClick={() => closedGroups.value = closedGroups.value.includes(item.id) ? closedGroups.value.filter(id => id !== item.id) : [...closedGroups.value, item.id]}>
+                title={item.name} aria-expanded={!collapsed.value && open} style={!collapsed.value ? { paddingLeft: `${20 + depth * 18}px` } : undefined}
+                onClick={() => { if (collapsed.value) { collapsed.value = false; closedGroups.value = closedGroups.value.filter(id => id !== item.id); } else closedGroups.value = closedGroups.value.includes(item.id) ? closedGroups.value.filter(id => id !== item.id) : [...closedGroups.value, item.id]; }}>
                 <Icon size={16} strokeWidth={1.6} aria-hidden="true" /><span>{item.name}</span><ChevronDown size={13} aria-hidden="true" class={open ? '' : 'is-closed'} />
             </button>{(open || collapsed.value) && renderMenu(item.id, depth + 1, showAll || (!!search.value.trim() && item.name.includes(search.value.trim())))}</div>;
         });
@@ -133,9 +133,13 @@ export const Layout = defineComponent(() => {
         <header class="app-navbar">
             <RouterLink to={homePath.value} class="app-brand-link" aria-label="BLM AI 中台首页"><Brand /></RouterLink>
             <button ref={toggleRef} type="button" class="app-icon-button app-menu-toggle" aria-label="展开或收起菜单" aria-expanded={mobile.value ? mobileOpen.value : !collapsed.value} aria-controls="app-sidebar" onClick={toggleMenu}><Menu size={18} aria-hidden="true" /></button>
-            <nav class="app-breadcrumb" aria-label="当前位置"><RouterLink to={homePath.value}><ArrowLeft size={14} aria-hidden="true" />返回</RouterLink><span>/</span><span>{current.value?.group ?? '工作空间'}</span><span>/</span><span aria-current="page">{current.value?.title ?? '页面未找到'}</span></nav>
+            <nav class="app-breadcrumb" aria-label="当前位置"><RouterLink to={homePath.value}><ArrowLeft size={14} aria-hidden="true" />返回</RouterLink><span>/</span><span>{pathname.value === '/security' ? '个人资料' : current.value?.group ?? '工作空间'}</span><span>/</span><span aria-current="page">{pathname.value === '/security' ? '个人资料' : current.value?.title ?? '页面未找到'}</span></nav>
             <div class="app-navbar-right">
-                <RouterLink to="/security" class="app-user" aria-label="查看个人资料"><span class="app-avatar">{user.value?.display_name.slice(0, 1)}</span><span>{user.value?.display_name}</span></RouterLink>
+                <details class="relative"><summary class="app-user cursor-pointer" aria-label="打开个人资料菜单"><span class="app-avatar">{user.value?.display_name.slice(0, 1)}</span><span>{user.value?.display_name}</span><ChevronDown size={13} aria-hidden="true" /></summary>
+                    <div class="absolute right-0 top-full z-50 mt-2 min-w-40 rounded border border-line bg-white p-2 shadow-lg">
+                        <RouterLink to="/security" class="block rounded px-3 py-2 text-sm hover:bg-canvas" onClick={event => { const menu = (event.currentTarget as HTMLElement).closest('details'); if (menu) menu.open = false; }}>个人资料</RouterLink>
+                    </div>
+                </details>
                 <Button variant="ghost" busy={leaving.value} onClick={() => void logout()} class="app-logout"><LogOut size={15} aria-hidden="true" /><span>退出</span></Button>
             </div>
         </header>
@@ -166,7 +170,7 @@ export const Layout = defineComponent(() => {
                 </span>}
             </span>;
         })}</div></nav>
-            <main id="main-content" tabindex={-1} class={['app-main', pathname.value === '/chat' && 'app-main--chat']}><ErrorNotice error={error.value} />{menuLoading.value ? <p role="status" class="p-4">正在加载工作空间…</p> : menuError.value ? <ErrorNotice error={menuError.value} /> : current.value ? <RouterView key={pathname.value} /> : <div class="ui-panel p-6"><p class="mb-3">当前角色未配置此页面菜单，或菜单已隐藏、停用。</p><RouterLink to={homePath.value} class="ui-button ui-button--secondary">返回首页</RouterLink></div>}</main>
+            <main id="main-content" tabindex={-1} class={['app-main', pathname.value === '/chat' && 'app-main--chat']}><ErrorNotice error={error.value} />{menuLoading.value ? <p role="status" class="p-4">正在加载工作空间…</p> : menuError.value ? <ErrorNotice error={menuError.value} /> : current.value || pathname.value === '/security' ? <RouterView key={pathname.value} /> : <div class="ui-panel p-6"><p class="mb-3">当前角色未配置此页面菜单，或菜单已隐藏、停用。</p><RouterLink to={homePath.value} class="ui-button ui-button--secondary">返回首页</RouterLink></div>}</main>
         </div>
     </div>;
     };

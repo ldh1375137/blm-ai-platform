@@ -6,7 +6,7 @@ import re
 from typing import Annotated
 
 import httpx
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import SecretStr
 
@@ -47,9 +47,10 @@ async def forward(resource: str, request: Request, actor: Annotated[BrowserPrinc
     business_user = r"business/users/[1-9][0-9]{0,18}/scope"
     business_account = r"business/accounts/[1-9][0-9]{0,18}/scope"
     if not (request.method == "GET" and (resource in reads or re.fullmatch(state_path, resource)
-                or resource in {"business/resources", "business/scope", "business/accounts", "business/bindings"}
+                or resource in {"business/resources", "business/scope", "business/accounts", "business/bindings", "business/authorization"}
                 or re.fullmatch(business_user, resource) or re.fullmatch(business_account, resource)) or
-            request.method == "POST" and (re.fullmatch(writes, resource) or re.fullmatch(business_user, resource))):
+            request.method == "POST" and (re.fullmatch(writes, resource) or re.fullmatch(business_user, resource)
+                or resource in {"business/mcp", "business/authorization/login", "business/authorization/revoke"})):
         raise AppError(404, "mcp_route_missing", "MCP接口不存在")
     raw = bytearray()
     async for chunk in request.stream():
@@ -62,6 +63,8 @@ async def forward(resource: str, request: Request, actor: Annotated[BrowserPrinc
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json",
         "Cookie": f"{session_cookie_name(settings.environment)}={request.cookies.get(session_cookie_name(settings.environment), '')}",
         "X-Request-ID": context.request_id, "X-Trace-ID": context.trace_id}
+    if resource == "business/authorization/login":
+        headers["User-Agent"] = request.headers.get("user-agent", "")
     url = str(settings.internal_targets["mcp-gateway"].url).rstrip("/") + "/internal/v1/mcp/" + resource
     try:
         async with asyncio.timeout(30):
@@ -72,6 +75,8 @@ async def forward(resource: str, request: Request, actor: Annotated[BrowserPrinc
                     result.extend(chunk)
                     if len(result) > 1048576:
                         raise AppError(502, "mcp_response_too_large", "MCP内部响应超过限制")
+                if resource == "business/mcp" and response.status_code == 202 and not result:
+                    return Response(status_code=202, headers={"Cache-Control": "no-store"})
                 try:
                     data = json.loads(result)
                 except (ValueError, RecursionError):

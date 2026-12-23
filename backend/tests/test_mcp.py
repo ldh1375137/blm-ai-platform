@@ -437,6 +437,11 @@ class EntryTests(IsolatedAsyncioTestCase):
         self.assertEqual((await self.http.get("/api/v1/mcp/tools")).status_code, 401)
         self.assertEqual(self.forwarded, [])
 
+    async def test_binding_summary_preserves_repeated_user_ids(self):
+        response = await self.http.get('/api/v1/mcp/business/bindings?user_ids=201&user_ids=202')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.forwarded[0].url.params.get_list('user_ids'), ['201', '202'])
+
     async def test_csrf_and_arbitrary_paths_do_not_forward(self):
         for headers in [{}, {"X-Requested-With": "XMLHttpRequest", "Origin": "https://evil.test"}]:
             response = await self.http.post("/api/v1/mcp/servers", json={}, headers=headers)

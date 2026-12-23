@@ -3,6 +3,7 @@ import { Building2, Fingerprint } from '@lucide/vue';
 import { useAuth } from '../auth';
 import { api, type PersonalProfile } from '../lib/api';
 import { Badge, Button, ErrorNotice, Modal, PageHeader, Panel, PasswordField } from '../components/ui';
+import { BusinessAuthorization } from '../components/business-authorization';
 
 export const SecurityPage = defineComponent(() => {
     const auth = useAuth();
@@ -71,6 +72,7 @@ export const SecurityPage = defineComponent(() => {
 
             </Panel>
         </div>}
+        <BusinessAuthorization />
         {changingPassword.value && <Modal title="修改登录密码" busy={savingPassword.value} error={passwordError.value} onClose={() => changingPassword.value = false}>
             <form onSubmit={event => void changePassword(event)}><fieldset disabled={savingPassword.value} class="space-y-4">
                 <PasswordField label="原密码" name="current_password" required maxlength={128} autocomplete="current-password" />

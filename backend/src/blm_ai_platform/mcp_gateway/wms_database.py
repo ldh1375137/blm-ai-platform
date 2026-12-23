@@ -205,32 +205,11 @@ async def user_scope(settings, binding, source_digest):
         return await resolve_user_scope(cursor, binding)
 
 
-async def resource_page(settings, kind, page, query, scope):
-    """同一只读快照内复核业务账号权限并查询，超管不绕过绑定及业务租户限制"""
-    table, identifier, code, name = resource_columns(kind)
-    if not scope["binding"] or scope["source_changed"]:
-        raise AppError(403, "business_binding_required", "请先绑定当前业务库的有效业务用户，超管也必须绑定")
-    async with readonly_connection(settings, scope.get("source_digest")) as cursor:
-        current = await resolve_user_scope(cursor, scope["binding"])
-        conditions = ["is_deleted=0", "tenant_id=%s"]
-        parameters = [current["business_tenant_id"]]
-        if not current["owners_all" if kind == "owner" else "warehouses_all"]:
-            resources = current["owners" if kind == "owner" else "warehouses"]
-            if not resources:
-                return dict(items=[], total=0, page=page, page_size=20)
-            conditions.append(f"{identifier} IN (" + ",".join("%s" for _ in resources) + ")")
-            parameters.extend(item["id"] for item in resources)
-        if query:
-            conditions.append(f"({code} LIKE %s ESCAPE '=' OR {name} LIKE %s ESCAPE '=')")
-            parameters.extend([prefix_value(query), prefix_value(query)])
-        where = " AND ".join(conditions)
-        await cursor.execute(f"SELECT COUNT(*) AS total FROM {table} WHERE {where}", parameters)
-        total = (await cursor.fetchone())["total"]
-        await cursor.execute(f"SELECT tenant_id,{identifier} AS id,{code} AS code,{name} AS name,opt_status AS status "
-            f"FROM {table} WHERE {where} ORDER BY tenant_id,{identifier} LIMIT %s OFFSET %s",
-            [*parameters, 20, (page - 1) * 20])
-        rows = await cursor.fetchall()
-    return dict(items=[dict(tenant_id=str(row["tenant_id"]), id=str(row["id"]), code=row["code"],
-        name=row["name"], status=row["status"]) for row in rows], total=total, page=page, page_size=20)
-
-
+async def verify_binding_contact(settings, binding, source_digest, account):
+    """验证码只能发送至绑定业务账号的邮箱或手机号，不向前端返回联系方式"""
+    async with readonly_connection(settings, source_digest) as cursor:
+        await cursor.execute("SELECT email,phonenumber,status,is_deleted FROM sys_user WHERE id=%s LIMIT 1", [int(binding["id"])])
+        user = await cursor.fetchone()
+    if (not user or user["is_deleted"] or str(user["status"]) != "0" or account.casefold() not in {
+        str(user["email"] or "").strip().casefold(), str(user["phonenumber"] or "").strip().casefold()}):
+        raise AppError(403, "business_contact_mismatch", "请输入绑定业务账号的有效邮箱或手机号")

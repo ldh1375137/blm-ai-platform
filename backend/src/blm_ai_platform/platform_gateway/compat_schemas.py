@@ -34,7 +34,7 @@ class CompatibleInput(BaseModel):
 class ResponsesInput(CompatibleInput):
     input: str | list[dict] = Field(default="")
     instructions: str = Field(default="", max_length=32000)
-    max_output_tokens: int | None = Field(default=None, ge=1, le=8192)
+    max_output_tokens: int | None = Field(default=None, ge=1)
     tools: list[dict] = Field(default_factory=list, max_length=64)
     tool_choice: str | dict = "auto"
     reasoning: dict | None = None
@@ -146,7 +146,7 @@ class ResponsesInput(CompatibleInput):
 
 class CompatibleCompletionInput(CompatibleInput):
     messages: list[dict] = Field(min_length=1, max_length=128)
-    max_tokens: int | None = Field(default=None, ge=1, le=8192)
+    max_tokens: int | None = Field(default=None, ge=1)
     tools: list[dict] = Field(default_factory=list, max_length=64)
     tool_choice: str | dict = "auto"
     stream_options: dict | None = None

@@ -82,7 +82,7 @@ export const OrganizationPage = defineComponent(() => {
                     expandedIds.value = expandedIds.value.length ? [] : departments.value.map(department => department.id);
                 }}><ArrowLeftRight size={14} aria-hidden="true" />展开/折叠</Button></div>
 
-            <div class="table-scroll" style={{ padding: '0' }}><table class="ui-table min-w-[480px]" aria-label="部门目录"><thead><tr><th>部门名称</th><th>状态</th></tr></thead>
+            <div class="table-scroll" style={{ padding: '16px 0' }}><table class="ui-table min-w-[480px]" aria-label="部门目录"><thead><tr><th>部门名称</th><th>状态</th></tr></thead>
                 <tbody>{ordered.value.map(({ department, depth, hasChildren }) => {
                     const expanded = filtering.value || expandedIds.value.includes(department.id);
                     return <tr key={department.id}><td><div class="system-tree-name" style={{ paddingLeft: `${depth * 22}px` }}>

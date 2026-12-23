@@ -37,7 +37,7 @@ class PriceInput(VersionInput):
     input_per_million: Money
     output_per_million: Money
     reserve_per_call: Decimal = Field(default=Decimal("0"), ge=0, max_digits=24, decimal_places=6)
-    max_output_tokens: int = Field(ge=1, le=8192)
+    max_output_tokens: int = Field(ge=1)
     status: Literal[0, 1]
     source: str = Field(default="", max_length=1000)
 
@@ -57,7 +57,7 @@ class CompletionInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
     model: str = Field(min_length=1, max_length=64, pattern=r"^[a-z0-9][a-z0-9-]*$")
     messages: list[TextMessage] = Field(min_length=1, max_length=32)
-    max_tokens: int = Field(ge=1, le=8192)
+    max_tokens: int = Field(ge=1)
     stream: bool = False
     n: Literal[1] = 1
     stream_options: StreamOptions | None = None

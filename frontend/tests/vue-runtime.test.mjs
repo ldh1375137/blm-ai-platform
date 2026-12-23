@@ -139,6 +139,7 @@ before(async () => {
                 else if (path === '/api/v1/system/navigation' || path === '/api/v1/system/menus' && request.method === 'GET') data = menus;
                 else if (path === '/api/v1/system/catalog') data = { routes: Object.fromEntries(menus.map(menu => [menu.path, menu.name])), icons: ['menu'], permissions: [{ code: 'department:read', name: '部门管理', admin_only: false }] };
                 else if (path === '/api/v1/system/roles') data = [role];
+                else if (path === '/api/v1/system/dictionary-types') data = [];
                 else if (path === '/api/v1/departments') data = [department, ...(directorySynced ? [
                     { id: '11', name: '测试下级部门', status: 1, version: 1, parent_id: '10', parent_outside_scope: false },
                 ] : [])];
@@ -920,4 +921,83 @@ test('MCP uncertain call only queries same-key state and employee view hides man
 test('Browser run has no uncaught exceptions or requests outside the isolated fixtures', () => {
     assert.deepEqual(runtimeErrors, []);
     assert.deepEqual(unknownRequests, []);
+});
+
+test('Management acceptance: role actions, explicit filters, reset and modal at desktop and mobile widths', async () => {
+    signedIn = true;
+    for (const width of [1440, 390]) {
+        await command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+        await navigate('/roles', '测试角色');
+        await waitFor("!document.querySelector('.system-filter-bar > button').disabled");
+        assert.equal(await evaluate("document.querySelector('.system-filter-bar').firstElementChild.textContent.trim()"), '新增角色');
+        assert.equal(await evaluate("(() => { const form = document.querySelector('.system-filter-bar'); const a = form.firstElementChild.getBoundingClientRect(); const q = form.querySelector('.system-filter-actions').getBoundingClientRect(); return a.x < q.x || a.y < q.y; })()"), true);
+        assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true);
+        assert.equal(await evaluate("document.querySelector('h1').classList.contains('sr-only')"), true);
+        assert.equal(await evaluate("[...document.querySelectorAll('main button')].some(el => el.textContent.trim() === '刷新')"), false);
+        await fill('input[placeholder="请输入角色名称"]', '不存在');
+        assert.equal(await evaluate("document.querySelector('tbody').innerText.includes('测试角色')"), true);
+        await click('查询');
+        await waitFor("document.querySelector('tbody').innerText.includes('暂无数据')");
+        await click('重置');
+        await waitFor("document.querySelector('tbody').innerText.includes('测试角色')");
+        await fill('input[placeholder="请输入角色编码"]', 'FIXTURE');
+        await click('查询');
+        assert.equal(await evaluate("document.querySelector('tbody').innerText.includes('测试角色')"), true);
+        await fill('input[placeholder="请输入角色名称"]', '回车查询无匹配');
+        await evaluate("document.querySelector('input[placeholder=\"请输入角色名称\"]').focus()");
+        await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r', windowsVirtualKeyCode: 13 });
+        await command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+        await waitFor("document.querySelector('tbody').innerText.includes('暂无数据')");
+        await click('重置');
+        await evaluate("const select = document.querySelector('.system-filter-bar select'); select.value = '1'; select.dispatchEvent(new Event('change', { bubbles: true }));");
+        await click('查询');
+        await waitFor("document.querySelector('tbody').innerText.includes('暂无数据')");
+        await click('重置');
+        await click('新增角色');
+        await waitFor("!!document.querySelector('dialog[open] input[name=name]')");
+        assert.equal(await evaluate("(() => { const r = document.querySelector('dialog').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; })()"), true);
+        await click('关闭', 'document.querySelector("dialog")');
+        await waitFor("!document.querySelector('dialog[open]')");
+    }
+});
+
+test('Management acceptance: dictionary create stays left and opens a dismissible modal', async () => {
+    signedIn = true;
+    menus.push({ id: '6', parent_id: '0', path: '/dictionaries', name: '字典管理', kind: 2, icon: 'menu', sort_order: 0, visible: 1, status: 1, version: 1 });
+    for (const width of [1440, 390]) {
+        await command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+        await navigate('/dictionaries', '字典类型');
+        assert.equal(await evaluate("document.querySelector('.system-type-heading').firstElementChild.textContent.trim()"), '新建');
+        assert.equal(await evaluate("(() => { const row = document.querySelector('.system-type-heading'); return row.querySelector('button').getBoundingClientRect().x < row.querySelector('h2').getBoundingClientRect().x; })()"), true);
+        assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true);
+        await click('新建', 'document.querySelector(".system-type-heading")');
+        await waitFor("!!document.querySelector('dialog[open] input[name=code]')");
+        await click('关闭', 'document.querySelector("dialog")');
+        await waitFor("!document.querySelector('dialog[open]')");
+    }
+});
+
+test('Management acceptance: department and menu queries retain parents and reset without real sync', async () => {
+    signedIn = true;
+    directorySynced = true;
+    const requests = syncRequests;
+    await command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await navigate('/organization', '测试部门');
+    await fill('input[placeholder="请输入部门名称"]', '下级');
+    await click('查询');
+    await waitFor("document.querySelector('tbody').innerText.includes('测试下级部门')");
+    assert.equal(await evaluate("document.querySelector('tbody').innerText.includes('测试部门')"), true);
+    await click('重置');
+    await waitFor("!document.querySelector('tbody').innerText.includes('测试下级部门')");
+    await navigate('/menus', '菜单管理');
+    await fill('.system-filter-bar input', '角色');
+    await click('查询');
+    await waitFor("document.querySelector('tbody').innerText.includes('角色管理') && !document.querySelector('tbody').innerText.includes('用户管理')");
+    await click('重置');
+    await waitFor("document.querySelector('tbody').innerText.includes('用户管理')");
+    assert.equal(await evaluate("document.querySelector('thead').innerText.includes('权限标识')"), false);
+    assert.equal(syncRequests, requests);
+    assert.deepEqual(runtimeErrors, []);
+    assert.deepEqual(unknownRequests, []);
+    directorySynced = false;
 });

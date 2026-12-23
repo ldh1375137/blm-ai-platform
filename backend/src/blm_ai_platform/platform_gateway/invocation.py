@@ -516,6 +516,8 @@ async def reserve(session, actor, key, body, request_key, request, *, fallback=F
         raise AppError(403, "price_or_output_limit", "输出超过批准部署的上限")
     resource = (await session.execute(sa.select(model_resource).where(
         common_filter(model_resource), model_resource.c.id == route["resource_id"]).with_for_update())).mappings().one()
+    if body.max_tokens > resource["debug_max_tokens"]:
+        raise AppError(422, "model_output_limit", "输出Token超过该模型登记的官方上限")
     if native and isinstance(body, ResponsesInput):
         if route["provider_code"] != "deepseek" or route["model_code"] not in {"deepseek-flash", "deepseek-v4-pro"}:
             raise AppError(422, "responses_provider_unsupported", "Responses仅支持DeepSeek官方原生型号")

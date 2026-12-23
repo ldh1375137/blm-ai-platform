@@ -21,12 +21,14 @@ from blm_ai_platform.platform_gateway.access import (
 from blm_ai_platform.platform_gateway.chat_models import conversation, message, run
 from blm_ai_platform.platform_gateway.compatibility import retryable, save_provider_id
 from blm_ai_platform.platform_gateway.invocation import (
-    budget_limits, identifier, provider_messages, record_invocation_failure, reserve, resolve_grant, settle_model_usage,
+    budget_limits, identifier, record_invocation_failure, reserve, resolve_grant, settle_model_usage,
 )
 from blm_ai_platform.platform_gateway.access_models import model_product
 from blm_ai_platform.platform_gateway.currency import load_currency, exchange_multiplier
 from blm_ai_platform.platform_gateway.invocation_models import price_rule, usage_attempt
 from blm_ai_platform.platform_gateway.invocation_schemas import CompletionInput
+from blm_ai_platform.platform_gateway.chat_tools import stream_round, tool_completion, tool_results
+from blm_ai_platform.platform_gateway.compat_schemas import CompatibleCompletionInput
 from blm_ai_platform.platform_gateway.models import model_resource
 from blm_ai_platform.shared.browser_auth import protect_browser_request, session_cookie_name
 from blm_ai_platform.shared.errors import AppError
@@ -49,7 +51,7 @@ class RunInput(BaseModel):
     request_key: str = Field(pattern=r"^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$")
     model: str = Field(min_length=1, max_length=64, pattern=r"^[a-z0-9][a-z0-9-]*$")
     content: str = Field(default="", max_length=16000)
-    max_tokens: int = Field(ge=1, le=8192)
+    max_tokens: int = Field(ge=1)
     regenerate: bool = False
 
 
@@ -84,13 +86,14 @@ async def models(actor: Employee, session: Database):
             price = (await session.execute(sa.select(price_rule).where(common_filter(price_rule),
                 price_rule.c.route_id == route["id"], 
                 price_rule.c.status == 1))).mappings().one_or_none()
-            mode = await session.scalar(sa.select(model_resource.c.thinking_mode).where(
-                common_filter(model_resource), model_resource.c.id == route["resource_id"]))
+            resource = (await session.execute(sa.select(model_resource.c.thinking_mode,
+                model_resource.c.debug_max_tokens).where(common_filter(model_resource),
+                model_resource.c.id == route["resource_id"]))).mappings().one_or_none()
             if price:
                 exchange_multiplier(await load_currency(session), price["currency"])
-            if price and price["max_output_tokens"] > 0 and mode == 2:
+            if price and price["max_output_tokens"] > 0 and resource and resource["thinking_mode"] == 2:
                 items.append(dict(code=product["code"], name=product["name"],
-                    actual_model=route["model_code"], max_tokens=min(8192, price["max_output_tokens"]),
+                    actual_model=route["model_code"], max_tokens=min(resource["debug_max_tokens"], price["max_output_tokens"]),
                     currency={1: "CNY", 2: "USD"}[grant["currency"]]))
         except AppError as error:
             if error.status_code not in {403, 409} and error.code != "exchange_rate_unavailable":
@@ -258,10 +261,9 @@ async def run_snapshot(session, actor, run_id):
         raise AppError(404, "chat_run_missing", "运行不存在或不可访问")
     await require_conversation(session, actor, row["conversation_id"])
     content = await session.scalar(sa.select(message.c.content).where(owned(message, actor), message.c.id == row["assistant_message_id"]))
-    # 运行只指向当前尝试，另查两个确定的幂等键，保留失败主请求的未决费用展示
+    # 每个模型工具轮次及其备用独立记账，读取快照不会重新调用工具或模型
     attempts = (await session.execute(sa.select(usage_attempt).where(common_filter(usage_attempt),
-        usage_attempt.c.user_id == int(actor.id), usage_attempt.c.request_key.in_([
-            str(UUID(int=run_id)), str(uuid5(UUID(int=run_id), "fallback:1"))]),
+        usage_attempt.c.user_id == int(actor.id), usage_attempt.c.request_key.in_(chat_attempt_keys(run_id)),
     ).order_by(usage_attempt.c.create_date, usage_attempt.c.id))).mappings().all() if row["attempt_id"] else []
     attempt = next((item for item in attempts if item["id"] == row["attempt_id"]), None)
     routing = (attempt["price_snapshot"] or {}).get("routing", {}) if attempt else {}
@@ -355,6 +357,7 @@ async def execute_run(request, actor, run_id, conversation_id, assistant_id, bod
     attempt_finalized, provider_id, failure_error = False, "", None
     state, error_code, error_message = 4, "", ""
     try:
+        body = await tool_completion(request, body)
         async with factory() as db:
             flag = await db.scalar(sa.select(run.c.cancel_requested).where(run.c.id == run_id))
             if flag:
@@ -384,67 +387,100 @@ async def execute_run(request, actor, run_id, conversation_id, assistant_id, bod
         async with anyio.create_task_group() as tasks:
             tasks.start_soon(monitor, tasks)
             try:
-                for index in range(2):
-                    try:
-                        async with factory() as db:
-                            if await db.scalar(sa.select(run.c.cancel_requested).where(run.c.id == run_id)):
-                                cancelled = True
-                                raise AppError(409, "chat_cancelled", "已停止生成")
-                        last_save = time.monotonic()
-                        async with aclosing(request.app.state.model_client.stream_messages(config, route["model_code"],
-                            provider_messages(body, route), body.max_tokens)) as chunks:
-                            async for chunk in chunks:
-                                provider_id = chunk.provider_request_id
-                                if chunk.usage is not None:
-                                    usage = chunk.usage
-                                if chunk.choices and chunk.choices[0].delta.content:
-                                    addition = chunk.choices[0].delta.content
-                                    if len((content + addition).encode("utf-8")) > 64000:
-                                        raise AppError(502, "chat_output_too_large", "模型回答超过文本限制，请核对用量")
-                                    content += addition
-                                if time.monotonic() - last_save >= 0.3:
-                                    async with factory() as db:
-                                        await db.execute(message.update().where(owned(message, actor), message.c.id == assistant_id).values(content=content))
-                                        await db.commit()
-                                    last_save = time.monotonic()
-                        if not content:
-                            raise AppError(502, "empty_model_response", "模型未返回文本，请核对用量")
-                        with anyio.CancelScope(shield=True):
+                for tool_round in range(4):
+                    round_content, calls, round_started = "", [], False
+                    for index in range(2):
+                        try:
                             async with factory() as db:
-                                if provider_id:
-                                    await save_provider_id(db, attempt_id, price, actor, provider_id)
-                                await settle_model_usage(db, attempt_id, actor, usage, price, body.max_tokens)
-                            settled = True
-                            state = 3
-                        break
-                    except Exception as error:
-                        if cancelled or content or index or not route.get("fallback_snapshot") or not retryable(error):
-                            raise
-                        # 主请求先独立落账；未知费用不挪用，备用重新鉴权及预占
-                        if provider_id:
-                            error.provider_request_id = provider_id
-                        with anyio.CancelScope(shield=True):
-                            async with factory() as db:
-                                await record_invocation_failure(db, request, attempt_id, actor, error, price, usage, undispatched=True)
-                            attempt_finalized = True
-                        principal = await request.app.state.internal_client.get_browser_principal(SecretStr(
-                            request.cookies.get(session_cookie_name(request.app.state.settings.environment), "")))
-                        if principal.id != actor.id:
-                            raise AppError(401, "login_required", "当前登录主体已变化，请重新登录")
-                        actor = principal
-                        async with factory() as db:
-                            if await db.scalar(sa.select(run.c.cancel_requested).where(run.c.id == run_id)):
-                                cancelled = True
-                                raise AppError(409, "chat_cancelled", "已停止生成")
-                            # 新预占与运行关联屏蔽取消，保证停止后仍能找到并清理备用账本
+                                if await db.scalar(sa.select(run.c.cancel_requested).where(run.c.id == run_id)):
+                                    cancelled = True
+                                    raise AppError(409, "chat_cancelled", "已停止生成")
+                            last_save = time.monotonic()
+                            async with aclosing(stream_round(request.app.state.model_client.client, config, body, route)) as chunks:
+                                async for chunk in chunks:
+                                    provider_id = chunk.provider_request_id
+                                    round_started = round_started or chunk.output_started
+                                    if chunk.usage is not None:
+                                        usage = chunk.usage
+                                    if chunk.calls is not None:
+                                        calls = chunk.calls
+                                    if chunk.content:
+                                        if len((content + chunk.content).encode("utf-8")) > 16777215:
+                                            raise AppError(502, "chat_output_too_large", "模型回答超过消息存储容量，请核对用量")
+                                        content += chunk.content
+                                        round_content += chunk.content
+                                    if time.monotonic() - last_save >= 0.3:
+                                        async with factory() as db:
+                                            await db.execute(message.update().where(owned(message, actor), message.c.id == assistant_id).values(content=content))
+                                            await db.commit()
+                                        last_save = time.monotonic()
+                            if not round_content and not calls:
+                                raise AppError(502, "empty_model_response", "模型未返回文本或业务查询，请核对用量")
                             with anyio.CancelScope(shield=True):
-                                attempt_id, config, route, price = await reserve(db, actor, None, body,
-                                    str(uuid5(UUID(int=run_id), "fallback:1")), request, fallback=True,
-                                    root_attempt_id=root_id, fallback_reason=error.code, expected_route_id=root_route_id)
-                                attempt_finalized, usage, provider_id = False, None, ""
-                                await db.execute(run.update().where(run.c.id == run_id).values(attempt_id=attempt_id,
-                                    actual_model=route["model_code"], **modification(actor)))
-                                await db.commit()
+                                async with factory() as db:
+                                    if provider_id:
+                                        await save_provider_id(db, attempt_id, price, actor, provider_id)
+                                    await settle_model_usage(db, attempt_id, actor, usage, price, body.max_tokens)
+                                attempt_finalized = True
+                                if not calls:
+                                    settled, state = True, 3
+                            break
+                        except Exception as error:
+                            if cancelled or round_started or index or not route.get("fallback_snapshot") or not retryable(error):
+                                raise
+                            if provider_id:
+                                error.provider_request_id = provider_id
+                            with anyio.CancelScope(shield=True):
+                                async with factory() as db:
+                                    await record_invocation_failure(db, request, attempt_id, actor, error, price, usage, undispatched=True)
+                                attempt_finalized = True
+                            principal = await request.app.state.internal_client.get_browser_principal(SecretStr(
+                                request.cookies.get(session_cookie_name(request.app.state.settings.environment), "")))
+                            if principal.id != actor.id:
+                                raise AppError(401, "login_required", "当前登录主体已变化，请重新登录")
+                            actor = principal
+                            async with factory() as db:
+                                if await db.scalar(sa.select(run.c.cancel_requested).where(run.c.id == run_id)):
+                                    cancelled = True
+                                    raise AppError(409, "chat_cancelled", "已停止生成")
+                                with anyio.CancelScope(shield=True):
+                                    attempt_id, config, route, price = await reserve(db, actor, None, body,
+                                        chat_attempt_keys(run_id)[tool_round * 2 + 1], request, fallback=True,
+                                        root_attempt_id=root_id, fallback_reason=error.code, expected_route_id=root_route_id)
+                                    attempt_finalized, usage, provider_id = False, None, ""
+                                    await db.execute(run.update().where(run.c.id == run_id).values(attempt_id=attempt_id,
+                                        actual_model=route["model_code"], **modification(actor)))
+                                    await db.commit()
+                    if settled:
+                        break
+                    if tool_round == 3:
+                        raise AppError(502, "chat_tool_limit", "本轮业务查询次数已达到限制，请缩小问题范围")
+                    results = await tool_results(request, actor, calls, body.tools)
+                    try:
+                        body = CompatibleCompletionInput.model_validate({**body.model_dump(),
+                            "messages": [*body.messages, dict(role="assistant", content=round_content or None, tool_calls=calls), *results],
+                            "tool_choice": "none" if tool_round == 2 else "auto"})
+                    except ValidationError:
+                        raise AppError(422, "chat_context_too_large", "包含业务查询结果的上下文超过限制，请缩小查询范围") from None
+                    principal = await request.app.state.internal_client.get_browser_principal(SecretStr(
+                        request.cookies.get(session_cookie_name(request.app.state.settings.environment), "")))
+                    if principal.id != actor.id:
+                        raise AppError(401, "login_required", "当前登录主体已变化，请重新登录")
+                    actor = principal
+                    async with factory() as db:
+                        if await db.scalar(sa.select(run.c.cancel_requested).where(run.c.id == run_id)):
+                            cancelled = True
+                            raise AppError(409, "chat_cancelled", "已停止生成")
+                        with anyio.CancelScope(shield=True):
+                            attempt_id, config, route, price = await reserve(db, actor, None, body,
+                                chat_attempt_keys(run_id)[(tool_round + 1) * 2], request)
+                            attempt_finalized, usage, provider_id = False, None, ""
+                            root_id, root_route_id = attempt_id, route["id"]
+                            await db.execute(run.update().where(run.c.id == run_id).values(attempt_id=attempt_id,
+                                actual_model=route["model_code"], **modification(actor)))
+                            await db.commit()
+                    if content:
+                        content += "\n\n"
             finally:
                 tasks.cancel_scope.cancel()
         if cancelled and not settled:
@@ -483,3 +519,12 @@ async def execute_run(request, actor, run_id, conversation_id, assistant_id, bod
                 await db.execute(conversation.update().where(conversation.c.id == conversation_id,
                     conversation.c.active_run_id == run_id).values(active_run_id=0, **modification(actor)))
                 await db.commit()
+
+
+def chat_attempt_keys(run_id):
+    """四个模型轮次各有独立主备幂等键，首轮沿用既有键以兼容历史账本"""
+    keys = [str(UUID(int=run_id)), str(uuid5(UUID(int=run_id), "fallback:1"))]
+    for index in range(1, 4):
+        key = uuid5(UUID(int=run_id), f"tool-round:{index}")
+        keys.extend([str(key), str(uuid5(key, "fallback:1"))])
+    return keys

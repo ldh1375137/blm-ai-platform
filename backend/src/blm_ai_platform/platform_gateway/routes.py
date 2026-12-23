@@ -48,7 +48,7 @@ class ChatInput(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     model: str = Field(min_length=1, max_length=128)
     prompt: str = Field(min_length=1, max_length=4000)
-    max_tokens: int = Field(default=256, ge=32, le=2048)
+    max_tokens: int = Field(default=256, ge=1)
 
     @field_validator("prompt")
     @classmethod
@@ -85,7 +85,7 @@ class ProviderInput(BaseModel):
 class ResourceInput(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
     status: Literal[0, 1]
-    debug_max_tokens: int = Field(ge=32, le=2048)
+    debug_max_tokens: int = Field(ge=1)
     version: int = Field(ge=0)
     context_window: int | None = Field(default=None, ge=1, le=2097152)
 

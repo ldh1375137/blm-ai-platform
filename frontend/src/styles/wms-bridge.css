@@ -68,9 +68,12 @@ button, input, select, textarea { font-family: inherit; }
 .app-shell input[type="checkbox"]:checked::after { display: block; width: 4px; height: 8px; background: none; border: solid white; border-width: 0 2px 2px 0; border-radius: 0; transform: translate(-50%, -60%) rotate(45deg); }
 .app-shell input[type="checkbox"]:disabled { cursor: not-allowed; }
 .app-menu { padding-top: 0; }
+.is-collapsed .app-sidebar .app-menu { padding: 8px !important; overflow-y: auto; }
 .app-menu-item, .app-menu-group-title { display: flex; align-items: center; gap: 12px; font-size: 14px; cursor: pointer; }
 .app-menu-group-title { width: 100%; border: 0; text-align: left; }
-.app-menu-item > svg, .app-menu-group-title > svg:first-child { width: 18px; height: 18px; }
+.app-menu-item > svg, .app-menu-group-title > svg:first-child { width: 20px; height: 20px; flex-shrink: 0; }
+.is-collapsed .app-menu-item > svg, .is-collapsed .app-menu-group-title > svg:first-child { width: 22px; height: 22px; }
+.app-sidebar-collapse > svg { width: 20px; height: 20px; flex-shrink: 0; }
 .app-menu-group-title svg { flex-shrink: 0; }
 .app-menu-group-title:hover, .app-menu-item:hover { background-color: var(--color-fill-3); }
 .app-menu-group:has(.app-menu-item.is-active) > .app-menu-group-title { color: rgb(var(--primary-6)); }
@@ -104,11 +107,13 @@ body:has(.ui-modal[open]) { overflow: hidden; }
 .ui-modal-footer { display: flex; flex-shrink: 0; justify-content: flex-end; }
 .app-main { padding: 8px; }
 .ui-panel, .page-header, .workspace-welcome, .workspace-entry { background: var(--color-bg-1); border-color: var(--color-border-2); }
+.page-actions { padding: 12px 16px; border: 1px solid var(--color-border-2); border-radius: 4px; background: var(--color-bg-1); }
 .login-card { background: var(--color-bg-1); border-color: var(--color-border-2); }
 
 /* WMS configuration pages keep filters, actions and data in one working surface */
 .system-management { min-width: 0; padding: 0 16px; }
 .system-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 28px; padding: 16px 0 20px; border-bottom: 1px solid var(--color-line); }
+.ui-panel:not(.system-management) > .system-filter-bar { padding: 16px; }
 .system-filter-bar > label { display: flex; align-items: center; gap: 12px; min-width: 0; color: var(--color-text-2); white-space: nowrap; }
 .system-filter-bar .ui-input, .system-filter-bar .ui-select { width: 220px; }
 .system-filter-actions { display: flex; gap: 16px; margin-left: auto; }
@@ -116,7 +121,7 @@ body:has(.ui-modal[open]) { overflow: hidden; }
 .system-toolbar-refresh { margin-left: auto; }
 .system-expand-button.ui-button { background: var(--color-warning-light-1); color: rgb(var(--orange-6)); border-color: transparent; }
 .system-management > .ui-panel { border: 0; border-radius: 0; }
-.system-management > .ui-panel > .table-scroll { padding: 0; }
+.system-management > .ui-panel > .table-scroll { padding: 16px 0; }
 .system-management:not(.system-dictionary-content) > .ui-panel > .table-scroll { max-height: calc(100dvh - 280px); overflow-y: auto; }
 .system-management .ui-table th, .system-management .ui-table td { padding: 10px 16px; }
 .system-management .ui-table th { position: sticky; top: 0; z-index: 1; background: var(--color-fill-2); }

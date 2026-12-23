@@ -1,17 +1,21 @@
-"""独立MCP服务绑定业务用户并实时继承业务数据范围，业务库始终只读"""
+"""业务账号绑定允许只读查库，业务查询统一经配置工具调用远端业务API"""
 
+import hashlib
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 import sqlalchemy as sa
 
 from blm_ai_platform.mcp_gateway.models import business_scope
 from blm_ai_platform.mcp_gateway.routes import Actor, Database, PathId, administrator, audit_action
-from blm_ai_platform.mcp_gateway.wms_database import account_page, account_summaries, resource_page, source_settings, user_scope
+from blm_ai_platform.mcp_gateway.wms_database import account_page, account_summaries, source_settings, user_scope
 from blm_ai_platform.platform_gateway.access import author, common_filter, modification
 from blm_ai_platform.shared.browser_auth import session_cookie_name
 from blm_ai_platform.shared.errors import AppError
+from blm_ai_platform.mcp_gateway.business_api import api_tools, call_api_tool
+from blm_ai_platform.mcp_gateway.schemas import encoded
+from blm_ai_platform.mcp_gateway.business_sessions import authorized_token
 
 router = APIRouter(prefix="/internal/v1/mcp/business", tags=["mcp-business-permissions"])
 ResourceId = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,18}$", max_length=19)]
@@ -79,13 +83,12 @@ async def own_scope(actor: Actor, db: Database, request: Request):
     return await effective_scope(db, request.app.state.settings, actor)
 
 
-@router.get("/resources", summary="按本人绑定业务用户的实时权限分页读取目录")
+@router.get("/resources", summary="旧直查业务目录入口已停用，请通过业务系统MCP查询")
 async def resources(actor: Actor, db: Database, request: Request,
     kind: Annotated[Literal["owner", "warehouse"], Query()],
     page: Annotated[int, Query(ge=1, le=100000)] = 1,
     query: Annotated[str, Query(max_length=100)] = ""):
-    scope = await effective_scope(db, request.app.state.settings, actor, resolve=False)
-    return await resource_page(request.app.state.settings, kind, page, query, scope)
+    raise AppError(410, "business_query_moved", "业务目录请通过业务系统MCP查询，中台不再直接读取业务数据")
 
 
 @router.get("/accounts", summary="超管按账号或昵称前缀查找有效业务账号，仅返回绑定所需身份")
@@ -165,3 +168,52 @@ async def save_scope(user_id: PathId, body: ScopeInput, actor: Actor, db: Databa
         dict(previous_binding=stored_binding(row), binding=binding, source_digest=digest, identity_confirmed=True))
     await db.commit()
     return dict(version=body.version + 1)
+
+
+class BusinessRpcInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    jsonrpc: Literal["2.0"]
+    id: str | int | None = None
+    method: str = Field(min_length=1, max_length=100)
+    params: dict = Field(default_factory=dict)
+
+
+@router.post("/mcp", summary="业务API适配MCP：配置发现工具，经本人已授权Token调用测试系统")
+async def business_rpc(body: BusinessRpcInput, actor: Actor, db: Database, request: Request):
+    if len(encoded(body.model_dump())) > 32768:
+        raise AppError(413, "mcp_request_too_large", "MCP请求不得超过32KiB")
+    if body.method == "notifications/initialized" and body.id is None:
+        return Response(status_code=202)
+    if body.id is None:
+        raise AppError(422, "mcp_request_invalid", "MCP请求必须提供调用ID")
+    if body.method == "initialize":
+        version = body.params.get("protocolVersion")
+        if version not in ("2025-11-25", "2025-06-18"):
+            return dict(jsonrpc="2.0", id=body.id, error=dict(code=-32602, message="不支持的MCP协议版本"))
+        result = dict(protocolVersion=version, capabilities=dict(tools={}),
+            serverInfo=dict(name="blm-business-api", version="1.0.0"))
+    elif body.method == "tools/list":
+        result = dict(tools=[dict(name=item.name, description=item.description, inputSchema=item.inputSchema,
+            annotations=dict(readOnlyHint=True, destructiveHint=False)) for item in api_tools(request.app.state.settings)])
+    elif body.method == "tools/call":
+        name, arguments = body.params.get("name"), body.params.get("arguments", {})
+        tool = next((item for item in api_tools(request.app.state.settings) if item.name == name), None)
+        if not tool or set(body.params) - {"name", "arguments"}:
+            return dict(jsonrpc="2.0", id=body.id, error=dict(code=-32602, message="业务工具或参数无效"))
+        details = dict(tool=name, arguments_digest=hashlib.sha256(encoded(arguments)).hexdigest())
+        try:
+            scope = await effective_scope(db, request.app.state.settings, actor, resolve=False)
+            token = await authorized_token(request, actor, scope)
+            data = await call_api_tool(request.app.state.mcp_http, request.app.state.settings, tool, arguments, scope, token)
+            result = dict(content=[dict(type="text", text=encoded(data).decode())], structuredContent=data, isError=False)
+            details.update(status="succeeded", result_bytes=len(encoded(data)))
+        except (AppError, TimeoutError) as error:
+            if isinstance(error, TimeoutError):
+                error = AppError(504, "business_api_timeout", "业务API查询超时，不自动重试")
+            result = dict(content=[dict(type="text", text=error.message)], isError=True)
+            details.update(status="rejected" if error.status_code < 500 else "failed", error_code=error.code)
+        await audit_action(db, request, actor, "business:tool:call", int(actor.id), details)
+        await db.commit()
+    else:
+        return dict(jsonrpc="2.0", id=body.id, error=dict(code=-32601, message="不支持的MCP方法"))
+    return dict(jsonrpc="2.0", id=body.id, result=result)

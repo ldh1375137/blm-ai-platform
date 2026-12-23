@@ -88,12 +88,12 @@ export const RolesPage = defineComponent(() => {
         <ErrorNotice error={list.error || (!editing.value && error.value)} />
         <Panel class="system-management mb-3">
             <form class="system-filter-bar" style={{ borderBottom: '0' }} onSubmit={event => { event.preventDefault(); query.value = { ...filters }; }}>
+                <Button type="button" disabled={!catalog.value || list.loading} onClick={() => { error.value = null; editing.value = {}; }}>新增角色</Button>
                 <label>角色名称<input class="ui-input" placeholder="请输入角色名称" maxlength={100} value={filters.name} onInput={event => filters.name = (event.target as HTMLInputElement).value} /></label>
                 <label>角色编码<input class="ui-input" placeholder="请输入角色编码" maxlength={64} value={filters.code} onInput={event => filters.code = (event.target as HTMLInputElement).value} /></label>
                 <label>状态<select class="ui-select" value={filters.status} onChange={event => filters.status = (event.target as HTMLSelectElement).value}><SelectValue /><option value="">全部</option><option value="1">启用</option><option value="0">停用</option></select></label>
                 <div class="system-filter-actions"><Button type="submit" disabled={list.loading}><Search size={14} />查询</Button>
-                    <Button type="button" variant="secondary" onClick={() => { Object.assign(filters, { name: '', code: '', status: '' }); query.value = { ...filters }; }}><RotateCcw size={14} />重置</Button>
-                    <Button type="button" disabled={!catalog.value || list.loading} onClick={() => { error.value = null; editing.value = {}; }}>新增角色</Button></div>
+                    <Button type="button" variant="secondary" onClick={() => { Object.assign(filters, { name: '', code: '', status: '' }); query.value = { ...filters }; }}><RotateCcw size={14} />重置</Button></div>
             </form>
         </Panel>
         <ConfigTable columns={['序号', '角色名称', '角色编码', '类型', '权限数', '状态', '操作']} empty={!filteredRoles.value.length} loading={list.loading}>{filteredRoles.value.map((item, index) => <tr key={item.id}><td>{index + 1}</td><td>{item.name}</td><td>{item.code}</td><td>{item.builtin ? '内置角色' : '自定义角色'}</td><td>{item.permissions.length}</td><td><Status value={item.status} /></td><td><Button variant="ghost" disabled={!catalog.value} onClick={() => { error.value = null; editing.value = { item, detail: true }; }}>详情</Button><Button variant="ghost" disabled={!catalog.value} onClick={() => { error.value = null; editing.value = { item }; }}>编辑</Button></td></tr>)}</ConfigTable>
@@ -236,7 +236,7 @@ export const DictionariesPage = defineComponent(() => {
         <div class="system-dictionary-layout">
             <Panel class="system-dictionary-sidebar">
                 <div class="system-type-search"><input class="ui-input" aria-label="搜索字典类型" placeholder="搜索" value={typeSearch.value} onInput={event => typeSearch.value = (event.target as HTMLInputElement).value} /><Search size={16} aria-hidden="true" /></div>
-                <div class="system-type-heading"><h2>字典类型</h2><Button onClick={() => { error.value = null; editing.value = {}; }}><Plus size={14} />新建</Button>
+                <div class="system-type-heading"><Button onClick={() => { error.value = null; editing.value = {}; }}><Plus size={14} />新建</Button><h2>字典类型</h2>
                     </div>
                 <div class="system-type-list" aria-label="字典类型">{types.value.map(item => <button key={item.id} class={['system-type-row', selected.value?.id === item.id && 'is-selected']} aria-pressed={selected.value?.id === item.id} onClick={() => selected.value = item}>
                     <span>{item.name}{item.status === 0 && <span class="system-type-disabled">（停用）</span>}</span><span>{item.code}</span></button>)}

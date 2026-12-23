@@ -44,6 +44,11 @@ export interface BusinessScope extends BusinessResolvedScope {
     user_id: string; source_changed: boolean; binding_error: string | null; version: number;
 }
 export interface BusinessResourcePage { items: BusinessResource[]; total: number; page: number; page_size: number }
+export interface BusinessAuthorization {
+    status: 'unbound' | 'unauthorized' | 'authorized' | 'expired';
+    account: { id: string; username: string; display_name: string } | null;
+    expires_at: number | null; ready: boolean;
+}
 export interface Department { id: string; name: string; status: number; version: number; parent_id: string; parent_outside_scope: boolean }
 export interface DirectorySyncResult {
     departments: number; users: number; created_users: number; updated_users: number; disabled_users: number;
@@ -257,14 +262,17 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
 }
 
 export const api = {
+    businessAuthorization: (signal?: AbortSignal) => request<BusinessAuthorization>('/api/v1/mcp/business/authorization', { signal, timeoutMs: 30000 }),
+    authorizeBusiness: (password: string) => request<{ status: string; expires_at: number }>('/api/v1/mcp/business/authorization/login', { method: 'POST', body: JSON.stringify({ password }), timeoutMs: 30000 }),
+    revokeBusinessAuthorization: () => request<{ status: string }>('/api/v1/mcp/business/authorization/revoke', { method: 'POST' }),
     businessScope: (id: string, signal?: AbortSignal) => request<BusinessScope>(`/api/v1/mcp/business/users/${encodeURIComponent(id)}/scope`, { signal, timeoutMs: 30000 }),
     businessResources: (kind: 'owner' | 'warehouse', page: number, query: string, signal?: AbortSignal) => request<BusinessResourcePage>(`/api/v1/mcp/business/resources?${new URLSearchParams({ kind, page: String(page), query })}`, { signal, timeoutMs: 30000 }),
     businessAccounts: (page: number, query: string, signal?: AbortSignal) => request<BusinessAccountPage>(`/api/v1/mcp/business/accounts?${new URLSearchParams({ page: String(page), query })}`, { signal, timeoutMs: 30000 }),
     businessBindings: (ids: string[], signal?: AbortSignal) => request<{ items: BusinessAccountSummary[] }>(`/api/v1/mcp/business/bindings?${new URLSearchParams(ids.map(id => ['user_ids', id]))}`, { signal, timeoutMs: 30000 }),
     businessAccountScope: (id: string, signal?: AbortSignal) => request<BusinessResolvedScope>(`/api/v1/mcp/business/accounts/${encodeURIComponent(id)}/scope`, { signal, timeoutMs: 30000 }),
     saveBusinessScope: (id: string, body: { version: number; source_digest: string; binding: BusinessBinding | null; confirmed: true }) => request<{ version: number }>(`/api/v1/mcp/business/users/${encodeURIComponent(id)}/scope`, { method: 'POST', body: JSON.stringify(body), timeoutMs: 30000 }),
-    mcpServers: (signal?: AbortSignal) => request<{ items: McpServer[] }>('/api/v1/mcp/servers', { signal }),
-    mcpTools: (signal?: AbortSignal) => request<{ items: McpTool[] }>('/api/v1/mcp/tools', { signal }),
+    mcpServers: (signal?: AbortSignal, name = '') => request<{ items: McpServer[] }>(`/api/v1/mcp/servers?name=${encodeURIComponent(name)}`, { signal }),
+    mcpTools: (signal?: AbortSignal, name = '') => request<{ items: McpTool[] }>(`/api/v1/mcp/tools?name=${encodeURIComponent(name)}`, { signal }),
     mcpCalls: (page: number, signal?: AbortSignal) => request<Paged<McpCall>>(`/api/v1/mcp/calls?page=${page}`, { signal }),
     mcpAudits: (page: number, signal?: AbortSignal) => request<Paged<McpAudit>>(`/api/v1/mcp/audits?page=${page}`, { signal }),
     mcpRegister: (body: McpServerInput) => request<{ id: string }>('/api/v1/mcp/servers', { method: 'POST', body: JSON.stringify(body) }),
@@ -371,8 +379,8 @@ export const api = {
     }) => request<ProviderOverview>(`/api/v1/admin/${provider}/models/${encodeURIComponent(model)}`, {
         method: 'PUT', body: JSON.stringify(body),
     }),
-    modelCatalog: (page: number, signal?: AbortSignal) => request<Paged<ModelProduct>>(`/api/v1/model-catalog?page=${page}`, { signal }),
-    modelProducts: (page: number, signal?: AbortSignal) => request<Paged<ModelProduct>>(`/api/v1/admin/model-products?page=${page}`, { signal }),
+    modelCatalog: (page: number, signal?: AbortSignal, name = '') => request<Paged<ModelProduct>>(`/api/v1/model-catalog?page=${page}&name=${encodeURIComponent(name)}`, { signal }),
+    modelProducts: (page: number, signal?: AbortSignal, name = '') => request<Paged<ModelProduct>>(`/api/v1/admin/model-products?page=${page}&name=${encodeURIComponent(name)}`, { signal }),
     modelDeployments: (signal?: AbortSignal) => request<ModelDeployment[]>('/api/v1/admin/model-deployments', { signal }),
     publishModel: (body: { code: string; name: string; resource_id: string; data_policy: string; system_prompt?: string; version: number; price?: ModelPriceInput; fallback?: { resource_id: string; price: ModelPriceInput } }) =>
         request<{ id: string; route_id: string; route_version: number }>('/api/v1/admin/model-products/publish', { method: 'POST', body: JSON.stringify(body) }),
@@ -395,9 +403,9 @@ export const api = {
 
 export interface McpAcl { users: string[]; roles: string[]; departments: string[] }
 export interface McpServerInput { name: string; endpoint: string; owner: string; environment: 1 | 2; credential_ref: string }
-export interface McpServer extends McpServerInput { id: string; status: number; version: number }
+export interface McpServer extends McpServerInput { id: string; status: number; version: number; builtin?: boolean }
 export interface McpTool { id: string; server_id: string; server_name: string; name: string; snapshot: Record<string, unknown>;
-    digest: string; status: number; server_status: number; version: number; available: boolean; acl: McpAcl | null; review_note: string }
+    digest: string; status: number; server_status: number; version: number; available: boolean; acl: McpAcl | null; review_note: string; builtin?: boolean }
 export interface McpCall { id: string; tool_id: string; user_id: string; status: number; error_code: string;
     request_key: string; request_id: string; elapsed_ms: number; result_bytes: number; created_at: string }
 export interface McpAudit { id: string; action: string; target_id: string; request_id: string; details: unknown; created_at: string }

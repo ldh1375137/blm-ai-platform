@@ -148,8 +148,10 @@ def route_matches(route, resource) -> bool:
         route[key] == resource[key] for key in ("provider_id", "provider_code", "model_code", "base_url")))
 
 
-async def product_page(session: AsyncSession, page: int, *, admin: bool) -> dict:
+async def product_page(session: AsyncSession, page: int, *, admin: bool, name: str = "") -> dict:
     where = [common_filter(model_product)]
+    if name.strip():
+        where.append(sa.func.lower(model_product.c.name).contains(name.strip().lower(), autoescape=True))
     if not admin:
         where.append(model_product.c.status == 1)
     total = await session.scalar(sa.select(sa.func.count()).select_from(model_product).where(*where))
@@ -183,8 +185,8 @@ async def product_page(session: AsyncSession, page: int, *, admin: bool) -> dict
 
 
 @router.get("/model-catalog", summary="员工查看已发布逻辑模型及数据发送范围")
-async def catalog(actor: Employee, session: Database, page: Page = 1) -> dict:
-    result = await product_page(session, page, admin=False)
+async def catalog(actor: Employee, session: Database, page: Page = 1, name: Annotated[str, Query(max_length=100)] = "") -> dict:
+    result = await product_page(session, page, admin=False, name=name)
     if actor.admin or not result["items"]:
         return result
     latest_application = sa.select(model_application.c.id).where(common_filter(model_application),
@@ -214,8 +216,8 @@ async def catalog(actor: Employee, session: Database, page: Page = 1) -> dict:
 
 
 @router.get("/admin/model-products", summary="平台管理员分页查看逻辑模型及发布版本")
-async def products(actor: Administrator, session: Database, page: Page = 1) -> dict:
-    return await product_page(session, page, admin=True)
+async def products(actor: Administrator, session: Database, page: Page = 1, name: Annotated[str, Query(max_length=100)] = "") -> dict:
+    return await product_page(session, page, admin=True, name=name)
 
 
 @router.get("/admin/model-deployments", summary="读取可用于发布的已登记资源元数据，不返回厂商凭据")

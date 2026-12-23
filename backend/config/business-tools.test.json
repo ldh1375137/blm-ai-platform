@@ -1,0 +1,128 @@
+[
+  {
+    "name": "list_warehouses",
+    "title": "查询仓库",
+    "description": "查询仓库：按绑定账号在AMS测试系统的业务权限查询仓库列表，不额外限制启用状态。每次只查指定一页，每页20条，默认第1页。展示当前页、总数及是否有下一页，不能把一页说成全部；仅当用户要求下一页或指定页码时再次调用，不自动翻页。用户说下一页时使用上次仓库查询的next_page，未找到上次页码时先询问",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000,
+          "default": 1,
+          "description": "页码，从1开始；默认1，每页20条。用户要求下一页时传上次结果的next_page"
+        }
+      },
+      "additionalProperties": false
+    },
+    "origin": "https://ams-test.uparcel.cn",
+    "path": "/wms/warehouse/queryPageList",
+    "method": "GET",
+    "system": "AMS",
+    "readonly_confirmed": true,
+    "pagination": true,
+    "parameters": {
+      "pageNum": {
+        "$arg": "page"
+      },
+      "pageSize": 20
+    },
+    "row_fields": [
+      "warehouseId",
+      "warehouseCode",
+      "warehouseName",
+      "optStatus"
+    ]
+  },
+  {
+    "name": "list_owners",
+    "title": "查询货主",
+    "description": "查询货主：按绑定账号在AMS测试系统的业务权限查询货主列表，不额外限制启用状态。每次只查指定一页，每页20条，默认第1页。展示当前页、总数及是否有下一页，不能把一页说成全部；仅当用户要求下一页或指定页码时再次调用，不自动翻页。用户说下一页时使用上次货主查询的next_page，未找到上次页码时先询问",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000,
+          "default": 1,
+          "description": "页码，从1开始；默认1，每页20条。用户要求下一页时传上次结果的next_page"
+        }
+      },
+      "additionalProperties": false
+    },
+    "origin": "https://ams-test.uparcel.cn",
+    "path": "/wms/owner/queryPageList",
+    "method": "GET",
+    "system": "AMS",
+    "readonly_confirmed": true,
+    "pagination": true,
+    "parameters": {
+      "pageNum": {
+        "$arg": "page"
+      },
+      "pageSize": 20
+    },
+    "row_fields": [
+      "ownerId",
+      "ownerName",
+      "optStatus"
+    ]
+  },
+  {
+    "name": "outbound_progress",
+    "title": "查询出库进度",
+    "description": "按完整WMS出库单号精确查询出库进度。缺少单号先询问；以业务返回状态名称和时间解释进度，不猜百分比或时效。无数据表示不存在或无权查看；total大于1时请用户澄清，不能自行选单",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "order_no": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "完整WMS出库单号，不能使用销售或引用单号"
+        }
+      },
+      "required": [
+        "order_no"
+      ],
+      "additionalProperties": false
+    },
+    "origin": "https://wms-test.uparcel.cn",
+    "path": "/wms/ob-orderM/queryPageList",
+    "method": "POST",
+    "system": "AMS",
+    "readonly_confirmed": true,
+    "parameters": {
+      "orderNos": [
+        {
+          "$arg": "order_no"
+        }
+      ]
+    },
+    "row_fields": [
+      "orderNo",
+      "ownerId",
+      "ownerName",
+      "warehouseId",
+      "warehouseName",
+      "optStatus",
+      "localizeStatus",
+      "pickStatus",
+      "cancellingFlag",
+      "orderTime",
+      "expectTime",
+      "actualTime"
+    ],
+    "dictionaries": {
+      "optStatus": "/wms/base/dict/data/type/ob_order_status",
+      "localizeStatus": "/wms/base/dict/data/type/ob_localize_status",
+      "pickStatus": "/wms/base/dict/data/type/ob_pick_status"
+    },
+    "query": {
+      "pageNum": 1,
+      "pageSize": 20
+    }
+  }
+]

@@ -1,4 +1,7 @@
 import { defineComponent, onBeforeUnmount, ref, shallowRef, toRefs, watch } from 'vue';
+import { RouterLink } from 'vue-router';
+
+import { Search, RotateCcw } from '@lucide/vue';
 
 import { useAuth } from '../auth';
 import { AccessPagination } from '../components/model-access';
@@ -10,6 +13,7 @@ import { requestKey } from '../lib/request-key';
 const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'audits' | 'calls' }) => {
     const { user } = toRefs(useAuth());
     const tab = ref(props.section);
+    const name = ref(''), query = ref('');
     const servers = ref<McpServer[]>([]), tools = ref<McpTool[]>([]);
     const calls = ref<McpCall[]>([]), audits = ref<McpAudit[]>([]);
     const page = ref(1), total = ref(0), loading = ref(false), pending = ref(false);
@@ -29,17 +33,25 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
         controller?.abort();
         const current = new AbortController(); controller = current;
         loading.value = true; error.value = null;
+        if (tab.value === 'servers') servers.value = [];
+        if (tab.value === 'tools') tools.value = [];
         try {
-            if (tab.value === 'servers') servers.value = (await api.mcpServers(current.signal)).items;
-            else if (tab.value === 'tools') tools.value = (await api.mcpTools(current.signal)).items;
+            if (tab.value === 'servers') servers.value = (await api.mcpServers(current.signal, query.value)).items;
+            else if (tab.value === 'tools') tools.value = (await api.mcpTools(current.signal, query.value)).items;
             else if (tab.value === 'calls') { const data = await api.mcpCalls(page.value, current.signal); calls.value = data.items; total.value = data.total; }
             else { const data = await api.mcpAudits(page.value, current.signal); audits.value = data.items; total.value = data.total; }
         } catch (failure) { if (!current.signal.aborted && alive) error.value = failure; }
         finally { if (controller === current && alive) loading.value = false; }
     }
-    watch([tab, page], () => void load(), { immediate: true });
+    watch([tab, page, query], () => void load(), { immediate: true });
     onBeforeUnmount(() => { alive = false; controller?.abort(); });
 
+    function search(event?: SubmitEvent) {
+        event?.preventDefault();
+        const next = name.value.trim();
+        if (query.value === next) void load();
+        else query.value = next;
+    }
     function open(kind: typeof dialog.value, item?: McpTool) {
         selected.value = item || null; modalError.value = null; dialog.value = kind;
         if (kind === 'register') draft.value = { name: '', endpoint: '', owner: '', environment: 1, credential_ref: '' };
@@ -85,23 +97,27 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
     const json = (value: unknown) => JSON.stringify(value, null, 2);
 
     return () => <>
-        <PageHeader eyebrow="MCP 管理" title={{ tools: '工具目录', servers: '服务登记', audits: '管理审计', calls: '调用记录' }[tab.value]} description="仅支持公司公共资源的只读工具。" />
+        <PageHeader eyebrow="MCP 管理" title={{ tools: 'MCP 工具', servers: 'MCP 服务', audits: '管理审计', calls: '调用记录' }[tab.value]} />
         <Panel>
-            {tab.value === 'servers' && user.value?.admin && <div class="flex flex-wrap items-center gap-2 border-b border-line p-4">
-                <Button onClick={() => open('register')}>登记服务</Button>
-            </div>}
+            {['tools', 'servers'].includes(tab.value) && <form class="system-filter-bar" onSubmit={search}>
+                <label>{tab.value === 'tools' ? '工具名称' : '服务名称'}<input class="ui-input" placeholder="请输入（支持模糊查询）" maxlength={100} value={name.value} onInput={event => name.value = (event.target as HTMLInputElement).value} /></label>
+                <div class="system-filter-actions"><Button type="submit" disabled={loading.value || pending.value}><Search size={14} />查询</Button><Button type="button" variant="secondary" disabled={loading.value || pending.value} onClick={() => { name.value = ''; search(); }}><RotateCcw size={14} />重置</Button></div>
+                {tab.value === 'servers' && user.value?.admin && <Button type="button" onClick={() => open('register')}>登记服务</Button>}
+            </form>}
             {error.value && <ErrorNotice error={error.value} />}
             {notice.value && <p role="status" class="p-3 text-sm">{notice.value}</p>}
             <div class="table-scroll"><table class="ui-table">
                 {tab.value === 'servers' ? <><thead><tr><th>序号</th><th>服务名称</th><th>负责人</th><th>环境</th><th>固定地址</th><th class="text-center">状态</th><th class="text-center">操作</th></tr></thead>
-                    <tbody>{servers.value.map((item, index) => <tr key={item.id}><td>{index + 1}</td><td>{item.name}</td><td>{item.owner}</td><td>{item.environment === 1 ? '测试' : '生产'}</td><td class="break-all">{item.endpoint}</td><td class="text-center">{item.status ? '启用' : '停用'}</td><td class="text-center">
+                    <tbody>{servers.value.map((item, index) => <tr key={item.id}><td>{index + 1}</td><td>{item.name}</td><td>{item.owner}</td><td>{item.environment === 1 ? '测试' : '生产'}</td><td class="break-all">{item.endpoint}</td><td class="text-center">{item.builtin ? '内置 / 个人业务授权' : item.status ? '启用' : '停用'}</td><td class="text-center">
+                        {item.builtin ? <RouterLink to="/security" class="ui-button ui-button--ghost">前往授权</RouterLink> : <>
                         <Button variant="ghost" onClick={() => confirm(item.status ? '停用服务' : '启用服务', `确认${item.status ? '停用' : '启用'}“${item.name}”？已发出的请求不撤销。`, () => api.mcpServerAction(item.id, item.status ? 'disable' : 'enable', item.version))}>{item.status ? '停用' : '启用'}</Button>
                         <Button variant="ghost" disabled={!item.status} onClick={() => confirm('发现工具', `连接“${item.name}”执行initialize和tools/list。发现变化只创建待审核快照，不自动扩大授权。`, () => api.mcpServerAction(item.id, 'discover', item.version))}>发现工具</Button>
+                        </>}
                     </td></tr>)}</tbody></> : tab.value === 'tools' ? <><thead><tr><th>序号</th><th>工具</th><th>服务</th><th>版本ID</th><th class="text-center">状态</th><th class="text-center">操作</th></tr></thead>
-                    <tbody>{tools.value.map((item, index) => <tr key={item.id}><td>{index + 1}</td><td>{item.name}</td><td>{item.server_name}</td><td title={item.digest}>{item.id}</td><td class="text-center">{['待审核', '已发布', '停用'][item.status]}{!item.server_status ? ' / 服务停用' : ''}</td><td class="text-center">
+                    <tbody>{tools.value.map((item, index) => <tr key={item.id}><td>{index + 1}</td><td>{item.name}</td><td>{item.server_name}</td><td title={item.digest}>{item.builtin ? '内置配置' : item.id}</td><td class="text-center">{item.builtin ? '按个人业务权限查询' : <>{['待审核', '已发布', '停用'][item.status]}{!item.server_status ? ' / 服务停用' : ''}</>}</td><td class="text-center">
                         <Button variant="ghost" onClick={() => open('detail', item)}>契约详情</Button>
-                        {user.value?.admin && <><Button variant="ghost" onClick={() => open('publish', item)}>发布授权</Button><Button variant="ghost" disabled={item.status !== 1} onClick={() => confirm('停用工具', `确认停用“${item.name}”的当前版本？历史快照和调用记录保留。`, () => api.mcpDisable(item.id, item.version))}>停用</Button></>}
-                        <Button variant="ghost" disabled={!item.available} onClick={() => open('call', item)}>调用</Button>
+                        {user.value?.admin && !item.builtin && <><Button variant="ghost" onClick={() => open('publish', item)}>发布授权</Button><Button variant="ghost" disabled={item.status !== 1} onClick={() => confirm('停用工具', `确认停用“${item.name}”的当前版本？历史快照和调用记录保留。`, () => api.mcpDisable(item.id, item.version))}>停用</Button></>}
+                        {item.builtin ? <><RouterLink to="/security" class="ui-button ui-button--ghost">业务授权</RouterLink><RouterLink to="/chat" class="ui-button ui-button--ghost">前往 Chat</RouterLink></> : <Button variant="ghost" disabled={!item.available} onClick={() => open('call', item)}>调用</Button>}
                     </td></tr>)}</tbody></> : tab.value === 'calls' ? <><thead><tr><th>序号</th><th>工具版本</th><th>员工</th><th>请求ID</th><th>耗时</th><th class="text-center">状态</th><th class="text-center">操作</th></tr></thead>
                     <tbody>{calls.value.map((item, index) => <tr key={item.id}><td>{(page.value - 1) * 20 + index + 1}</td><td>{item.tool_id}</td><td>{item.user_id}</td><td>{item.request_id}</td><td>{item.elapsed_ms} ms</td><td class="text-center">{states[item.status]}</td><td class="text-center"><Button variant="ghost" onClick={() => { open('detail'); detail.value = item; }}>详情</Button></td></tr>)}</tbody></> : <><thead><tr><th>序号</th><th>动作</th><th>目标</th><th>时间</th><th>请求ID</th><th class="text-center">操作</th></tr></thead>
                     <tbody>{audits.value.map((item, index) => <tr key={item.id}><td>{(page.value - 1) * 20 + index + 1}</td><td>{item.action}</td><td>{item.target_id}</td><td>{item.created_at}</td><td>{item.request_id}</td><td class="text-center"><Button variant="ghost" onClick={() => { open('detail'); detail.value = item; }}>详情</Button></td></tr>)}</tbody></>}

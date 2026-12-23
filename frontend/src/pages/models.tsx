@@ -59,10 +59,10 @@ const ProviderSettings = defineComponent((props: {
             <PasswordField label="更新 API Key（可选）" name="api_key" maxlength={4096} autocomplete="new-password" hint="留空保留当前 Key" />
             <div class="flex items-end"><Button type="submit" busy={props.busy}>保存厂商配置</Button></div>
         </fieldset></form>
-        <h3 class="mt-4 border-t border-line pt-5 text-sm font-semibold">模型调试限制</h3>
+        <h3 class="mt-4 border-t border-line pt-5 text-sm font-semibold">模型能力配置</h3>
         <div class="mt-4 space-y-3">{props.overview.models.map(model => <form key={`${model.id}-${model.version}`} onSubmit={event => void saveModel(event, model)} class="rounded border border-line p-4"><fieldset disabled={props.busy} class="flex flex-wrap items-end gap-4">
             <label class="flex min-h-8 min-w-40 flex-1 items-center gap-3 text-sm"><input type="checkbox" name="enabled" v-initialChecked={model.status === 1} class="accent-brand" /><span class="break-all">{model.name || model.id}</span></label>
-            <Field label="单轮输出上限" name="limit" type="number" required min={32} max={2048} defaultValue={model.max_output_tokens ?? 2048} />
+            <Field label="模型官方输出上限 Token" name="limit" type="number" required min={1} defaultValue={model.max_output_tokens ?? 2048} />
             <Field label="上下文窗口Token" name="context_window" type="number" min={1} max={2097152} defaultValue={model.context_window ?? undefined} hint="按厂商官方资料填写" />
             <Button variant="secondary" type="submit" busy={props.busy}>保存模型配置</Button>
         </fieldset></form>)}</div>
@@ -144,7 +144,7 @@ const ProviderPanel = defineComponent((props: { provider: 'deepseek' | 'qwen'; o
                 <fieldset class="space-y-3 p-5" disabled={pending.value || loading.value}><legend class="sr-only">选择调试模型</legend>
                     {overview.value?.models.map(model => <label key={model.id} class={`block cursor-pointer rounded border p-4 transition ${selectedModel.value === model.id ? 'border-brand/50 bg-brand-soft/50' : 'border-line hover:border-brand/30'}`}>
                         <div class="flex items-center gap-3"><input type="radio" name="selected_model" value={model.id} checked={selectedModel.value === model.id} onInput={() => selectedModel.value = model.id} class="h-4 w-4 shrink-0 accent-brand" /><div class="min-w-0"><h3 class="break-all text-sm font-medium">{model.name || model.id}</h3>{model.name && <p class="mt-1 break-all font-mono text-xs text-muted">{model.id}</p>}</div></div>
-                        <dl class="mt-4 flex flex-wrap gap-x-6 gap-y-2 pl-7 text-sm text-muted"><div><dt>上下文窗口</dt><dd class="mt-1 font-mono text-ink">{model.context_window?.toLocaleString() ?? '未登记'}</dd></div><div><dt>单轮调试上限</dt><dd class="mt-1 font-mono text-ink">{model.max_output_tokens?.toLocaleString()}</dd></div><div><dt>状态</dt><dd class="mt-1 text-ink">{model.status === 1 ? '启用' : '停用'}</dd></div></dl>
+                        <dl class="mt-4 flex flex-wrap gap-x-6 gap-y-2 pl-7 text-sm text-muted"><div><dt>上下文窗口</dt><dd class="mt-1 font-mono text-ink">{model.context_window?.toLocaleString() ?? '未登记'}</dd></div><div><dt>模型输出上限</dt><dd class="mt-1 font-mono text-ink">{model.max_output_tokens?.toLocaleString()}</dd></div><div><dt>状态</dt><dd class="mt-1 text-ink">{model.status === 1 ? '启用' : '停用'}</dd></div></dl>
                     </label>)}
                     {!overview.value?.models.length && <div class="px-4 py-10 text-center text-sm leading-7 text-muted">{loading.value ? '正在读取可用模型…' : '暂无可用目录，请检查连接状态。'}</div>}
                 </fieldset>
@@ -154,7 +154,7 @@ const ProviderPanel = defineComponent((props: { provider: 'deepseek' | 'qwen'; o
                     <div><label for="model-prompt" class="ui-field-label">输入内容</label><textarea id="model-prompt" name="prompt" required maxlength={4000} rows={5} disabled={pending.value || !available.value}
                         placeholder="输入一段用于验证模型响应的简短文本" class="ui-textarea" />
                         <p class="mt-2 text-xs leading-5 text-muted">最多4,000字符。本次输入会发送至 {name.value}，不保存为平台聊天记录。</p></div>
-                    <div class="flex flex-wrap items-end justify-between gap-4"><div><label for="output-limit" class="mb-2 block text-xs font-medium">最大输出 Token</label><input key={`${selectedModel.value}-${currentModel.value?.max_output_tokens}`} id="output-limit" name="max_tokens" type="number" min={32} max={currentModel.value?.max_output_tokens ?? 2048} v-initialValue={Math.min(256, currentModel.value?.max_output_tokens ?? 2048)} required disabled={pending.value || !available.value} class="ui-input ui-input--compact" /></div>
+                    <div class="flex flex-wrap items-end justify-between gap-4"><div><label for="output-limit" class="mb-2 block text-xs font-medium">最大输出 Token</label><input key={`${selectedModel.value}-${currentModel.value?.max_output_tokens}`} id="output-limit" name="max_tokens" type="number" min={1} max={currentModel.value?.max_output_tokens ?? 2048} v-initialValue={Math.min(256, currentModel.value?.max_output_tokens ?? 2048)} required disabled={pending.value || !available.value} class="ui-input ui-input--compact" /></div>
                         <Button type="submit" busy={pending.value} disabled={!available.value || !selectedModel.value}><Send size={15} aria-hidden="true" />发送调试请求</Button></div>
                     <p class="rounded bg-amber-50 p-3 text-xs leading-6 text-amber-800">调试消耗厂商额度，不扣减中台月度预算。</p>
                     {props.provider === 'qwen' && <p class="text-xs leading-6 text-muted">API Key 须匹配地域与业务空间。</p>}<ErrorNotice error={chatError.value} />

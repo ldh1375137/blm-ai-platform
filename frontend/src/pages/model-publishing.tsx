@@ -1,5 +1,5 @@
 import { defineComponent, ref, shallowRef, toRefs, watch } from 'vue';
-import { Plus } from '@lucide/vue';
+import { Plus, Search, RotateCcw } from '@lucide/vue';
 
 import { useAuth } from '../auth';
 import { AccessPagination } from '../components/model-access';
@@ -10,6 +10,7 @@ import type { ModelCurrency, ModelDeployment, ModelProduct, ModelPriceInput, Pag
 export const ModelPublishingPage = defineComponent(() => {
     const { user } = toRefs(useAuth());
     const page = ref(1);
+    const name = ref(''), query = ref('');
     const products = ref<Paged<ModelProduct> | null>(null);
     const deployments = ref<ModelDeployment[]>([]);
     const editing = ref<ModelProduct | null>(null);
@@ -28,12 +29,12 @@ export const ModelPublishingPage = defineComponent(() => {
         active.value?.abort(); const controller = new AbortController(); active.value = controller;
         loading.value = true; error.value = null; products.value = null; deployments.value = []; editing.value = null; creating.value = false; statusTarget.value = null; deleteTarget.value = null; priceTarget.value = null;
         try {
-            const [models, sources] = await Promise.all([api.modelProducts(page.value, controller.signal), api.modelDeployments(controller.signal)]);
+            const [models, sources] = await Promise.all([api.modelProducts(page.value, controller.signal, query.value), api.modelDeployments(controller.signal)]);
             if (!controller.signal.aborted) { products.value = models; deployments.value = sources; }
         } catch (failure) { if (!controller.signal.aborted) error.value = failure; }
         finally { if (!controller.signal.aborted) loading.value = false; }
     };
-    watch(() => [page.value, user.value?.admin], (_value, _previous, onCleanup) => {
+    watch(() => [page.value, query.value, user.value?.admin], (_value, _previous, onCleanup) => {
         void load();
         onCleanup(() => active.value?.abort());
     }, { immediate: true, flush: 'post' });
@@ -57,7 +58,7 @@ export const ModelPublishingPage = defineComponent(() => {
     function pricingFields(current?: ModelPriceInput | null, prefix = 'price') {
         return <div class="grid gap-4 md:grid-cols-2">
             <div><label for={`${prefix}-currency`} class="ui-field-label">计价币种</label><select id={`${prefix}-currency`} required name={`${prefix}_currency`} class="ui-select" v-initialValue={current?.currency ?? 'CNY'}><SelectValue /><option value="CNY">CNY</option><option value="USD">USD</option></select></div>
-            <Field label="最大输出Token" name={`${prefix}_max_output`} type="number" required min={1} max={8192} defaultValue={current?.max_output_tokens} />
+            <Field label="最大输出Token" name={`${prefix}_max_output`} type="number" required min={1} defaultValue={current?.max_output_tokens} />
             <Field label="每百万输入Token价格" name={`${prefix}_input`} required pattern="[0-9]+(\.[0-9]{1,6})?" defaultValue={current?.input_per_million} />
             <Field label="每百万输出Token价格" name={`${prefix}_output`} required pattern="[0-9]+(\.[0-9]{1,6})?" defaultValue={current?.output_per_million} />
             <Field label="费率依据" name={`${prefix}_source`} maxlength={1000} defaultValue={current?.source} class="md:col-span-2" hint="填写型号、价格日期与来源" />
@@ -69,14 +70,23 @@ export const ModelPublishingPage = defineComponent(() => {
         await mutate(() => api.saveInvocationPrice(target.route!.id, { ...pricingInput(fields), status: 1,
             version: target.price?.version ?? 0 }), '当前版本费率已保存并启用。');
     }
+    function search(event?: SubmitEvent) {
+        event?.preventDefault();
+        const next = name.value.trim();
+        if (query.value === next && page.value === 1) void load();
+        else { query.value = next; page.value = 1; }
+    }
     return () => {
         if (!user.value?.admin) return <Panel class="p-8 text-center">仅平台管理员可发布模型。</Panel>;
         return <>
         <PageHeader eyebrow="MODEL PUBLISHING" title="模型发布"
             action={<div class="flex gap-2"><Button disabled={pending.value || loading.value || !products.value} onClick={() => { creating.value = true; editing.value = null; fallbackEnabled.value = false; }}><Plus size={14} />发布逻辑模型</Button></div>} />
         <ErrorNotice error={error.value} />{success.value && <p role="status" class="mb-3 rounded bg-brand-soft p-3 text-sm text-brand">{success.value}</p>}
-        <Panel class="pt-4"><div class="table-scroll"><table class="ui-table min-w-[850px]"><caption class="sr-only">公司逻辑模型</caption><thead><tr>{['序号', '名称', '编码', '发布版本', '真实部署', '状态', '操作'].map(title => <th key={title} class={title === '状态' || title === '操作' ? 'table-action' : undefined}>{title}</th>)}</tr></thead><tbody>{products.value?.items.map((product, index) => <tr key={product.id}><td class="table-index">{(page.value - 1) * 20 + index + 1}</td><td>{product.name}</td><td>{product.code}</td><td>{product.route ? `v${product.route.version}` : '未发布'}</td><td>{product.route ? `${product.route.provider} / ${product.route.model}` : '—'}</td><td class="table-action"><Badge tone={product.available ? 'success' : 'warning'}>{product.status === 0 ? '已停用' : product.available ? '已发布' : '部署不可用'}</Badge></td><td class="table-action"><Button variant="ghost" disabled={pending.value || loading.value} onClick={() => { editing.value = product; creating.value = false; fallbackEnabled.value = !!product.route?.fallback_snapshot; }}>发布新版本</Button><Button variant="ghost" disabled={pending.value || loading.value || !product.route} onClick={() => { error.value = null; priceTarget.value = product; }}>{product.price?.status === 1 ? '配置费率' : '补配费率'}</Button><Button variant="ghost" disabled={pending.value || loading.value} onClick={() => { error.value = null; statusTarget.value = product; }}>{product.status === 1 ? '停用' : '启用'}</Button><Button variant="ghost" disabled={pending.value || loading.value} onClick={() => { error.value = null; deleteTarget.value = product; }}>删除</Button></td></tr>)}</tbody></table></div>
-            {!products.value?.items.length && <p role="status" class="p-10 text-center text-sm text-muted">{loading.value ? '正在读取逻辑模型…' : error.value ? '读取失败，请重新打开页面' : '暂无已发布逻辑模型，请选择已登记型号发布'}</p>}
+        <Panel><form class="system-filter-bar" onSubmit={search}>
+                <label>模型名称<input class="ui-input" placeholder="请输入（支持模糊查询）" maxlength={100} value={name.value} onInput={event => name.value = (event.target as HTMLInputElement).value} /></label>
+                <div class="system-filter-actions"><Button type="submit" disabled={loading.value || pending.value}><Search size={14} />查询</Button><Button type="button" variant="secondary" disabled={loading.value || pending.value} onClick={() => { name.value = ''; search(); }}><RotateCcw size={14} />重置</Button></div>
+            </form><div class="table-scroll"><table class="ui-table min-w-[850px]"><caption class="sr-only">公司逻辑模型</caption><thead><tr>{['序号', '名称', '编码', '发布版本', '真实部署', '状态', '操作'].map(title => <th key={title} class={title === '状态' || title === '操作' ? 'table-action' : undefined}>{title}</th>)}</tr></thead><tbody>{products.value?.items.map((product, index) => <tr key={product.id}><td class="table-index">{(page.value - 1) * 20 + index + 1}</td><td>{product.name}</td><td>{product.code}</td><td>{product.route ? `v${product.route.version}` : '未发布'}</td><td>{product.route ? `${product.route.provider} / ${product.route.model}` : '—'}</td><td class="table-action"><Badge tone={product.available ? 'success' : 'warning'}>{product.status === 0 ? '已停用' : product.available ? '已发布' : '部署不可用'}</Badge></td><td class="table-action"><Button variant="ghost" disabled={pending.value || loading.value} onClick={() => { editing.value = product; creating.value = false; fallbackEnabled.value = !!product.route?.fallback_snapshot; }}>发布新版本</Button><Button variant="ghost" disabled={pending.value || loading.value || !product.route} onClick={() => { error.value = null; priceTarget.value = product; }}>{product.price?.status === 1 ? '配置费率' : '补配费率'}</Button><Button variant="ghost" disabled={pending.value || loading.value} onClick={() => { error.value = null; statusTarget.value = product; }}>{product.status === 1 ? '停用' : '启用'}</Button><Button variant="ghost" disabled={pending.value || loading.value} onClick={() => { error.value = null; deleteTarget.value = product; }}>删除</Button></td></tr>)}</tbody></table></div>
+            {!products.value?.items.length && <p role="status" class="p-10 text-center text-sm text-muted">{loading.value ? '正在读取逻辑模型…' : error.value ? '读取失败，请重新打开页面' : query.value ? '没有匹配的模型' : '暂无已发布逻辑模型，请选择已登记型号发布'}</p>}
             <AccessPagination page={page.value} total={products.value?.total ?? 0} loading={pending.value || loading.value || !products.value} onPage={(value => { page.value = value; })} />
         </Panel>
         {(creating.value || editing.value) && <Modal title={editing.value ? `发布新版本 · ${editing.value.name}` : "发布逻辑模型"} busy={pending.value} error={error.value} onClose={() => { editing.value = null; creating.value = false; }}>

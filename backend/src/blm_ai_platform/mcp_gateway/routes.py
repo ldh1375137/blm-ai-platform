@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from blm_ai_platform.mcp_gateway.models import audit, call, server, tool
+from blm_ai_platform.mcp_gateway.business_api import api_tools
 from blm_ai_platform.mcp_gateway.schemas import CallInput, PublishInput, ServerInput, VersionInput, encoded, schema_check, validate_value
 from blm_ai_platform.mcp_gateway.transport import connection, digest, discover, endpoint_headers, rpc
 from blm_ai_platform.shared.browser_auth import BrowserPrincipal, session_cookie_name
@@ -86,11 +87,18 @@ def version_check(row, body):
 
 
 @router.get("/servers", summary="管理员查看固定MCP服务登记")
-async def servers(actor: Actor, db: Database):
+async def servers(actor: Actor, db: Database, request: Request, name: Annotated[str, Query(max_length=100)] = ""):
     administrator(actor)
-    rows = (await db.execute(sa.select(server).where(common_filter(server)).order_by(server.c.create_date.desc()).limit(100))).mappings().all()
-    return dict(items=[dict(id=str(row["id"]), name=row["name"], endpoint=row["endpoint"], owner=row["owner"],
-        environment=row["environment"], credential_ref=row["credential_ref"], status=row["status"], version=row["lock_version"]) for row in rows])
+    statement = sa.select(server).where(common_filter(server))
+    if name.strip():
+        statement = statement.where(sa.func.lower(server.c.name).contains(name.strip().lower(), autoescape=True))
+    rows = (await db.execute(statement.order_by(server.c.create_date.desc()).limit(100))).mappings().all()
+    items = [dict(id=str(row["id"]), name=row["name"], endpoint=row["endpoint"], owner=row["owner"],
+        environment=row["environment"], credential_ref=row["credential_ref"], status=row["status"], version=row["lock_version"]) for row in rows]
+    if name.strip() in "业务系统查询" and api_tools(request.app.state.settings):
+        items.insert(0, dict(id="builtin-business", name="业务系统查询", endpoint="/api/v1/mcp/business/mcp",
+            owner="平台内置", environment=1, credential_ref="", status=1, version=0, builtin=True))
+    return dict(items=items)
 
 
 @router.post("/servers", summary="登记固定MCP服务，默认停用，不访问远端")
@@ -157,15 +165,27 @@ async def discovery(server_id: PathId, body: VersionInput, actor: Actor, db: Dat
 
 
 @router.get("/tools", summary="只返回当前主体已获准的发布工具，管理员同时查看待审核快照")
-async def tools(actor: Actor, db: Database):
-    rows = (await db.execute(sa.select(tool, server.c.name.label("server_name"), server.c.status.label("server_status"))
-        .select_from(tool.join(server, tool.c.server_id == server.c.id)).where(common_filter(tool), common_filter(server))
-        .order_by(tool.c.create_date.desc(), tool.c.id.desc()).limit(500))).mappings().all()
-    return dict(items=[dict(id=str(row["id"]), server_id=str(row["server_id"]), server_name=row["server_name"],
+async def tools(actor: Actor, db: Database, request: Request, name: Annotated[str, Query(max_length=100)] = ""):
+    statement = (sa.select(tool, server.c.name.label("server_name"), server.c.status.label("server_status"))
+        .select_from(tool.join(server, tool.c.server_id == server.c.id)).where(common_filter(tool), common_filter(server)))
+    if name.strip():
+        statement = statement.where(sa.func.lower(tool.c.name).contains(name.strip().lower(), autoescape=True))
+    rows = (await db.execute(statement.order_by(tool.c.create_date.desc(), tool.c.id.desc()).limit(500))).mappings().all()
+    items = [dict(id=str(row["id"]), server_id=str(row["server_id"]), server_name=row["server_name"],
         name=row["name"], snapshot=row["snapshot"], digest=row["snapshot_digest"], status=row["status"],
         server_status=row["server_status"], version=row["lock_version"], available=row["status"] == 1 and row["server_status"] == 1 and allowed(row, actor),
         acl=row["acl"] if actor.admin else None, review_note=row["review_note"] if actor.admin else "")
-        for row in rows if actor.admin or row["status"] == 1 and row["server_status"] == 1 and allowed(row, actor)])
+        for row in rows if actor.admin or row["status"] == 1 and row["server_status"] == 1 and allowed(row, actor)]
+    configured = []
+    for item in api_tools(request.app.state.settings):
+        if name.strip().lower() not in (item.name + " " + item.title).lower():
+            continue
+        snapshot = dict(name=item.name, title=item.title, description=item.description, inputSchema=item.inputSchema,
+            annotations=dict(readOnlyHint=True, destructiveHint=False))
+        configured.append(dict(id="builtin:" + item.name, server_id="builtin-business", server_name="业务系统查询",
+            name=item.title or item.name, snapshot=snapshot, digest=hashlib.sha256(encoded(snapshot)).hexdigest(),
+            status=1, server_status=1, version=0, available=False, acl=None, review_note="", builtin=True))
+    return dict(items=configured + items)
 
 
 @router.post("/tools/{tool_id}/publish", summary="确认只读公共资源并发布固定版本ACL，默认不给管理员执行特权")

@@ -1,6 +1,8 @@
 """固定内部接口的受认证 HTTP 调用"""
 
 import asyncio
+import json
+from uuid import uuid4
 
 import httpx
 from pydantic import BaseModel, SecretStr, TypeAdapter, ValidationError
@@ -225,3 +227,37 @@ class InternalServiceClient:
             return BrowserPrincipal.model_validate_json(response.content)
         except ValidationError:
             raise AppError(502, "invalid_identity_response", "主体复核返回格式异常") from None
+
+    async def business_mcp(self, session_cookie: SecretStr, method: str, params: dict) -> dict:
+        """从固定受认证MCP地址发现和执行工具，业务API地址及凭据不进入模型上下文"""
+        token = issue_service_token(self.settings, "mcp-gateway", frozenset({"mcp:gateway"}))
+        url = str(self.settings.internal_targets["mcp-gateway"].url).rstrip("/") + "/internal/v1/mcp/business/mcp"
+        request_id = uuid4().hex
+        headers = {"Authorization": f"Bearer {token}",
+            "Cookie": f"{session_cookie_name(self.settings.environment)}={session_cookie.get_secret_value()}"}
+        context = request_context.get()
+        if context:
+            headers.update({"X-Request-ID": context.request_id, "X-Trace-ID": context.trace_id})
+        try:
+            async with asyncio.timeout(35):
+                async with self.client.stream("POST", url, headers=headers, timeout=35, follow_redirects=False,
+                    json=dict(jsonrpc="2.0", id=request_id, method=method, params=params)) as response:
+                    if response.status_code == 401:
+                        raise AppError(401, "login_required", "当前会话失效，请重新登录")
+                    if response.status_code != 200:
+                        raise AppError(503, "business_tool_unavailable", "业务工具服务暂不可用")
+                    raw = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        raw.extend(chunk)
+                        if len(raw) > 131072:
+                            raise AppError(502, "business_tool_result_too_large", "业务工具响应超过限制")
+        except (httpx.RequestError, TimeoutError):
+            raise AppError(503, "business_tool_unavailable", "业务工具服务暂不可用，不自动重试") from None
+        try:
+            value = json.loads(raw)
+        except (ValueError, RecursionError):
+            raise AppError(502, "business_tool_response_invalid", "业务工具响应格式无效") from None
+        if (not isinstance(value, dict) or value.get("jsonrpc") != "2.0" or value.get("id") != request_id
+            or "error" in value or not isinstance(value.get("result"), dict)):
+            raise AppError(502, "business_tool_response_invalid", "业务工具未返回对应调用结果")
+        return value["result"]

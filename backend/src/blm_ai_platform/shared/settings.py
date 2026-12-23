@@ -103,6 +103,10 @@ class ServiceSettings(BaseSettings):
     mcp_allowed_origins: list[str] = Field(default_factory=list)
     mcp_server_tokens: dict[str, SecretStr] = Field(default_factory=dict, repr=False)
     wms_test_properties_file: str = ""
+    business_api_tools_file: str = ""
+    business_api_allowed_origins: list[str] = Field(default_factory=lambda: [
+        "https://ams-test.uparcel.cn", "https://wms-test.uparcel.cn", "https://oms-test.uparcel.cn"])
+    business_token_master_key: SecretStr | None = Field(default=None, repr=False)
 
     @model_validator(mode="after")
     def validate_storage_requirement(self):

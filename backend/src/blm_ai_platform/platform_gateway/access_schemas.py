@@ -28,7 +28,7 @@ class PublishingPrice(AccessInput):
     currency: Currency
     input_per_million: Money
     output_per_million: Money
-    max_output_tokens: int = Field(ge=1, le=8192)
+    max_output_tokens: int = Field(ge=1)
     source: str = Field(default="", max_length=1000)
 
 
