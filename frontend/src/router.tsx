@@ -20,6 +20,7 @@ import { McpPage } from './pages/mcp';
 import { OrganizationPage } from './pages/organization';
 import { OverviewPage } from './pages/overview';
 import { SecurityPage } from './pages/security';
+import { SkillsPage } from './pages/skills';
 import { DictionariesPage, MenusPage, RolesPage } from './pages/system';
 
 export const router = createRouter({
@@ -30,6 +31,8 @@ export const router = createRouter({
             { path: '', component: Layout, children: [
                 { path: '', component: OverviewPage },
                 { path: 'chat', component: ChatPage },
+                { path: 'skills', component: SkillsPage },
+                { path: 'skills/manage', redirect: '/skills' },
                 { path: 'chat/:conversationId(\\d+)', component: ChatPage, meta: { menuPath: '/chat' } },
                 { path: 'models', component: ModelsPage },
                 { path: 'api-keys', component: ApiKeysPage },

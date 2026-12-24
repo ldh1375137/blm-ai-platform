@@ -261,3 +261,26 @@ class InternalServiceClient:
             or "error" in value or not isinstance(value.get("result"), dict)):
             raise AppError(502, "business_tool_response_invalid", "业务工具未返回对应调用结果")
         return value["result"]
+
+    async def get_skill_roles(self, session_cookie: SecretStr) -> list[dict]:
+        """角色归认证服务管理，平台只获取当前管理员可配置的启用角色"""
+        token = issue_service_token(self.settings, "auth-service", frozenset({"auth:session:inspect"}))
+        headers = {"Authorization": f"Bearer {token}",
+            "Cookie": f"{session_cookie_name(self.settings.environment)}={session_cookie.get_secret_value()}"}
+        url = str(self.settings.internal_targets["auth-service"].url).rstrip("/") + "/internal/v1/auth/session/skill-roles"
+        try:
+            async with asyncio.timeout(self.settings.internal_timeout_seconds):
+                response = await self.client.get(url, headers=headers, follow_redirects=False)
+        except (httpx.RequestError, TimeoutError):
+            raise AppError(503, "identity_service_unavailable", "角色资料服务暂时不可用") from None
+        if response.status_code != 200:
+            raise AppError(503, "identity_service_unavailable", "无法核对Skill授权角色")
+        try:
+            roles = response.json()
+            if not isinstance(roles, list) or any(not isinstance(item, dict) or not isinstance(item.get("id"), str)
+                or not item["id"].isascii() or not item["id"].isdigit() or len(item["id"]) > 19
+                or not 0 < int(item["id"]) < 2**63 or not isinstance(item.get("name"), str) for item in roles):
+                raise ValueError("角色资料无效")
+            return roles
+        except ValueError:
+            raise AppError(502, "invalid_identity_response", "角色资料格式异常") from None

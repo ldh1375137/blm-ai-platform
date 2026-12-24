@@ -37,6 +37,26 @@ class ChatToolsTests(IsolatedAsyncioTestCase):
         self.assertIn("不自动翻页", body.messages[0]["content"])
         self.assertEqual(body.messages[-1]["content"], "查询第2页")
 
+    async def test_skill_inherits_catalog_and_injects_instructions_without_granting_permissions(self):
+        snapshot = dict(name="查询指引", tools=[], instructions="使用本轮工具事实回答")
+        body, catalog = await tool_completion(self.request, self.body, snapshot)
+        self.assertEqual(set(catalog), {"dynamic_query"})
+        self.assertIn(snapshot["instructions"], body.messages[1]["content"])
+        self.assertIn("业务权限", body.messages[1]["content"])
+
+    async def test_skill_restricts_discovered_catalog(self):
+        self.internal.business_mcp.return_value = dict(tools=[self.definition,
+            {**self.definition, "name": "other_query"}])
+        body, catalog = await tool_completion(self.request, self.body,
+            dict(name="受限查询", tools=["dynamic_query"], instructions="查询"))
+        self.assertEqual(set(catalog), {"dynamic_query"})
+        self.assertEqual([item["function"]["name"] for item in body.tools], ["dynamic_query"])
+
+    async def test_missing_skill_tool_rejected_before_model_execution(self):
+        with self.assertRaises(AppError):
+            await tool_completion(self.request, self.body,
+                dict(name="受限查询", tools=["missing_query"], instructions="查询"))
+
     async def test_non_readonly_or_malformed_catalog_rejected(self):
         for tools in ([{**self.definition, "annotations": {"readOnlyHint": False}}], None, [{}],
                 [{**self.definition, "annotations": None}], [{**self.definition, "annotations": []}],

@@ -148,7 +148,7 @@ async def navigation(account: CurrentAccount, session: Database):
     for row in rows:
         if not account.admin and row["path"] in {
             "/accounts", "/organization", "/roles", "/menus", "/dictionaries", "/identity-audits", "/services",
-            "/mcp/servers", "/mcp/audits",
+            "/mcp/servers", "/mcp/audits", "/skills/manage",
         }:
             continue
         if row["path"] == "/" and not account.admin:

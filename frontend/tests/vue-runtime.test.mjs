@@ -38,6 +38,11 @@ let chatRun;
 let chatUncertain = false;
 let chatStreaming = false;
 const chatRequests = [];
+const skillRequests = [];
+let skillDraft;
+let skillPublished;
+const skillVersions = [];
+const skillLogs = [];
 const mcpRequests = [];
 let mcpServer, mcpTool, mcpUncertain = false;
 let mcpCall;
@@ -139,6 +144,31 @@ before(async () => {
                 else if (path === '/api/v1/system/navigation' || path === '/api/v1/system/menus' && request.method === 'GET') data = menus;
                 else if (path === '/api/v1/system/catalog') data = { routes: Object.fromEntries(menus.map(menu => [menu.path, menu.name])), icons: ['menu'], permissions: [{ code: 'department:read', name: '部门管理', admin_only: false }] };
                 else if (path === '/api/v1/system/roles') data = [role];
+                else if (path.startsWith('/api/v1/skills')) {
+                    skillRequests.push({ path, method: request.method, body });
+                    const paged = items => ({ items, total: items.length, page: 1, page_size: 20 });
+                    if (path === '/api/v1/skills/options') data = { roles: [{ id: '1', name: '测试员工' }],
+                        tools: new URL(request.url, 'http://fixture').searchParams.get('include_tools') === 'false' ? [] : Array.from({ length: 45 }, (_, index) => ({ name: `query_${index}`, title: `合成工具${index}` })) };
+                    else if (path === '/api/v1/skills/available') data = paged(skillPublished && skillDraft.status === 1 ? [skillPublished] : []);
+                    else if (path === '/api/v1/skills/available/801') data = skillPublished;
+                    else if (path === '/api/v1/skills' && request.method === 'POST') {
+                        skillDraft = { ...body, id: '801', status: 0, version: 0, published_version: 0, role_ids: [] };
+                        data = { id: '801' };
+                    } else if (path === '/api/v1/skills') data = paged(skillDraft ? [skillDraft] : []);
+                    else if (path === '/api/v1/skills/801' && request.method === 'PUT') {
+                        skillLogs.unshift({ id: 'log-edit', action: 'skill:edit', actor: '测试员工', created_at: '2026-12-24T08:00:00Z', details: { changes: { name: { before: skillDraft.name, after: body.name } } } });
+                        Object.assign(skillDraft, body, { version: body.version + 1 }); data = {};
+                    } else if (path === '/api/v1/skills/801') data = skillDraft;
+                    else if (path === '/api/v1/skills/801/roles') { skillDraft.role_ids = body.role_ids; skillDraft.version++; data = {}; }
+                    else if (path === '/api/v1/skills/801/publish') {
+                        skillDraft.status = 1; skillDraft.version++; skillDraft.published_version++;
+                        skillPublished = { ...skillDraft, version: skillDraft.published_version, version_id: String(810 + skillDraft.published_version) };
+                        skillVersions.unshift(skillPublished); data = {};
+                    } else if (path === '/api/v1/skills/801/disable') { skillDraft.status = 2; skillDraft.version++; data = {}; }
+                    else if (path === '/api/v1/skills/801/versions') data = paged(skillVersions);
+                    else if (path === '/api/v1/skills/801/audits') data = paged(skillLogs);
+                    else { unknownRequests.push(path); status = 404; data = {}; }
+                }
                 else if (path === '/api/v1/system/dictionary-types') data = [];
                 else if (path === '/api/v1/departments') data = [department, ...(directorySynced ? [
                     { id: '11', name: '测试下级部门', status: 1, version: 1, parent_id: '10', parent_outside_scope: false },
@@ -362,7 +392,7 @@ test('Vue login preserves the protected destination and mounts dynamic navigatio
 });
 
 test('Feishu departments are read only even for a platform administrator', async () => {
-    assert.equal(await evaluate('document.body.innerText.includes("部门资料请在飞书维护")'), true);
+    assert.deepEqual(await evaluate('[...document.querySelectorAll("table[aria-label=部门目录] th")].map(item => item.textContent.trim())'), ['部门名称', '状态']);
     assert.equal(await evaluate('[...document.querySelectorAll("button")].some(el => /创建部门|编辑|保存/.test(el.textContent))'), false);
     assert.equal(await evaluate('document.querySelectorAll("dialog, input[name=name]").length'), 0);
 });
@@ -598,17 +628,22 @@ test('Trend failures display an error and refresh recovers the chart', async () 
     trendFailure = true;
     await navigate('/team-usage', '员工用量');
     await waitFor("document.body.innerText.includes('合成趋势读取失败')");
+    const before = businessRequests.filter(item => item.path.endsWith('/model-usage/trend'));
     trendFailure = false;
-    await click('刷新趋势');
+    await click('重试', 'document.querySelector(".usage-trends")');
     await waitFor("document.querySelectorAll('.usage-line-chart svg').length === 2");
     assert.equal(await evaluate("document.body.innerText.includes('合成趋势读取失败')"), false);
+    const after = businessRequests.filter(item => item.path.endsWith('/model-usage/trend'));
+    assert.equal(after.length, before.length + 1);
+    assert.equal(after.at(-1).path + after.at(-1).search, before.at(-1).path + before.at(-1).search);
+    assert.equal(await evaluate("!!document.querySelector('.usage-trends button') && [...document.querySelectorAll('.usage-trends button')].some(button => button.textContent.trim() === '重试')"), false);
 });
 
 test('Cost trends render daily and cumulative cost separately from budget configuration', async () => {
     menus.push({ id: '204', parent_id: '20', path: '/invocation-settings', name: '预算费率', kind: 2, icon: 'menu', visible: 1, status: 1 });
     await navigate('/invocation-settings', '预算费率');
     await waitFor("document.querySelectorAll('.usage-line-chart polyline').length === 2");
-    assert.equal(await evaluate("document.body.innerText.includes('区间累计成本不代表月度预算消耗') && !document.body.innerText.includes('部门与员工预算')"), true);
+    assert.equal(await evaluate("document.body.innerText.includes('区间成本不等于月度预算消耗') && !document.body.innerText.includes('部门与员工预算')"), true);
     await click('近 30 天');
     await waitFor("document.querySelectorAll('.usage-daily-table tbody tr').length === 30");
 });
@@ -649,13 +684,13 @@ test('Key QR waiting keeps close usable and cancels the outstanding challenge', 
         await navigate('/api-keys', '访问密钥');
         await waitFor("[...document.querySelectorAll('button')].some(button => button.textContent.trim() === '飞书扫码查看当前 Key' && !button.disabled)");
         await click('飞书扫码查看当前 Key');
-        await waitFor("document.body.innerText.includes('等待扫码授权并回调')");
+        await waitFor("document.querySelector('dialog')?.innerText.includes('请在飞书确认授权')");
         const before = qrCancels;
         await click('关闭', "document.querySelector('dialog')");
         await waitFor("!document.querySelector('dialog')");
         assert.ok(qrCancels > before);
         await click('飞书扫码查看当前 Key');
-        await waitFor("document.body.innerText.includes('等待扫码授权并回调')");
+        await waitFor("document.querySelector('dialog')?.innerText.includes('请在飞书确认授权')");
         await evaluate("document.querySelector('dialog button[aria-label=关闭弹窗]').click()");
         await waitFor("!document.querySelector('dialog')");
     } finally { user.admin = true; user.role_ids = [4]; }
@@ -713,7 +748,7 @@ test('Budget configuration shows one shared amount in two currencies and only ed
     menus.push({ id: '208', parent_id: '20', path: '/budget-settings', name: '预算配置', kind: 2, icon: 'menu', visible: 1, status: 1 });
     await navigate('/budget-settings', '自动汇率');
     await waitFor("document.body.innerText.includes('CNY · 70.00') && document.body.innerText.includes('USD · 10.00')");
-    assert.equal(await evaluate("document.body.innerText.includes('同一份预算') && document.body.innerText.includes('2026-12-23')"), true);
+    assert.equal(await evaluate("document.body.innerText.includes('两种币种共用额度，按 CNY 记账') && document.body.innerText.includes('2026-12-23')"), true);
     assert.equal(await evaluate("[...document.querySelectorAll('button')].filter(button => button.textContent.trim() === '配置预算').length"), 1);
     await click('配置预算');
     await waitFor("!!document.querySelector('dialog[open] input[name=amount]')");
@@ -731,6 +766,7 @@ test('Unavailable rate keeps the accounting amount and marks converted amount un
 });
 
 test('Chat creates directly, sends with Enter, escapes HTML and refreshes without another model request', async () => {
+    signedIn = true;
     if (!menus.some(item => item.id === '10')) menus.push({ id: '10', parent_id: '0', name: '工作空间', kind: 1, icon: 'menu', visible: 1, status: 1 });
     menus.push({ id: '105', parent_id: '10', path: '/chat', name: 'Chat 对话', kind: 2, icon: 'menu', visible: 1, status: 1 });
     chatRequests.length = 0;
@@ -748,8 +784,9 @@ test('Chat creates directly, sends with Enter, escapes HTML and refreshes withou
     await waitFor("document.querySelector('.chat-messages')?.innerText.includes('合成回答') && !document.querySelector('[aria-label=发送消息][aria-busy=true]')");
     assert.equal(chatRequests.filter(item => item.path.endsWith('/runs')).length, 1);
     assert.equal(await evaluate("window.fixtureInjected === true || !!document.querySelector('.chat-markdown script')"), false);
+    const previousLoad = await evaluate('performance.timeOrigin');
     await command('Page.reload');
-    await waitFor("document.querySelector('.chat-messages')?.innerText.includes('合成回答')");
+    await waitFor(`performance.timeOrigin !== ${previousLoad} && document.querySelector('.chat-messages')?.innerText.includes('合成回答')`);
     assert.equal(chatRequests.filter(item => item.path.endsWith('/runs')).length, 1);
 });
 
@@ -972,6 +1009,95 @@ test('MCP uncertain call only queries same-key state and employee view hides man
         await navigate('/mcp/tools', 'MCP 工具');
         assert.equal(await evaluate('[...document.querySelectorAll("button")].some(el => ["服务登记", "管理审计", "发布授权"].includes(el.textContent.trim()))'), false);
     } finally { mcpUncertain = false; user.admin = true; }
+});
+
+test('Skill acceptance: compact edit, role grant, publish, logs and responsive dialogs', async () => {
+    signedIn = true; user.admin = true;
+    if (!menus.some(item => item.id === '10')) menus.push({ id: '10', parent_id: '0', name: '工作空间', kind: 1, icon: 'menu', visible: 1, status: 1 });
+    if (!menus.some(item => item.id === '105')) menus.push({ id: '105', parent_id: '10', path: '/chat', name: 'Chat 对话', kind: 2, icon: 'menu', visible: 1, status: 1 });
+    if (!menus.some(item => item.id === '106')) menus.push({ id: '106', parent_id: '10', path: '/skills', name: 'Skill管理', kind: 2, icon: 'menu', visible: 1, status: 1 });
+    await navigate('/skills', '创建Skill');
+    await click('创建Skill');
+    await waitFor("!!document.querySelector('#skill-form input:not([disabled])')");
+    assert.equal(await evaluate("document.querySelector('.skill-advanced').open"), false);
+    for (const [index, value] of ['验收查询', 'acceptance-skill', '合成数据查询'].entries()) {
+        await evaluate(`(() => { const input = document.querySelectorAll('#skill-form .ui-input')[${index}]; input.value = ${JSON.stringify(value)}; input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    }
+    await fill('#skill-instructions', '仅根据本轮工具返回回答');
+    await click('保存草稿', 'document.querySelector("dialog")');
+    await waitFor("!document.querySelector('dialog[open]') && document.body.innerText.includes('验收查询')");
+    assert.deepEqual(skillRequests.find(item => item.method === 'POST' && item.path === '/api/v1/skills').body.tools, []);
+    await click('授权');
+    await waitFor("!!document.querySelector('#skill-form input[type=checkbox]')");
+    await evaluate("document.querySelector('#skill-form input[type=checkbox]').click()");
+    await click('保存授权', 'document.querySelector("dialog")');
+    await waitFor("!document.querySelector('dialog[open]')");
+    assert.deepEqual(skillDraft.role_ids, ['1']);
+    await click('发布');
+    await waitFor("!!document.querySelector('dialog[open] .skill-dialog-name')");
+    assert.equal(await evaluate("document.querySelector('dialog').innerText.includes('继承用户可用工具')"), true);
+    await click('确认发布', 'document.querySelector("dialog")');
+    await waitFor("!document.querySelector('dialog[open]') && document.body.innerText.includes('已发布')");
+    await click('编辑');
+    await waitFor("document.querySelector('#skill-form .ui-input')?.value === '验收查询'");
+    await fill('#skill-form .ui-input', '验收查询修改');
+    await command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    const mobileLayout = await evaluate("({ right: document.querySelector('dialog').getBoundingClientRect().right, width: innerWidth, first: document.querySelectorAll('#skill-form .ui-input')[0].getBoundingClientRect().top, second: document.querySelectorAll('#skill-form .ui-input')[1].getBoundingClientRect().top })");
+    assert.ok(mobileLayout.right <= mobileLayout.width && mobileLayout.second > mobileLayout.first, JSON.stringify(mobileLayout));
+    await click('保存草稿', 'document.querySelector("dialog")');
+    await waitFor("!document.querySelector('dialog[open]')");
+    await command('Emulation.clearDeviceMetricsOverride');
+    await click('日志');
+    await waitFor("!!document.querySelector('.skill-log-entry')");
+    await evaluate("document.querySelector('.skill-log-entry summary').click()");
+    await waitFor("document.querySelector('dialog').innerText.includes('验收查询修改')");
+    assert.equal(await evaluate("document.querySelector('dialog').innerText.includes('验收查询')"), true);
+    await click('关闭', 'document.querySelector("dialog")');
+});
+
+test('Skill acceptance: tool search and pagination retain selections without submitting the draft', async () => {
+    await click('编辑');
+    await waitFor("!!document.querySelector('#skill-form input:not([disabled])')");
+    await evaluate("document.querySelector('.skill-advanced summary').click(); const select = document.querySelector('#skill-tool-mode'); select.value = 'restricted'; select.dispatchEvent(new Event('change', { bubbles: true }));");
+    await waitFor("document.querySelectorAll('.skill-tool-picker input[type=checkbox]').length === 20");
+    const writes = skillRequests.filter(item => item.method === 'PUT').length;
+    await evaluate("document.querySelector('.skill-tool-picker input[type=checkbox]').click()");
+    await click('下一页', 'document.querySelector(".skill-tool-picker")');
+    await waitFor("document.querySelector('.skill-tool-picker').innerText.includes('合成工具20')");
+    await fill('#skill-tool-query', 'query_44');
+    await waitFor("document.querySelectorAll('.skill-tool-picker input[type=checkbox]').length === 1");
+    await evaluate("document.querySelector('.skill-tool-picker input[type=checkbox]').click()");
+    await fill('#skill-tool-query', '');
+    await waitFor("document.querySelectorAll('.skill-tool-picker input[type=checkbox]').length === 20");
+    assert.equal(await evaluate("document.querySelector('.skill-tool-picker input[type=checkbox]').checked"), true);
+    assert.equal(skillRequests.filter(item => item.method === 'PUT').length, writes);
+    await click('保存草稿', 'document.querySelector("dialog")');
+    await waitFor("!document.querySelector('dialog[open]')");
+    assert.deepEqual(skillDraft.tools, ['query_0', 'query_44']);
+});
+
+test('Skill acceptance: employee published view and Chat composer preserve version and layout', async () => {
+    user.admin = false;
+    await navigate('/skills', '验收查询');
+    assert.equal(await evaluate("[...document.querySelectorAll('button')].some(item => item.textContent.trim() === '创建Skill')"), false);
+    user.admin = true;
+    await navigate('/chat', '今天有什么可以帮你');
+    await click('新建对话');
+    await waitFor("location.pathname === '/chat/901' && document.querySelector('#chat-content:not([disabled])') && document.querySelector('#chat-model')?.value === 'fixture-chat'");
+    await waitFor("!!document.querySelector('#chat-skill option[value=\"801\"]')");
+    await evaluate("const select = document.querySelector('#chat-skill'); select.value = '801'; select.dispatchEvent(new Event('change', { bubbles: true }));");
+    await waitFor("document.querySelector('#chat-skill')?.value === '801'");
+    const skillSelection = await evaluate("({ title: document.querySelector('#chat-skill').parentElement.title, className: document.querySelector('#chat-skill').parentElement.className })");
+    assert.ok(skillSelection.title.includes('验收查询 · v1：合成数据查询'), JSON.stringify(skillSelection));
+    await fill('#chat-content', '合成Skill问题');
+    await command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    assert.equal(await evaluate("[...document.querySelectorAll('.chat-composer select, .chat-send')].every(item => { const box = item.getBoundingClientRect(); return box.left >= 0 && box.right <= innerWidth; })"), true);
+    await command('Emulation.clearDeviceMetricsOverride');
+    await evaluate("document.querySelector('.chat-composer').requestSubmit()");
+    await waitFor("document.body.innerText.includes('合成Skill问题')");
+    assert.equal(chatRequests.filter(item => item.path.endsWith('/runs')).at(-1).body.skill_id, '801');
+    assert.deepEqual(runtimeErrors, []);
+    assert.deepEqual(unknownRequests, []);
 });
 
 test('Browser run has no uncaught exceptions or requests outside the isolated fixtures', () => {

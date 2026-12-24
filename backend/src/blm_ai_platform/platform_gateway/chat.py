@@ -30,6 +30,7 @@ from blm_ai_platform.platform_gateway.invocation_schemas import CompletionInput
 from blm_ai_platform.platform_gateway.chat_tools import stream_round, tool_completion, tool_results
 from blm_ai_platform.platform_gateway.compat_schemas import CompatibleCompletionInput
 from blm_ai_platform.platform_gateway.models import model_resource
+from blm_ai_platform.platform_gateway.skills import execution_skill
 from blm_ai_platform.shared.browser_auth import protect_browser_request, session_cookie_name
 from blm_ai_platform.shared.errors import AppError
 
@@ -53,6 +54,7 @@ class RunInput(BaseModel):
     content: str = Field(default="", max_length=16000)
     max_tokens: int = Field(ge=1)
     regenerate: bool = False
+    skill_id: str = Field(default="", pattern=r"^(?:[1-9][0-9]{0,18})?$")
 
 
 def owned(table, actor):
@@ -193,13 +195,15 @@ async def conversation_detail(conversation_id: PathId, actor: Employee, session:
         created_at=iso_date(item["create_date"]),
         in_context=bool(item["in_context"]), model=by_id[item["run_id"]]["model"],
         actual_model=by_id[item["run_id"]]["actual_model"], status=STATES[by_id[item["run_id"]]["status"]],
+        skill=skill_label(by_id[item["run_id"]]["skill_snapshot"]),
         fallback=fallback_by_attempt.get(by_id[item["run_id"]]["attempt_id"], False)) for item in rows])
 
 
 @router.post("/conversations/{conversation_id}/runs", summary="提交一轮或重新生成；幂等重放返回原运行，不重复调用")
 async def submit_run(conversation_id: PathId, body: RunInput, actor: Employee, session: Database, request: Request):
     current = await require_conversation(session, actor, conversation_id, locked=True)
-    digest = hashlib.sha256(json.dumps(body.model_dump(mode="json"), sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    payload = body.model_dump(mode="json", exclude={"skill_id"} if not body.skill_id else set())
+    digest = hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
     previous = (await session.execute(sa.select(run).where(run.c.tenant_id == 0, run.c.owner_user_id == int(actor.id),
         run.c.request_key == str(body.request_key)))).mappings().one_or_none()
     if previous:
@@ -208,6 +212,9 @@ async def submit_run(conversation_id: PathId, body: RunInput, actor: Employee, s
         return dict(id=str(previous["id"]), replayed=True)
     if current["active_run_id"]:
         raise AppError(409, "chat_run_active", "当前会话仍在生成，请等待或停止")
+    if body.skill_id and int(body.skill_id) >= 2**63:
+        raise AppError(422, "skill_id_invalid", "Skill ID超出范围")
+    skill_snapshot = await execution_skill(session, actor, int(body.skill_id)) if body.skill_id else None
     # 与网关保持相同的文本边界；取最近15轮完整文本，不包含失败和被替换的回答。
     rows = list(reversed((await session.execute(sa.select(message).where(owned(message, actor),
         message.c.conversation_id == conversation_id, message.c.in_context == 1).order_by(
@@ -246,13 +253,16 @@ async def submit_run(conversation_id: PathId, body: RunInput, actor: Employee, s
         owner_user_id=int(actor.id), sequence=sequence, role=2, run_id=run_id, **author(actor)))
     await session.execute(run.insert().values(id=run_id, conversation_id=conversation_id, owner_user_id=int(actor.id),
         request_key=str(body.request_key), payload_digest=digest, user_message_id=user_id,
-        assistant_message_id=assistant_id, model=body.model, **author(actor)))
+        assistant_message_id=assistant_id, model=body.model,
+        skill_id=int(skill_snapshot["id"]) if skill_snapshot else 0,
+        skill_version_id=int(skill_snapshot["version_id"]) if skill_snapshot else 0,
+        skill_snapshot=skill_snapshot, **author(actor)))
     values = dict(active_run_id=run_id, next_sequence=sequence + 1, **modification(actor))
     if current["next_sequence"] == 1 and current["title"] == "新对话":
         values["title"] = body.content.strip().replace("\n", " ")[:40]
     await session.execute(conversation.update().where(conversation.c.id == conversation_id).values(**values))
     await session.commit()
-    request.app.state.chat_tasks.start_soon(run_task, request, actor, run_id, conversation_id, assistant_id, completion)
+    request.app.state.chat_tasks.start_soon(run_task, request, actor, run_id, conversation_id, assistant_id, completion, skill_snapshot)
     return dict(id=str(run_id), replayed=False)
 
 
@@ -274,7 +284,7 @@ async def run_snapshot(session, actor, run_id):
         error_code=row["error_code"], error_message=row["error_message"],
         fallback=bool(routing.get("fallback_reason")), fallback_reason=routing.get("fallback_reason", ""),
         root_attempt_id=routing.get("root_attempt_id"),
-        execution_trace=row["execution_trace"],
+        execution_trace=row["execution_trace"], skill=skill_label(row["skill_snapshot"]),
         attempts=[dict(id=str(item["id"]), routing=(item["price_snapshot"] or {}).get("routing"),
             pending=item["status"] == 1, error_code=item["error_code"],
             prompt_tokens=item["prompt_tokens"], completion_tokens=item["completion_tokens"],
@@ -343,15 +353,19 @@ async def run_events(run_id: PathId, actor: Employee, session: Database, request
     return StreamingResponse(events(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
 
-async def run_task(request, actor, run_id, conversation_id, assistant_id, body):
+def skill_label(snapshot):
+    return {key: snapshot[key] for key in ("id", "version_id", "code", "name", "version")} if snapshot else None
+
+
+async def run_task(request, actor, run_id, conversation_id, assistant_id, body, skill_snapshot=None):
     try:
-        await execute_run(request, actor, run_id, conversation_id, assistant_id, body)
+        await execute_run(request, actor, run_id, conversation_id, assistant_id, body, skill_snapshot)
     except Exception:
         # 存储故障交给过期恢复，不让单个任务终止应用；不记录正文或SQL参数。
         logging.getLogger(__name__).error("Chat worker persistence failed; run_id=%s", run_id)
 
 
-async def execute_run(request, actor, run_id, conversation_id, assistant_id, body):
+async def execute_run(request, actor, run_id, conversation_id, assistant_id, body, skill_snapshot=None):
     """后台运行只在提交时创建；SSE断开不取消，显式停止和服务关闭才取消。"""
     factory = request.app.state.storage.session_factory
     attempt_id, price, usage = None, None, None
@@ -376,7 +390,7 @@ async def execute_run(request, actor, run_id, conversation_id, assistant_id, bod
 
     try:
         discovery_id = await record_step(kind="discovery", name="tools/list", title="发现可用 MCP 工具")
-        body, catalog = await tool_completion(request, body)
+        body, catalog = await tool_completion(request, body, skill_snapshot)
         await record_step(step_id=discovery_id, status="succeeded", tool_count=len(catalog))
         async with factory() as db:
             flag = await db.scalar(sa.select(run.c.cancel_requested).where(run.c.id == run_id))

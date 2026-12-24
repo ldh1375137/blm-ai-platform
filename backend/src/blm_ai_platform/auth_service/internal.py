@@ -8,7 +8,7 @@ from typing import Annotated
 from pydantic import BaseModel, Field
 
 from blm_ai_platform.auth_service.routes import CurrentAccount, Database, SessionStore, UserResponse, load_account, session_key
-from blm_ai_platform.auth_service.models import auth_department, platform_user
+from blm_ai_platform.auth_service.models import auth_department, auth_role, platform_user
 from blm_ai_platform.auth_service.management import user_scope
 from blm_ai_platform.shared.errors import AppError
 from blm_ai_platform.shared.service_auth import require_service_scope
@@ -23,6 +23,16 @@ principal_router = APIRouter(
     prefix="/internal/v1/auth", tags=["internal-auth"],
     dependencies=[Depends(require_service_scope("auth:principal:inspect"))],
 )
+
+
+@router.get("/session/skill-roles", summary="管理员通过服务认证读取Skill可授权的启用角色")
+async def skill_roles(account: CurrentAccount, session: Database):
+    if not account.admin:
+        raise AppError(403, "administrator_required", "仅平台管理员可配置Skill授权")
+    rows = (await session.execute(sa.select(auth_role.c.id, auth_role.c.name).where(
+        auth_role.c.tenant_id == 0, auth_role.c.is_deleted == 0, auth_role.c.status == 1)
+        .order_by(auth_role.c.id))).mappings().all()
+    return [dict(id=str(row["id"]), name=row["name"]) for row in rows]
 
 
 @principal_router.get("/users/{user_id}", summary="平台以专用服务范围复核个人Key所属员工，不签发授权")

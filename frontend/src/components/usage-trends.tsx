@@ -50,7 +50,8 @@ export const UsageTrends = defineComponent((props: {
     const data = ref<UsageTrend | null>(null);
     const loading = ref(false);
     const error = ref<unknown>(null);
-    watch(() => [props.scope, props.days, props.currency, props.revision], (_value, _previous, onCleanup) => {
+    const retry = ref(0);
+    watch(() => [props.scope, props.days, props.currency, props.revision, retry.value], (_value, _previous, onCleanup) => {
         const controller = new AbortController();
         data.value = null; error.value = null; loading.value = true;
         Promise.all([api.usageTrend(props.scope, props.days, props.currency, controller.signal), api.budgetCurrency(controller.signal)])
@@ -79,6 +80,7 @@ export const UsageTrends = defineComponent((props: {
 
             </div></div>
             <ErrorNotice error={error.value} />
+            {!!error.value && <Button type="button" variant="secondary" disabled={loading.value} onClick={() => retry.value++}>重试</Button>}
             {loading.value ? <p role="status" class="usage-trends-state">正在汇总近 {props.days} 天数据…</p> : data.value && <>
                 <div class="usage-stat-grid">{cards.map(([label, value]) => <div key={label}><span>{label}</span><strong>{value}</strong></div>)}</div>
                 {!calls && <p class="usage-empty" role="status">当前条件暂无调用记录</p>}

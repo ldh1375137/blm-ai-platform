@@ -202,6 +202,7 @@ export interface ChatMessage {
     in_context: boolean; model: string; actual_model: string; status: string;
     fallback?: boolean;
     created_at: string;
+    skill?: ChatSkill | null;
 }
 export interface ChatDetail extends ChatConversation { has_more: boolean; messages: ChatMessage[] }
 export interface ChatRun {
@@ -213,6 +214,7 @@ export interface ChatRun {
     attempts?: { id: string; routing: UsageAttempt['routing']; pending: boolean; error_code: string;
         prompt_tokens: number; completion_tokens: number; reserved_amount: string; currency: string; cost_amount: string | null }[];
     execution_trace: ChatExecutionStep[] | null;
+    skill?: ChatSkill | null;
 }
 export interface ChatExecutionStep {
     id: string; parent_id?: string; kind: 'discovery' | 'model' | 'mcp'; name: string; title: string;
@@ -221,7 +223,24 @@ export interface ChatExecutionStep {
     tool_count?: number; tool_calls?: number; result_bytes?: number;
     attempt_id?: string; total?: number; current?: number; returned?: number; has_more?: boolean; next_page?: number;
 }
-export interface ChatRunInput { request_key: string; model: string; content: string; max_tokens: number; regenerate: boolean }
+export interface ChatSkill { id: string; version_id: string; code: string; name: string; version: number }
+export interface SkillContent {
+    code: string; name: string; description: string; instructions: string; tools: string[]; example: string;
+}
+export interface SkillSummary {
+    id: string; code: string; name: string; description: string; status: number;
+    version: number; published_version: number; updated_at: string;
+}
+export interface SkillDetail extends SkillContent {
+    id: string; status: number; version: number; published_version: number; role_ids: string[];
+}
+export interface SkillVersion extends SkillContent, ChatSkill { created_at?: string }
+export interface SkillAudit {
+    id: string; action: string; actor: string; created_at: string; request_id: string;
+    details: Record<string, unknown> & { changes?: Record<string, { before: unknown; after: unknown }> };
+}
+export interface SkillOptions { tools: { name: string; title: string }[]; roles: { id: string; name: string }[] }
+export interface ChatRunInput { request_key: string; model: string; content: string; max_tokens: number; regenerate: boolean; skill_id?: string }
 
 export class ApiError extends Error {
     status: number;
@@ -291,6 +310,17 @@ export const api = {
     mcpCall: (id: string, request_key: string, args: Record<string, unknown>) => request<{ id: string; status: number; replayed: boolean; result: unknown }>(`/api/v1/mcp/tools/${encodeURIComponent(id)}/call`, { method: 'POST', body: JSON.stringify({ request_key, arguments: args }), timeoutMs: 35000 }),
     mcpCallState: (id: string, key: string) => request<{ id: string; status: number; replayed: boolean; result: unknown }>(`/api/v1/mcp/tools/${encodeURIComponent(id)}/calls/${encodeURIComponent(key)}`),
     chatModels: (signal?: AbortSignal) => request<{ items: ChatModel[] }>('/api/v1/chat/models', { signal }),
+    skillList: (page: number, signal?: AbortSignal, query = '') => request<Paged<SkillSummary>>(`/api/v1/skills?page=${page}&query=${encodeURIComponent(query)}`, { signal }),
+    availableSkills: (page: number, signal?: AbortSignal, query = '') => request<Paged<SkillVersion>>(`/api/v1/skills/available?page=${page}&query=${encodeURIComponent(query)}`, { signal }),
+    availableSkill: (id: string, signal?: AbortSignal) => request<SkillVersion>(`/api/v1/skills/available/${encodeURIComponent(id)}`, { signal }),
+    skillOptions: (signal?: AbortSignal, includeTools = true) => request<SkillOptions>(`/api/v1/skills/options?include_tools=${includeTools}`, { signal }),
+    skillDetail: (id: string, signal?: AbortSignal) => request<SkillDetail>(`/api/v1/skills/${encodeURIComponent(id)}`, { signal }),
+    createSkill: (body: SkillContent) => request<{ id: string }>('/api/v1/skills', { method: 'POST', body: JSON.stringify(body) }),
+    editSkill: (id: string, body: SkillContent & { version: number }) => request<void>(`/api/v1/skills/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) }),
+    skillAction: (id: string, action: 'publish' | 'disable', version: number) => request<void>(`/api/v1/skills/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: JSON.stringify({ version }) }),
+    skillRoles: (id: string, version: number, role_ids: string[]) => request<void>(`/api/v1/skills/${encodeURIComponent(id)}/roles`, { method: 'PUT', body: JSON.stringify({ version, role_ids }) }),
+    skillVersions: (id: string, page: number, signal?: AbortSignal) => request<Paged<SkillVersion>>(`/api/v1/skills/${encodeURIComponent(id)}/versions?page=${page}`, { signal }),
+    skillAudits: (id: string, page: number, signal?: AbortSignal) => request<Paged<SkillAudit>>(`/api/v1/skills/${encodeURIComponent(id)}/audits?page=${page}`, { signal }),
     chatConversations: (page: number, signal?: AbortSignal) => request<Paged<ChatConversation>>(`/api/v1/chat/conversations?page=${page}`, { signal }),
     createChat: (title: string) => request<{ id: string }>('/api/v1/chat/conversations', { method: 'POST', body: JSON.stringify({ title }) }),
     chatDetail: (id: string, signal?: AbortSignal, before = 0) => request<ChatDetail>(`/api/v1/chat/conversations/${encodeURIComponent(id)}?before=${before}`, { signal }),

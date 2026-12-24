@@ -55,7 +55,7 @@ class ChatTests(IsolatedAsyncioTestCase):
 
     async def test_exact_retry_returns_existing_run_without_scheduling_or_writing(self):
         body = self.body()
-        digest = hashlib.sha256(json.dumps(body.model_dump(mode="json"), sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        digest = hashlib.sha256(json.dumps(body.model_dump(mode="json", exclude={"skill_id"}), sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         self.query_results(dict(id=2, conversation_id=1, payload_digest=digest, is_deleted=0))
         self.current["active_run_id"] = 2
         result = await chat.submit_run(1, body, self.actor, self.db, self.request)
@@ -83,7 +83,7 @@ class ChatTests(IsolatedAsyncioTestCase):
         self.query_results(messages=[dict(role=2, content="old answer"), dict(role=1, content="old question")])
         self.tasks.start_soon.side_effect = lambda *args: self.assertEqual(self.db.commit.await_count, 1)
         await chat.submit_run(1, self.body(), self.actor, self.db, self.request)
-        completion = self.tasks.start_soon.call_args.args[-1]
+        completion = self.tasks.start_soon.call_args.args[-2]
         self.assertEqual([item.content for item in completion.messages], ["old question", "old answer", "question"])
         self.assertTrue(completion.stream)
 
@@ -92,10 +92,31 @@ class ChatTests(IsolatedAsyncioTestCase):
         self.query_results(messages=[dict(id=11, sequence=2, role=2, content="old answer"),
                                      dict(id=10, sequence=1, role=1, content="question")])
         await chat.submit_run(1, body, self.actor, self.db, self.request)
-        completion = self.tasks.start_soon.call_args.args[-1]
+        completion = self.tasks.start_soon.call_args.args[-2]
         self.assertEqual([item.content for item in completion.messages], ["question"])
         updates = [call.args[0].compile().params for call in self.db.execute.call_args_list if call.args[0].is_update]
         self.assertEqual(updates[0]["in_context"], 0)
+
+    async def test_skill_submission_persists_snapshot_and_passes_fixed_version_to_task(self):
+        self.query_results()
+        snapshot = dict(id="11", version_id="12", code="fixture-skill", name="查询", version=1,
+            tools=[], instructions="使用本轮事实")
+        with patch.object(chat, "execution_skill", new=AsyncMock(return_value=snapshot)) as resolve:
+            await chat.submit_run(1, self.body(skill_id="11"), self.actor, self.db, self.request)
+        resolve.assert_awaited_once_with(self.db, self.actor, 11)
+        inserts = [call.args[0].compile().params for call in self.db.execute.call_args_list if call.args[0].is_insert]
+        saved = next(item for item in inserts if "skill_snapshot" in item)
+        self.assertEqual((saved["skill_id"], saved["skill_version_id"], saved["skill_snapshot"]), (11, 12, snapshot))
+        self.assertEqual(self.tasks.start_soon.call_args.args[-1], snapshot)
+
+    async def test_unavailable_skill_never_persists_or_schedules_a_run(self):
+        self.query_results()
+        with patch.object(chat, "execution_skill", new=AsyncMock(side_effect=AppError(403, "skill_unavailable", "不可用"))):
+            with self.assertRaises(AppError):
+                await chat.submit_run(1, self.body(skill_id="11"), self.actor, self.db, self.request)
+        self.tasks.start_soon.assert_not_called()
+        self.db.commit.assert_not_awaited()
+        self.assertEqual(self.db.execute.await_count, 1)
 
     async def test_empty_message_and_context_overflow_do_not_schedule(self):
         for content, messages, code in ((" ", [], "chat_content_empty"),
@@ -346,7 +367,7 @@ class ChatTests(IsolatedAsyncioTestCase):
 
     async def test_run_snapshot_exposes_both_attempts_without_hiding_pending_primary(self):
         row = dict(id=2, conversation_id=1, assistant_message_id=4, status=3, model="logical", actual_model="backup",
-                   cancel_requested=0, attempt_id=5, error_code="", error_message="", execution_trace=None)
+                   cancel_requested=0, attempt_id=5, error_code="", error_message="", execution_trace=None, skill_snapshot=None)
         routing = dict(root_attempt_id="3", actual_deployment=dict(provider="deepseek", model="backup"),
                        fallback_reason="model_timeout")
         attempts = [dict(id=3, status=1, error_code="model_timeout", price_snapshot={"routing": {}},

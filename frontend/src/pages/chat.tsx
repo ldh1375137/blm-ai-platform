@@ -1,12 +1,12 @@
 import { formatMoney } from '../lib/money';
 import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
-import { Plus, Send, Square, Pencil, Trash2, RotateCcw, PanelLeft, MessageSquare, Copy, Check, X, Sparkles, ArrowDown, Plug, Search, Atom } from '@lucide/vue';
+import { Plus, ArrowUp, ChevronDown, Settings2, Square, Pencil, Trash2, RotateCcw, PanelLeft, MessageSquare, Copy, Check, X, Sparkles, ArrowDown, Plug, Search, Atom } from '@lucide/vue';
 
 import { Badge, Button, ErrorNotice, Field, Modal } from '../components/ui';
 import { shanghaiTime } from '../components/model-access';
 import { api, ApiError } from '../lib/api';
-import type { ChatConversation, ChatDetail, ChatModel, ChatRun, ChatRunInput, Paged } from '../lib/api';
+import type { ChatConversation, ChatDetail, ChatModel, ChatRun, ChatRunInput, Paged, SkillVersion } from '../lib/api';
 import { requestKey } from '../lib/request-key';
 import { useAuth } from '../auth';
 import MarkdownIt from 'markdown-it';
@@ -60,6 +60,9 @@ export const ChatPage = defineComponent(() => {
     const page = ref(1); const history = ref<Paged<ChatConversation> | null>(null);
     const detail = ref<ChatDetail | null>(null); const models = ref<ChatModel[]>([]);
     const model = ref(''); const draft = ref('');
+    const skills = ref<SkillVersion[]>([]), skillId = ref(''), skillPage = ref(0), skillTotal = ref(0);
+    const skillLoading = ref(false), skillError = shallowRef<unknown>(null);
+    const selectedSkill = computed(() => skills.value.find(item => item.id === skillId.value));
     const selectedModel = computed(() => models.value.find(item => item.code === model.value));
     const snapshot = ref<ChatRun | null>(null); const usageDetail = ref<ChatRun | null>(null);
     const activeRun = computed(() => {
@@ -80,6 +83,35 @@ export const ChatPage = defineComponent(() => {
     let source: EventSource | null = null; let alive = true;
     let listController: AbortController | null = null; let detailController: AbortController | null = null;
     const modelController = new AbortController();
+    let skillController: AbortController | null = null;
+
+    async function selectSkill(id: string) {
+        skillController?.abort(); skillId.value = id; skillError.value = null;
+        if (!id) return;
+        const controller = new AbortController(); skillController = controller;
+        try {
+            const item = await api.availableSkill(id, controller.signal);
+            if (!controller.signal.aborted) skills.value = [...skills.value.filter(entry => entry.id !== id), item];
+        } catch (failure) {
+            if (!controller.signal.aborted) {
+                skills.value = skills.value.filter(item => item.id !== id); skillError.value = failure;
+            }
+        }
+    }
+    async function moreSkills() {
+        if (skillLoading.value) return;
+        skillLoading.value = true; skillError.value = null;
+        try {
+            const data = await api.availableSkills(skillPage.value + 1, modelController.signal);
+            if (!modelController.signal.aborted) {
+                const loaded = new Set(skills.value.map(item => item.id));
+                skills.value = [...skills.value, ...data.items.filter(item => !loaded.has(item.id))];
+                skillPage.value = data.page; skillTotal.value = data.total;
+            }
+        } catch (failure) { if (!modelController.signal.aborted) skillError.value = failure; }
+        finally { if (alive) skillLoading.value = false; }
+    }
+    watch(() => route.query.skill, id => { void selectSkill(typeof id === 'string' ? id : ''); }, { immediate: true });
 
     async function loadHistory() {
         listController?.abort(); const controller = new AbortController(); listController = controller;
@@ -141,12 +173,14 @@ export const ChatPage = defineComponent(() => {
         if (id) void loadDetail(id, controller.signal, true).then(async data => {
             const latest = data.messages.at(-1)?.model;
             if (!controller.signal.aborted && latest && models.value.some(item => item.code === latest)) model.value = latest;
+            if (!controller.signal.aborted && !route.query.skill) void selectSkill(data.messages.at(-1)?.skill?.id ?? '');
             if (!controller.signal.aborted && data.active_run_id) await subscribe(data.active_run_id, controller.signal);
         }).catch(failure => { if (!controller.signal.aborted) error.value = failure; })
             .finally(() => { if (!controller.signal.aborted) loading.value = false; });
         onCleanup(() => { controller.abort(); closeStream(); });
     }, { immediate: true });
     onMounted(() => {
+        void moreSkills();
         void api.chatModels(modelController.signal).then(data => {
             if (modelController.signal.aborted) return;
             models.value = data.items;
@@ -154,7 +188,7 @@ export const ChatPage = defineComponent(() => {
             model.value = data.items.find(item => item.code === latest)?.code ?? data.items[0]?.code ?? '';
         }).catch(failure => { if (!modelController.signal.aborted) error.value = failure; });
     });
-    onBeforeUnmount(() => { alive = false; closeStream(); listController?.abort(); detailController?.abort(); modelController.abort(); });
+    onBeforeUnmount(() => { alive = false; closeStream(); listController?.abort(); detailController?.abort(); modelController.abort(); skillController?.abort(); });
 
     function openDialog(value: typeof dialog.value, target?: ChatConversation) {
         modalError.value = null; dialogTitle.value = detail.value?.title ?? '新对话';
@@ -184,10 +218,14 @@ export const ChatPage = defineComponent(() => {
             if (regenerate) modalError.value = message; else error.value = message;
             return;
         }
+        if (!retry && skillId.value && !selectedSkill.value) {
+            error.value = '所选Skill暂不可用，请重新选择或明确切换为普通对话。';
+            return;
+        }
         const id = selectedId.value;
         const body = retry && uncertain.value?.conversationId === id ? uncertain.value.body : {
             request_key: requestKey(), model: model.value, max_tokens: selectedModel.value!.max_tokens,
-            content: regenerate ? '' : draft.value, regenerate,
+            content: regenerate ? '' : draft.value, regenerate, skill_id: skillId.value,
         };
         pending.value = true; error.value = null; modalError.value = null;
         let accepted = false;
@@ -240,6 +278,7 @@ export const ChatPage = defineComponent(() => {
     }
     function usageView(data: ChatRun) {
         return <div class="grid gap-2 text-sm"><p>状态：{stateName(data.status)}</p><p>逻辑模型：{data.model}</p><p>实际模型：{data.actual_model || (data.attempt_id ? '待核对' : '尚未调用')}</p>
+            {data.skill && <p>Skill：{data.skill.name} · v{data.skill.version}</p>}
             <p class="break-all">调用记录：{data.attempt_id || '未预占'}</p>
             {data.fallback && <p>已切换备用模型，原因：{data.fallback_reason}</p>}
             {!!data.attempts?.length ? data.attempts.map(attempt => <div key={attempt.id} class="grid gap-1 border-t border-line pt-2">
@@ -254,6 +293,7 @@ export const ChatPage = defineComponent(() => {
     function traceView(data: ChatRun) {
         const steps = data.execution_trace;
         return <div class="grid gap-4 text-sm">
+            {data.skill && <p>Skill：{data.skill.name} · v{data.skill.version}</p>}
             <div class="chat-trace-heading"><Badge tone={data.status === 'succeeded' ? 'success' : running(data.status) ? 'neutral' : 'warning'}>{stateName(data.status)}</Badge>
                 {steps?.length ? <span class="text-muted">{steps.length} 个步骤 · 按执行顺序</span> : null}</div>
             {steps == null ? <><p>此回答未记录完整调用链路，历史 MCP 明细无法追溯。</p>
@@ -325,7 +365,7 @@ export const ChatPage = defineComponent(() => {
         modalBusy.value = true; error.value = null;
         try {
             const created = await api.createChat('新对话');
-            if (alive) { historyOpen.value = false; page.value = 1; await router.push(`/chat/${created.id}`); void loadHistory(); }
+            if (alive) { historyOpen.value = false; page.value = 1; await router.push({ path: `/chat/${created.id}`, query: skillId.value ? { skill: skillId.value } : {} }); void loadHistory(); }
         } catch (failure) { if (alive) error.value = failure; }
         finally { if (alive) modalBusy.value = false; }
     }
@@ -360,9 +400,10 @@ export const ChatPage = defineComponent(() => {
                     <button type="button" class="chat-icon" title="删除会话" aria-label="删除会话" disabled={!detail.value || !!activeRun.value || pending.value} onClick={() => openDialog('delete')}><Trash2 size={16} /></button></>}
                 </div></header>
                 <div class="chat-notices"><ErrorNotice error={error.value} />
+                    <ErrorNotice error={skillError.value} />
                     {uncertain.value && uncertain.value.conversationId !== selectedId.value && <p role="alert">有一轮提交结果尚未确认，请先 <RouterLink to={`/chat/${uncertain.value.conversationId}`} class="text-brand">返回原会话恢复提交</RouterLink>。</p>}
                 </div>
-                {!selectedId.value ? <div class="chat-empty"><div class="chat-empty-mark"><Sparkles size={28} /></div><h2>今天有什么可以帮你？</h2><p>开始新对话，或继续历史会话。</p><Button busy={modalBusy.value} disabled={pending.value} onClick={() => void createConversation()}><Plus size={16} />新建对话</Button></div>
+                {!selectedId.value ? <div class="chat-empty"><div class="chat-empty-mark"><Sparkles size={28} /></div><h2>今天有什么可以帮你？</h2><p>{selectedSkill.value ? `已选择Skill：${selectedSkill.value.name} · v${selectedSkill.value.version}，新建对话后使用。` : '开始新对话，或继续历史会话。'}</p><Button busy={modalBusy.value} disabled={pending.value} onClick={() => void createConversation()}><Plus size={16} />新建对话</Button></div>
                 : !detail.value ? <div class="chat-empty"><p>{loading.value ? '正在读取会话…' : '会话读取失败，请重新打开页面或返回历史列表。'}</p>{!loading.value && <Button variant="secondary" onClick={() => void refresh()}>重试读取</Button>}</div> : <>
                     <div ref={messagesBox} role="log" aria-label="对话消息" aria-live="off" class="chat-messages">
                         <div class="chat-reading-column">
@@ -372,6 +413,7 @@ export const ChatPage = defineComponent(() => {
                                 {item.role === 'assistant' && <div class="chat-assistant-heading"><span class="chat-assistant-mark"><Atom size={20} aria-hidden="true" /></span><strong>BLM AI</strong><span>{item.actual_model || item.model}{item.fallback ? ' · 已切换备用' : ''}</span>
                                     {item.status !== 'succeeded' && <span class={['chat-message-status', !running(item.status) && 'is-warning']}>{stateName(item.status)}</span>}
                                     {!item.in_context && item.status === 'succeeded' && <span>历史版本</span>}
+                                    {item.skill && <span>{item.skill.name} · v{item.skill.version}</span>}
                                 </div>}
                                 {item.role === 'assistant' && item.content
                                     ? <StreamingAnswer content={item.content} streaming={running(item.status)} onProgress={() => {
@@ -405,15 +447,33 @@ export const ChatPage = defineComponent(() => {
                                     event.preventDefault();
                                     if (!event.repeat && !activeRun.value && !pending.value && !uncertain.value && selectedModel.value && draft.value.trim()) (event.currentTarget as HTMLTextAreaElement).form?.requestSubmit();
                                 }} />
-                            <div class="chat-composer-toolbar"><div class="chat-composer-controls">
-                                <fieldset disabled={!!activeRun.value || pending.value || !!uncertain.value} class="chat-model-field"><label for="chat-model" class="sr-only">调用模型</label><select id="chat-model" class="chat-model-select" value={model.value} onChange={event => model.value = (event.target as HTMLSelectElement).value} required>
+                            <div class="chat-composer-toolbar">
+                                <div class="chat-skill-controls">
+                                    <fieldset disabled={!!activeRun.value || pending.value || !!uncertain.value} class="chat-model-field">
+                                        <label for="chat-skill" class="sr-only">选择Skill</label>
+                                        <div class={['chat-selector', { 'is-selected': !!skillId.value }]} title={selectedSkill.value ? `${selectedSkill.value.name} · v${selectedSkill.value.version}：${selectedSkill.value.description}` : '普通对话，可选择Skill使用专属任务指引'}>
+                                            <Sparkles size={15} aria-hidden="true" />
+                                            <select id="chat-skill" class="chat-skill-select" value={skillId.value} onChange={event => void selectSkill((event.target as HTMLSelectElement).value)}>
+                                                <option value="">普通对话</option>
+                                                {skillId.value && !selectedSkill.value && <option value={skillId.value}>所选Skill待核对或不可用</option>}
+                                                {skills.value.map(item => <option key={item.id} value={item.id}>{item.name} · v{item.version}</option>)}
+                                            </select>
+                                            <ChevronDown size={13} aria-hidden="true" />
+                                        </div>
+                                    </fieldset>
+                                    {(skillPage.value * 20 < skillTotal.value || skillPage.value === 0) && <button type="button" class="chat-text-action chat-skill-more" disabled={skillLoading.value || !!activeRun.value || pending.value || !!uncertain.value} onClick={() => void moreSkills()}>{skillLoading.value ? '加载中…' : '更多Skill'}</button>}
+                                    <RouterLink to="/skills" class="chat-icon chat-skill-manage" title="Skill管理" aria-label="Skill管理"><Settings2 size={16} /></RouterLink>
+                                </div>
+                                <div class="chat-composer-controls">
+                                <fieldset disabled={!!activeRun.value || pending.value || !!uncertain.value} class="chat-model-field"><label for="chat-model" class="sr-only">调用模型</label><div class="chat-selector chat-model-selector" title={selectedModel.value ? `${selectedModel.value.name} · ${selectedModel.value.actual_model}` : '暂无可调用模型'}><select id="chat-model" class="chat-model-select" value={model.value} onChange={event => model.value = (event.target as HTMLSelectElement).value} required>
                                     {!models.value.length && <option value="">暂无可调用模型</option>}{models.value.map(item => <option key={item.code} value={item.code}>{item.name} · {item.actual_model}</option>)}
-                                </select></fieldset>
+                                </select><ChevronDown size={13} aria-hidden="true" /></div></fieldset>
                                 {activeRun.value ? <button type="button" class="chat-send" title="停止生成" aria-label="停止生成" disabled={snapshot.value?.cancel_requested} onClick={() => openDialog('stop')}><Square size={17} /></button> : <>
-                                    <button type="submit" class="chat-send" title="发送消息" aria-label="发送消息" aria-busy={pending.value} disabled={pending.value || !selectedModel.value || !draft.value.trim() || !!uncertain.value}><Send size={17} /></button>
+                                    <button type="submit" class="chat-send" title="发送消息（Enter）" aria-label="发送消息" aria-busy={pending.value} disabled={pending.value || !selectedModel.value || !draft.value.trim() || !!uncertain.value}><ArrowUp size={20} /></button>
                                 </>}
                             </div></div>
                         </form>
+                        <p class="chat-composer-hint">Enter 发送 · Shift + Enter 换行</p>
                     </div></footer>
                 </>}
             </div>

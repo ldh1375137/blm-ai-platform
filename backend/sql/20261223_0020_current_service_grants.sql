@@ -1,5 +1,9 @@
--- 当前0020结构的服务账号最小授权；先完成全部迁移并由运维预建账号。
+-- 当前0024结构的服务账号最小授权；先完成全部迁移并由运维预建账号。
 -- 新环境使用本文件，不再依次执行历史版本的授权文件。
+GRANT SELECT, INSERT, UPDATE ON `blm_ai_platform`.`fd_skill` TO 'blmai_platform'@'localhost';
+GRANT SELECT, INSERT ON `blm_ai_platform`.`fd_skill_version` TO 'blmai_platform'@'localhost';
+GRANT SELECT, INSERT, UPDATE ON `blm_ai_platform`.`fd_skill_role` TO 'blmai_platform'@'localhost';
+GRANT SELECT, INSERT ON `blm_ai_platform`.`sys_skill_audit` TO 'blmai_platform'@'localhost';
 -- 本文件不创建账号、不修改密码、不授予GRANT OPTION。
 
 GRANT SELECT ON `blm_ai_platform`.`alembic_version` TO 'blmai_auth'@'localhost';

@@ -48,18 +48,18 @@ export const PasswordField = defineComponent((props: Omit<FieldProps, 'type'>, {
 
 export const Modal = defineComponent((props: {
     title: string; onClose: () => void; busy?: boolean; error?: unknown;
-}, { slots }) => {
+}, { slots, attrs }) => {
     const dialog = shallowRef<HTMLDialogElement | null>(null);
     const titleId = useId();
     onMounted(() => dialog.value?.showModal());
     onBeforeUnmount(() => dialog.value?.close());
-    return () => <dialog ref={dialog} class="ui-modal" aria-labelledby={titleId} aria-busy={props.busy}
+    return () => <dialog ref={dialog} class={['ui-modal', attrs.class]} aria-labelledby={titleId} aria-busy={props.busy}
         onCancel={event => { event.preventDefault(); if (!props.busy) props.onClose(); }}>
         <header class="ui-modal-header"><h2 id={titleId}>{props.title}</h2>
             <Button type="button" variant="ghost" disabled={props.busy} onClick={props.onClose} aria-label="关闭弹窗"><X size={16} /></Button>
         </header>
         <div class="ui-modal-body"><ErrorNotice error={props.error} />{slots.default?.()}</div>
-        <footer class="ui-modal-footer"><Button type="button" variant="secondary" disabled={props.busy} onClick={props.onClose}>关闭</Button></footer>
+        <footer class="ui-modal-footer">{slots.footer?.() ?? <Button type="button" variant="secondary" disabled={props.busy} onClick={props.onClose}>关闭</Button>}</footer>
     </dialog>;
 }, { name: 'Modal', inheritAttrs: false, props: ['title', 'onClose', 'busy', 'error'] });
 

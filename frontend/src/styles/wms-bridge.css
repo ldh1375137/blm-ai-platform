@@ -177,3 +177,38 @@ label:has(> :is(input, select, textarea)[required]) > .ui-field-label::before,
     color: rgb(var(--danger-6));
     margin-right: 4px;
 }
+
+/* Skill弹窗沿用WMS控件，限定本模块的尺寸、对齐和换行 */
+.skill-modal { width: min(740px, calc(100vw - 32px)); }
+.skill-modal--compact { width: min(520px, calc(100vw - 32px)); }
+.skill-modal .ui-modal-footer { gap: 8px; }
+.skill-modal fieldset, .skill-form-grid > *, .skill-advanced-content > * { min-width: 0; }
+.skill-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.skill-full-row { grid-column: 1 / -1; }
+.skill-modal .ui-input, .skill-modal .ui-select, .skill-modal .ui-textarea { width: 100%; min-width: 0; }
+.skill-modal .ui-textarea { resize: vertical; }
+.skill-advanced { border-top: 1px solid var(--color-border-2); padding-top: 12px; }
+.skill-advanced > summary, .skill-log-entry > summary { cursor: pointer; color: var(--color-text-2); overflow-wrap: anywhere; }
+.skill-advanced-content { display: grid; gap: 12px; padding-top: 12px; }
+.skill-tool-search { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.skill-tool-search > .ui-input { flex: 1 1 180px; width: auto; }
+.skill-tool-search > span { white-space: nowrap; color: var(--color-muted); font-size: 13px; }
+.skill-choice-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; }
+.skill-modal .skill-choice { display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: start; gap: 8px; cursor: pointer; line-height: 22px; }
+.skill-choice > span { min-width: 0; overflow-wrap: anywhere; }
+.skill-choice small { display: block; color: var(--color-muted); font-size: 13px; line-height: 20px; }
+.skill-tool-picker .table-pagination { flex-wrap: wrap; gap: 8px; padding: 12px 0 0; }
+.skill-dialog-content { display: grid; gap: 12px; overflow-wrap: anywhere; }
+.skill-dialog-name { font-weight: 500; }
+.skill-row-actions { display: inline-flex; align-items: center; flex-wrap: nowrap; gap: 4px; white-space: nowrap; }
+.skill-row-actions .ui-button { flex-shrink: 0; }
+.skill-log-entry { padding-bottom: 12px; border-bottom: 1px solid var(--color-border-2); }
+.skill-log-content { padding-top: 12px; }
+.skill-log-changes { margin-top: 8px; }
+.skill-log-changes .ui-table { table-layout: fixed; width: 100%; }
+.skill-log-changes .ui-table th, .skill-log-changes .ui-table td { white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
+.skill-log-changes .ui-table th:first-child { width: 20%; }
+.skill-log-changes pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+@media (max-width: 600px) {
+    .skill-form-grid, .skill-choice-list { grid-template-columns: minmax(0, 1fr); }
+}

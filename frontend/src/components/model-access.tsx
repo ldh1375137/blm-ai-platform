@@ -38,8 +38,8 @@ export const AccessPagination = defineComponent((props: { page: number; total: n
 
     return () => {
         return <div class="table-pagination"><span>共 {props.total} 条 · 第 {props.page} 页 · 20 条/页</span><div class="flex gap-2">
-        <Button variant="secondary" disabled={props.loading || props.page <= 1} onClick={() => props.onPage(props.page - 1)}>上一页</Button>
-        <Button variant="secondary" disabled={props.loading || props.page * 20 >= props.total} onClick={() => props.onPage(props.page + 1)}>下一页</Button>
+        <Button type="button" variant="secondary" disabled={props.loading || props.page <= 1} onClick={() => props.onPage(props.page - 1)}>上一页</Button>
+        <Button type="button" variant="secondary" disabled={props.loading || props.page * 20 >= props.total} onClick={() => props.onPage(props.page + 1)}>下一页</Button>
     </div></div>;
     };
 }, { name: 'AccessPagination', inheritAttrs: false, props: ['page', 'total', 'loading', 'onPage'] });

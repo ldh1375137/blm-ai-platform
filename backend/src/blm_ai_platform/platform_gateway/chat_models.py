@@ -48,6 +48,9 @@ run = sa.Table(
     column("error_code", sa.String(300), "错误码", ""),
     column("error_message", sa.String(1000), "错误说明", ""),
     sa.Column("execution_trace", sa.JSON, nullable=True, comment="调用链路明细"),
+    column("skill_id", sa.BigInteger, "技能ID"),
+    column("skill_version_id", sa.BigInteger, "技能版本ID"),
+    sa.Column("skill_snapshot", sa.JSON, nullable=True, comment="本次技能内容快照"),
     *audit_columns(), comment="会话执行表",
 )
 sa.Index("uq_chat_run_request", run.c.tenant_id, run.c.owner_user_id, run.c.request_key,

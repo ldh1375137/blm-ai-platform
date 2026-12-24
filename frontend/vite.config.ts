@@ -19,6 +19,7 @@ export default defineConfig(({ mode }) => {
             proxy: {
                 '^/api/v1/mcp(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
                 '^/api/v1/chat(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
+                '^/api/v1/skills(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
                 '^/v1(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
                 '^/api/v1/(?:virtual-key|model-usage|department/model-usage|budget-currency)(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
                 '^/api/v1/admin/(?:virtual-keys|invocation-budgets|invocation-prices|model-usage)(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
