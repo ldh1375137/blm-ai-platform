@@ -22,6 +22,37 @@ const running = (state?: string) => state === 'created' || state === 'running';
 const stateLabels: Record<string, string> = { created: '准备中', running: '生成中', succeeded: '已完成', failed: '失败', cancelled: '已停止', interrupted: '已中断' };
 const stateName = (state: string) => stateLabels[state] ?? state;
 
+const StreamingAnswer = defineComponent({
+    props: { content: { type: String, required: true }, streaming: Boolean },
+    emits: ['progress'],
+    setup(props, { emit }) {
+        const visible = ref(props.streaming ? '' : props.content);
+        const html = computed(() => markdown.render(visible.value));
+        let frame: number | null = null;
+        let lastPaint = 0;
+        function advance(time: number) {
+            frame = null;
+            if (time - lastPaint >= 25) {
+                const remaining = Array.from(props.content.slice(visible.value.length));
+                emit('progress');
+                // 按积压量调整展示速度，避免长回答逐字播放造成持续延迟
+                visible.value += remaining.slice(0, Math.max(1, Math.ceil(remaining.length / 8))).join('');
+                lastPaint = time;
+            }
+            if (visible.value !== props.content) frame = requestAnimationFrame(advance);
+        }
+        watch(() => props.content, content => {
+            if (!content.startsWith(visible.value)) {
+                if (frame !== null) cancelAnimationFrame(frame);
+                frame = null;
+                visible.value = content;
+            } else if (content !== visible.value && frame === null) frame = requestAnimationFrame(advance);
+        }, { immediate: true });
+        onBeforeUnmount(() => { if (frame !== null) cancelAnimationFrame(frame); });
+        return () => <div class="chat-message-body chat-markdown" innerHTML={html.value} />;
+    },
+});
+
 export const ChatPage = defineComponent(() => {
     const auth = useAuth();
     const route = useRoute(); const router = useRouter();
@@ -230,7 +261,7 @@ export const ChatPage = defineComponent(() => {
             : !steps.length ? <p>尚无调用记录。</p> : <>
                 <ol class="chat-trace-flow" aria-label="实际调用流程，箭头表示执行顺序">{steps.map((step, index) => {
                     const interrupted = step.status === 'running' && !running(data.status);
-                    const Icon = step.kind === 'model' ? Sparkles : step.kind === 'mcp' ? Plug : Search;
+                    const Icon = step.kind === 'model' ? Atom : step.kind === 'mcp' ? Plug : Search;
                     return <li key={step.id} class="chat-trace-flow-step">
                         <div class={['chat-trace-node', (interrupted || !['running', 'succeeded'].includes(step.status)) && 'chat-trace-node--warning']}>
                             <span class="chat-trace-node-icon" aria-hidden="true"><Icon size={20} /></span>
@@ -343,7 +374,11 @@ export const ChatPage = defineComponent(() => {
                                     {!item.in_context && item.status === 'succeeded' && <span>历史版本</span>}
                                 </div>}
                                 {item.role === 'assistant' && item.content
-                                    ? <div class="chat-message-body chat-markdown" innerHTML={markdown.render(item.content)} />
+                                    ? <StreamingAnswer content={item.content} streaming={running(item.status)} onProgress={() => {
+                                        const box = messagesBox.value;
+                                        if (box && box.scrollHeight - box.scrollTop - box.clientHeight < 100)
+                                            void nextTick(() => box.scrollTo({ top: box.scrollHeight }));
+                                    }} />
                                     : <div class="chat-message-body">{item.content || (running(item.status) ? '正在等待模型回答…' : '未返回正文')}</div>}
                                 {item.created_at && <time class="chat-message-time" datetime={item.created_at}
                                     aria-label={`${item.role === 'user' ? '发送时间' : '回答创建时间'}（北京时间）：${shanghaiTime(item.created_at)}`}>
