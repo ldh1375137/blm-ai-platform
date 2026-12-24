@@ -492,11 +492,13 @@ class EntryTests(IsolatedAsyncioTestCase):
                 (1, 1, dict(users=["202"]))], 1)]
         db = db_fixture()
         db.execute.return_value.mappings.return_value.all.return_value = rows
-        result = await routes.tools(actor(), db)
+        with patch.object(routes, "api_tools", return_value=[]):
+            result = await routes.tools(actor(), db, request_fixture())
         self.assertEqual([row["id"] for row in result["items"]], ["1"])
         self.assertIsNone(result["items"][0]["acl"])
         self.assertEqual(result["items"][0]["review_note"], "")
-        result = await routes.tools(actor(True), db)
+        with patch.object(routes, "api_tools", return_value=[]):
+            result = await routes.tools(actor(True), db, request_fixture())
         self.assertEqual(len(result["items"]), 4)
         self.assertFalse(result["items"][-1]["available"])
 

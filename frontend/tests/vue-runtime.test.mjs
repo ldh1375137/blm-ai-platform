@@ -152,7 +152,9 @@ before(async () => {
                 else if (path === '/api/v1/system/menus' && request.method === 'POST') { savedMenu = body; data = { id: '99' }; }
                 else if (path.startsWith('/api/v1/mcp/')) {
                     mcpRequests.push({ path, method: request.method, body });
-                    if (path === '/api/v1/mcp/servers' && request.method === 'POST') {
+                    if (path === '/api/v1/mcp/business/bindings') data = { items: [] };
+                    else if (path === '/api/v1/mcp/business/authorization') data = { status: 'unbound', account: null, expires_at: null, ready: true };
+                    else if (path === '/api/v1/mcp/servers' && request.method === 'POST') {
                         mcpServer = { ...body, id: '610', status: 0, version: 0 }; data = { id: '610' };
                     } else if (path === '/api/v1/mcp/servers') data = { items: mcpServer ? [mcpServer] : [] };
                     else if (path === '/api/v1/mcp/servers/610/enable') { mcpServer.status = 1; mcpServer.version++; data = { status: 'enabled' }; }
@@ -182,10 +184,10 @@ before(async () => {
                     if (chatUncertain) { status = 503; data = { error: { code: 'fixture_uncertain', message: '合成提交结果不明' } }; }
                     else {
                         const runId = String(902 + chatRequests.filter(item => item.path.endsWith('/runs')).length);
-                        if (!body.regenerate) chatConversation.messages.push({ id: runId + '1', sequence: chatConversation.messages.length + 1, role: 'user', content: body.content, run_id: runId, in_context: true, model: body.model, actual_model: 'fixture', status: 'succeeded' });
+                        if (!body.regenerate) chatConversation.messages.push({ id: runId + '1', sequence: chatConversation.messages.length + 1, role: 'user', created_at: '2026-12-24T04:00:01Z', content: body.content, run_id: runId, in_context: true, model: body.model, actual_model: 'fixture', status: 'succeeded' });
                         chatRun = { id: runId, conversation_id: '901', message_id: runId + '2', status: chatStreaming ? 'running' : 'succeeded', content: chatStreaming ? '合成部分回答' : '合成回答<script>window.fixtureInjected=true</script>', model: body.model, actual_model: 'fixture', cancel_requested: false, attempt_id: runId, error_code: '', error_message: '', usage: { prompt_tokens: 10, completion_tokens: 2, cost_amount: chatStreaming ? null : '0.0001', currency: 'CNY', pending: chatStreaming } };
                         chatConversation.active_run_id = chatStreaming ? runId : null;
-                        chatConversation.messages.push({ id: chatRun.message_id, sequence: chatConversation.messages.length + 1, role: 'assistant', content: chatRun.content, run_id: runId, in_context: !chatStreaming, model: body.model, actual_model: 'fixture', status: chatRun.status });
+                        chatConversation.messages.push({ id: chatRun.message_id, sequence: chatConversation.messages.length + 1, role: 'assistant', created_at: '2026-12-24T04:00:02Z', content: chatRun.content, run_id: runId, in_context: !chatStreaming, model: body.model, actual_model: 'fixture', status: chatRun.status });
                         data = { id: runId, replayed: false };
                     }
                 }
@@ -729,6 +731,7 @@ test('Unavailable rate keeps the accounting amount and marks converted amount un
 });
 
 test('Chat creates directly, sends with Enter, escapes HTML and refreshes without another model request', async () => {
+    if (!menus.some(item => item.id === '10')) menus.push({ id: '10', parent_id: '0', name: '工作空间', kind: 1, icon: 'menu', visible: 1, status: 1 });
     menus.push({ id: '105', parent_id: '10', path: '/chat', name: 'Chat 对话', kind: 2, icon: 'menu', visible: 1, status: 1 });
     chatRequests.length = 0;
     await navigate('/chat', '今天有什么可以帮你');
@@ -745,9 +748,31 @@ test('Chat creates directly, sends with Enter, escapes HTML and refreshes withou
     await waitFor("document.querySelector('.chat-messages')?.innerText.includes('合成回答') && !document.querySelector('[aria-label=发送消息][aria-busy=true]')");
     assert.equal(chatRequests.filter(item => item.path.endsWith('/runs')).length, 1);
     assert.equal(await evaluate("window.fixtureInjected === true || !!document.querySelector('.chat-markdown script')"), false);
-    await evaluate("document.querySelector('[aria-label=刷新会话状态]').click()");
-    await waitFor("!document.querySelector('[aria-label=刷新会话状态]').disabled");
+    await command('Page.reload');
+    await waitFor("document.querySelector('.chat-messages')?.innerText.includes('合成回答')");
     assert.equal(chatRequests.filter(item => item.path.endsWith('/runs')).length, 1);
+});
+
+test('Chat question and answer show separate exact timestamps and a compact actual execution flow', async () => {
+    assert.deepEqual(await evaluate('[...document.querySelectorAll(".chat-message-time")].map(el => el.dateTime)'),
+        ['2026-12-24T04:00:01Z', '2026-12-24T04:00:02Z']);
+    chatRun.execution_trace = [
+        { id: '1', kind: 'discovery', name: 'tools/list', title: '发现可用 MCP 工具', status: 'succeeded', tool_count: 4, duration_ms: 10 },
+        { id: '2', kind: 'model', name: 'deepseek-flash', title: '模型生成', status: 'succeeded', round: 1, tool_calls: 1, duration_ms: 100 },
+        { id: '3', kind: 'mcp', name: 'list_owners', title: '查询货主', status: 'succeeded', business_system: 'AMS', server: 'AMS 业务查询服务', parent_id: '2', current: 2, total: 45, returned: 20, has_more: true, next_page: 3, duration_ms: 200 },
+        { id: '4', kind: 'model', name: 'deepseek-flash', title: '模型生成', status: 'succeeded', round: 2, tool_calls: 0, duration_ms: 100 },
+    ];
+    const before = chatRequests.filter(item => item.path.endsWith('/runs')).length;
+    await click('调用链路');
+    await waitFor('document.querySelectorAll(".chat-trace-node").length === 4');
+    assert.equal(await evaluate('document.querySelectorAll(".chat-trace-arrow").length'), 3);
+    assert.equal(await evaluate('document.querySelector(".chat-trace-details").open'), false);
+    assert.match(await evaluate('document.querySelector(".chat-trace-flow").innerText'), /查询货主/);
+    assert.match(await evaluate('document.querySelector(".chat-trace-flow").innerText'), /45/);
+    await evaluate('document.querySelector(".chat-trace-details summary").click()');
+    assert.equal(await evaluate('document.querySelector(".chat-trace-details").open'), true);
+    assert.equal(chatRequests.filter(item => item.path.endsWith('/runs')).length, before);
+    await evaluate('document.querySelector("dialog button[aria-label=关闭弹窗]").click()');
 });
 
 test('Chat uncertain retry preserves the request key and regeneration makes a distinct request', async () => {
@@ -847,9 +872,11 @@ test('Publishing submits independent approved backup prices and resets backup on
 });
 
 test('MCP registration discovery and reviewed ACL publish stay in independent dialogs', async () => {
-    menus.push({ id: '205', parent_id: '20', path: '/tools', name: 'MCP 中心', kind: 2, icon: 'menu', visible: 1, status: 1 });
-    await navigate('/tools', 'MCP 中心');
-    await click('服务登记');
+    if (!menus.some(item => item.id === '20')) menus.push({ id: '20', parent_id: '0', name: 'MCP 管理', kind: 1, icon: 'menu', visible: 1, status: 1 });
+    for (const [index, section, name] of [[205, 'servers', 'MCP 服务'], [206, 'tools', 'MCP 工具'], [207, 'calls', '调用记录'], [208, 'audits', '管理审计']]) {
+        menus.push({ id: String(index), parent_id: '20', path: '/mcp/' + section, name, kind: 2, icon: 'menu', visible: 1, status: 1 });
+    }
+    await navigate('/mcp/servers', 'MCP 服务');
     await click('登记服务');
     await waitFor('!!document.querySelector("dialog[open]")');
     const fields = ['合成MCP服务', '测试负责人', 'https://mcp.test/rpc', 'fixture-ref'];
@@ -863,7 +890,7 @@ test('MCP registration discovery and reviewed ACL publish stay in independent di
     await waitFor('!document.querySelector("dialog[open]") && document.body.innerText.includes("发现工具")');
     await click('发现工具'); await click('确认');
     await waitFor('!document.querySelector("dialog[open]")');
-    await click('工具目录');
+    await navigate('/mcp/tools', 'MCP 工具');
     await waitFor('document.body.innerText.includes("search_public")');
     assert.equal(await evaluate('[...document.querySelectorAll("button")].find(el => el.textContent.trim() === "调用").disabled'), true);
     await click('契约详情');
@@ -894,14 +921,14 @@ test('MCP manual call validates JSON locally and renders result as escaped text'
     assert.match(mcpCall.request_key, /^[0-9a-f-]{36}$/);
     assert.equal(await evaluate('document.querySelector("dialog textarea").readOnly'), true);
     await evaluate('document.querySelector("dialog button[aria-label=关闭弹窗]").click()');
-    await click('调用记录'); await waitFor('document.body.innerText.includes("fixture-request")');
-    await click('管理审计'); await waitFor('document.body.innerText.includes("tool:publish")');
+    await navigate('/mcp/calls', '调用记录'); await waitFor('document.body.innerText.includes("fixture-request")');
+    await navigate('/mcp/audits', '管理审计'); await waitFor('document.body.innerText.includes("tool:publish")');
 });
 
 test('MCP uncertain call only queries same-key state and employee view hides management', async () => {
     mcpUncertain = true;
     try {
-        await click('工具目录'); await waitFor('document.body.innerText.includes("search_public")');
+        await navigate('/mcp/tools', 'MCP 工具'); await waitFor('document.body.innerText.includes("search_public")');
         await click('调用'); await waitFor('!!document.querySelector("dialog textarea")');
         await fill('dialog textarea', '{"query":"uncertain"}'); await click('确认调用');
         await waitFor('document.querySelector("dialog").innerText.includes("合成调用结果不明")');
@@ -913,7 +940,7 @@ test('MCP uncertain call only queries same-key state and employee view hides man
         assert.equal(mcpRequests.at(-1).method, 'GET');
         await evaluate('document.querySelector("dialog button[aria-label=关闭弹窗]").click()');
         user.admin = false;
-        await navigate('/tools', 'MCP 中心');
+        await navigate('/mcp/tools', 'MCP 工具');
         assert.equal(await evaluate('[...document.querySelectorAll("button")].some(el => ["服务登记", "管理审计", "发布授权"].includes(el.textContent.trim()))'), false);
     } finally { mcpUncertain = false; user.admin = true; }
 });

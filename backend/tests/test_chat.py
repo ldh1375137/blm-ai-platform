@@ -15,7 +15,9 @@ from pydantic import SecretStr
 
 from blm_ai_platform.platform_gateway import chat
 from blm_ai_platform.platform_gateway.invocation_schemas import CompletionInput
-from blm_ai_platform.platform_gateway.model_client import ModelClient, ProviderConnection, ProviderStreamChunk
+from blm_ai_platform.platform_gateway.chat_tools import ChatToolChunk
+from blm_ai_platform.platform_gateway.schemas import TokenUsage
+from blm_ai_platform.platform_gateway.model_client import ModelClient, ProviderConnection
 from blm_ai_platform.shared.browser_auth import BrowserPrincipal
 from blm_ai_platform.shared.errors import AppError
 
@@ -33,6 +35,10 @@ class ChatTests(IsolatedAsyncioTestCase):
         self.tasks = SimpleNamespace(start_soon=MagicMock())
         self.request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(chat_tasks=self.tasks,
             storage=SimpleNamespace(session_factory=MagicMock(return_value=self.db)))))
+        self.request.cookies = {}
+        self.request.app.state.settings = SimpleNamespace(environment="test")
+        self.request.app.state.internal_client = SimpleNamespace(business_mcp=AsyncMock(return_value={"tools": []}))
+        self.request.app.state.model_client = SimpleNamespace(client=None)
         self.current = dict(id=1, active_run_id=0, next_sequence=1, title="新对话")
         mock = patch.object(chat, "require_conversation", new=AsyncMock(return_value=self.current))
         self.require = mock.start()
@@ -138,13 +144,15 @@ class ChatTests(IsolatedAsyncioTestCase):
                 async def chunks(*args):
                     if mode == "stop_during_stream":
                         await asyncio.sleep(2)
-                    yield ProviderStreamChunk.model_validate(dict(choices=[dict(index=0, delta=dict(content="answer"), finish_reason="stop")],
-                        usage=dict(prompt_tokens=10, completion_tokens=2, total_tokens=12)))
+                    yield ChatToolChunk(content="answer", output_started=True,
+                        usage=TokenUsage(prompt_tokens=10, completion_tokens=2, total_tokens=12))
+                    yield ChatToolChunk(calls=[])
                     if mode == "incomplete":
                         raise AppError(502, "model_stream_incomplete", "fixture")
 
-                self.request.app.state.model_client = SimpleNamespace(stream_messages=chunks)
-                reserve = stack.enter_context(patch.object(chat, "reserve", new=AsyncMock(return_value=(3, None, dict(id=7, model_code="fixture"), {}))))
+                self.request.app.state.model_client = SimpleNamespace(client=None)
+                stack.enter_context(patch.object(chat, "stream_round", new=chunks))
+                reserve = stack.enter_context(patch.object(chat, "reserve", new=AsyncMock(return_value=(3, None, dict(id=7, model_code="fixture", provider_code="deepseek"), {}))))
                 settle = stack.enter_context(patch.object(chat, "settle_model_usage", new=AsyncMock(
                     side_effect=AppError(409, "reservation_inconsistent", "fixture") if mode == "settlement_failure" else None)))
                 failure = stack.enter_context(patch.object(chat, "record_invocation_failure", new=AsyncMock()))
@@ -163,7 +171,7 @@ class ChatTests(IsolatedAsyncioTestCase):
         self.db.execute.reset_mock()
         self.db.scalar.return_value = 0
         calls, closed, order = [], [], []
-        route = dict(id=7, model_code="primary", system_prompt="approved instruction",
+        route = dict(id=7, model_code="primary", provider_code="deepseek", system_prompt="approved instruction",
                      fallback_snapshot={"resource_id": 12} if approved else None)
         price = dict(routing=dict(provider_request_id=""))
 
@@ -183,12 +191,14 @@ class ChatTests(IsolatedAsyncioTestCase):
                 self.db.scalar.return_value = 1
             return self.actor.model_copy(update={"id": "202"}) if changed_identity else self.actor
 
-        async def chunks(config, model, messages, limit):
+        async def chunks(client, config, body, route):
+            model = route["model_code"]
+            messages = body.provider_payload(route)["messages"]
             calls.append(model)
             try:
                 if model == "primary":
                     if partial:
-                        yield ProviderStreamChunk(choices=[dict(index=0, delta=dict(content="partial"))])
+                        yield ChatToolChunk(content="partial", output_started=True)
                     error = AppError(502, code, "fixture")
                     error.provider_request_id = "primary-vendor"
                     raise error
@@ -197,18 +207,20 @@ class ChatTests(IsolatedAsyncioTestCase):
                 if backup_error:
                     raise AppError(504, "model_timeout", "fixture")
                 self.assertEqual(messages[0], dict(role="system", content="approved instruction"))
-                yield ProviderStreamChunk(choices=[dict(index=0, delta=dict(content="backup answer"), finish_reason="stop")],
-                    usage=dict(prompt_tokens=10, completion_tokens=2, total_tokens=12), provider_request_id="backup-vendor")
+                yield ChatToolChunk(content="backup answer", output_started=True,
+                    usage=TokenUsage(prompt_tokens=10, completion_tokens=2, total_tokens=12), provider_request_id="backup-vendor")
+                yield ChatToolChunk(provider_request_id="backup-vendor", calls=[])
             finally:
                 closed.append(model)
 
         self.request.cookies = {"blm_session": "synthetic-cookie"}
         self.request.app.state.settings = SimpleNamespace(environment="test")
         auth = AsyncMock(side_effect=principal)
-        self.request.app.state.internal_client = SimpleNamespace(get_browser_principal=auth)
-        self.request.app.state.model_client = SimpleNamespace(stream_messages=chunks)
+        self.request.app.state.internal_client = SimpleNamespace(get_browser_principal=auth, business_mcp=AsyncMock(return_value={"tools": []}))
+        self.request.app.state.model_client = SimpleNamespace(client=None)
         body = CompletionInput(model="logical", messages=[dict(role="user", content="question")], max_tokens=16, stream=True)
         with ExitStack() as stack:
+            stack.enter_context(patch.object(chat, "stream_round", new=chunks))
             reservation = stack.enter_context(patch.object(chat, "reserve", new=AsyncMock(side_effect=reserve)))
             failure = stack.enter_context(patch.object(chat, "record_invocation_failure", new=AsyncMock(
                 side_effect=lambda *args, **kwargs: order.append("failure"))))
@@ -311,10 +323,10 @@ class ChatTests(IsolatedAsyncioTestCase):
 
         config = ProviderConnection(provider="deepseek", provider_id=1, version=0, timeout_seconds=2,
             base_url="https://api.deepseek.com", api_key=SecretStr("synthetic-key"))
-        route = dict(id=7, model_code="primary", fallback_snapshot={"resource_id": 12})
+        route = dict(id=7, model_code="primary", provider_code="deepseek", fallback_snapshot={"resource_id": 12})
         self.request.cookies = {}
         self.request.app.state.settings = SimpleNamespace(environment="test")
-        self.request.app.state.internal_client = SimpleNamespace(get_browser_principal=AsyncMock(return_value=self.actor))
+        self.request.app.state.internal_client = SimpleNamespace(get_browser_principal=AsyncMock(return_value=self.actor), business_mcp=AsyncMock(return_value={"tools": []}))
         body = CompletionInput(model="logical", messages=[dict(role="user", content="question")], max_tokens=16, stream=True)
         async with AsyncExitStack() as stack:
             http = await stack.enter_async_context(httpx.AsyncClient(transport=httpx.MockTransport(handle)))
@@ -334,7 +346,7 @@ class ChatTests(IsolatedAsyncioTestCase):
 
     async def test_run_snapshot_exposes_both_attempts_without_hiding_pending_primary(self):
         row = dict(id=2, conversation_id=1, assistant_message_id=4, status=3, model="logical", actual_model="backup",
-                   cancel_requested=0, attempt_id=5, error_code="", error_message="")
+                   cancel_requested=0, attempt_id=5, error_code="", error_message="", execution_trace=None)
         routing = dict(root_attempt_id="3", actual_deployment=dict(provider="deepseek", model="backup"),
                        fallback_reason="model_timeout")
         attempts = [dict(id=3, status=1, error_code="model_timeout", price_snapshot={"routing": {}},
@@ -355,4 +367,5 @@ class ChatTests(IsolatedAsyncioTestCase):
         self.assertEqual(snapshot["usage"]["cost_amount"], "0.1")
         params = self.db.execute.call_args.args[0].compile().params
         self.assertEqual(params["user_id_1"], 201)
-        self.assertEqual(params["request_key_1"], [str(UUID(int=2)), str(uuid5(UUID(int=2), "fallback:1"))])
+        self.assertEqual(params["request_key_1"][:2], [str(UUID(int=2)), str(uuid5(UUID(int=2), "fallback:1"))])
+        self.assertEqual(len(set(params["request_key_1"])), 8)

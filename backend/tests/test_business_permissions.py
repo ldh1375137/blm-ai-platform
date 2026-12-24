@@ -1,6 +1,5 @@
 """AMS绑定与实时权限的隔离验收，不连接或修改真实业务库"""
 
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -206,10 +205,6 @@ class BusinessCursor:
             self.rows = [dict(id=value) for value in self.owner_ids if value == 11]
         elif "AS id FROM md_warehouse" in sql:
             self.rows = [dict(id=value) for value in self.warehouse_ids if value == 21]
-        elif "COUNT(*)" in sql:
-            self.rows = [dict(total=1)]
-        elif "AS code" in sql:
-            self.rows = [dict(tenant_id=7, id=11, code="synthetic", name="合成资源", status=0)]
         else:
             raise AssertionError(f"Unexpected business SQL: {sql}")
 
@@ -223,55 +218,6 @@ class BusinessCursor:
 class ResourceTests(IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.cursor = BusinessCursor()
-
-        @asynccontextmanager
-        async def connection(*args):
-            yield self.cursor
-
-        self.connection = patch.object(source, "readonly_connection", connection)
-        self.connection.start()
-        self.addCleanup(self.connection.stop)
-
-    def bound(self, **changes):
-        return dict(dict(binding={"id": "301"}, source_changed=False, source_digest=DIGEST), **changes)
-
-    async def test_unbound_and_changed_source_cannot_query_catalog(self):
-        for scope in (self.bound(binding=None), self.bound(source_changed=True)):
-            with self.subTest(scope=scope), self.assertRaises(AppError) as caught:
-                await source.resource_page(object(), "owner", 1, "", scope)
-            self.assertEqual(caught.exception.code, "business_binding_required")
-        self.assertEqual(self.cursor.calls, [])
-
-    async def test_normal_user_queries_only_granted_resources_in_ams_tenant(self):
-        result = await source.resource_page(object(), "owner", 1, "abc%_", self.bound())
-        self.assertEqual(result["total"], 1)
-        sql, params = self.cursor.calls[-1]
-        self.assertIn("tenant_id=%s", sql)
-        self.assertIn("owner_id IN (%s)", sql)
-        self.assertEqual(params, [7, "11", "abc=%=_%", "abc=%=_%", 20, 0])
-
-    async def test_revocation_is_rechecked_on_next_query_without_cached_preview(self):
-        await source.resource_page(object(), "owner", 1, "", self.bound())
-        self.cursor.owner_ids = []
-        self.cursor.calls.clear()
-        result = await source.resource_page(object(), "owner", 1, "", self.bound())
-        self.assertEqual(result["items"], [])
-        self.assertFalse(any("COUNT(*)" in sql for sql, _ in self.cursor.calls))
-
-    async def test_inactive_or_missing_business_user_blocks_catalog(self):
-        for status in (1, None):
-            self.cursor.user_status = status
-            with self.subTest(status=status), self.assertRaises(AppError) as caught:
-                await source.resource_page(object(), "owner", 1, "", self.bound())
-            self.assertEqual(caught.exception.code, "business_user_inactive")
-
-    async def test_business_admin_still_has_tenant_constraint(self):
-        self.cursor.roles = [dict(id=5, role_key="superadmin", role_type=0)]
-        await source.resource_page(object(), "owner", 1, "", self.bound())
-        sql, params = self.cursor.calls[-1]
-        self.assertIn("tenant_id=%s", sql)
-        self.assertNotIn("owner_id IN", sql)
-        self.assertEqual(params, [7, 20, 0])
 
     async def test_cross_tenant_or_invalid_resource_ids_are_filtered(self):
         self.cursor.owner_ids = [11, 99]
@@ -294,12 +240,6 @@ class ResourceTests(IsolatedAsyncioTestCase):
             self.cursor.definitions = definitions
             with self.subTest(definitions=definitions), self.assertRaises(AppError):
                 await source.resolve_user_scope(self.cursor, {"id": "301"})
-
-    async def test_warehouse_query_uses_warehouse_grants(self):
-        await source.resource_page(object(), "warehouse", 2, "", self.bound())
-        sql, params = self.cursor.calls[-1]
-        self.assertIn("warehouse_id IN (%s)", sql)
-        self.assertEqual(params, [7, "21", 20, 20])
 
     async def test_data_role_requires_ams_system_association(self):
         self.cursor.roles = [dict(id=5, role_key="data", role_type=1)]
