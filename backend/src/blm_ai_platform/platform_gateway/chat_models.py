@@ -47,6 +47,7 @@ run = sa.Table(
     column("attempt_id", sa.BigInteger, "调用计费ID"),
     column("error_code", sa.String(300), "错误码", ""),
     column("error_message", sa.String(1000), "错误说明", ""),
+    sa.Column("execution_trace", sa.JSON, nullable=True, comment="调用链路明细"),
     *audit_columns(), comment="会话执行表",
 )
 sa.Index("uq_chat_run_request", run.c.tenant_id, run.c.owner_user_id, run.c.request_key,

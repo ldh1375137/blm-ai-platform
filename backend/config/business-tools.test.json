@@ -20,6 +20,7 @@
     "path": "/wms/warehouse/queryPageList",
     "method": "GET",
     "system": "AMS",
+    "business_system": "AMS",
     "readonly_confirmed": true,
     "pagination": true,
     "parameters": {
@@ -56,6 +57,7 @@
     "path": "/wms/owner/queryPageList",
     "method": "GET",
     "system": "AMS",
+    "business_system": "AMS",
     "readonly_confirmed": true,
     "pagination": true,
     "parameters": {
@@ -93,6 +95,7 @@
     "path": "/wms/ob-orderM/queryPageList",
     "method": "POST",
     "system": "AMS",
+    "business_system": "WMS",
     "readonly_confirmed": true,
     "parameters": {
       "orderNos": [
@@ -124,5 +127,122 @@
       "pageNum": 1,
       "pageSize": 20
     }
+  },
+  {
+    "name": "oms_query_products",
+    "title": "查询OMS商品资料",
+    "description": "查询OMS商品资料，按本人绑定账号在OMS中的业务权限返回结果。支持商品编号精确查询、商品编号模糊查询、商品名称模糊查询、商品自定义编号、条码、货主名称精确筛选；多个条件按且组合，不把名称误传为编号。不提供筛选条件时列出本人可见商品。每次只查指定一页20条，默认第1页，说明当前页、总数及是否有下一页；仅用户要求下一页或指定页码时再次调用，并保留原筛选条件，不自动翻页。用户要求下一页时用上次商品查询的next_page；页码或筛选条件不清楚先询问。返回商品基本资料、类目、规格及尺寸重量等已提供字段，单位与状态码未返回名称时不猜含义，不推算或编造库存；同一编号涉及多个货主时保留货主区分，不擅自选一条。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000,
+          "default": 1,
+          "description": "页码，默认1，每页20条"
+        },
+        "sku_no": {
+          "type": "string",
+          "maxLength": 100,
+          "default": "",
+          "description": "商品编号精确匹配，不是名称"
+        },
+        "sku_no_like": {
+          "type": "string",
+          "maxLength": 100,
+          "default": "",
+          "description": "商品编号包含匹配，用户明确要求模糊查编号时使用"
+        },
+        "sku_name": {
+          "type": "string",
+          "maxLength": 200,
+          "default": "",
+          "description": "商品名称包含匹配"
+        },
+        "ref_sku_no": {
+          "type": "string",
+          "maxLength": 100,
+          "default": "",
+          "description": "商品自定义编号精确匹配"
+        },
+        "barcode": {
+          "type": "string",
+          "maxLength": 100,
+          "default": "",
+          "description": "商品条码精确匹配"
+        },
+        "owner_name": {
+          "type": "string",
+          "maxLength": 100,
+          "default": "",
+          "description": "货主完整名称精确匹配，不清楚时不猜名称"
+        }
+      },
+      "additionalProperties": false
+    },
+    "origin": "https://oms-test.uparcel.cn",
+    "path": "/oms/skuInfo/queryPageList",
+    "method": "GET",
+    "system": "OMS",
+    "business_system": "OMS",
+    "identity_site": {
+      "origin": "https://ams-test.uparcel.cn",
+      "system": "OMS"
+    },
+    "readonly_confirmed": true,
+    "pagination": true,
+    "parameters": {
+      "pageNum": {
+        "$arg": "page"
+      },
+      "pageSize": 20,
+      "skuNo": {
+        "$arg": "sku_no"
+      },
+      "skuNoLike": {
+        "$arg": "sku_no_like"
+      },
+      "skuNameLike": {
+        "$arg": "sku_name"
+      },
+      "refSkuNo": {
+        "$arg": "ref_sku_no"
+      },
+      "barcode": {
+        "$arg": "barcode"
+      },
+      "ownerName": {
+        "$arg": "owner_name"
+      }
+    },
+    "row_fields": [
+      "skuNo",
+      "refSkuNo",
+      "sysSkuNo",
+      "skuName",
+      "skuNameEn",
+      "ownerId",
+      "ownerName",
+      "barcode",
+      "categoryName",
+      "enabled",
+      "brand",
+      "model",
+      "skuSpec",
+      "length",
+      "width",
+      "height",
+      "grossWeight",
+      "netWeight",
+      "unit",
+      "declareName",
+      "declareNameEn",
+      "declareValue",
+      "currency",
+      "hsCode",
+      "goodsType",
+      "price"
+    ]
   }
 ]

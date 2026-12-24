@@ -32,6 +32,8 @@ class ApiTool(ApiSite):
     dictionaries: dict[str, str] = Field(default_factory=dict, max_length=8)
     pagination: bool = False
     title: str = Field(default="", max_length=100)
+    business_system: Literal["AMS", "WMS", "OMS"] | None = None
+    identity_site: ApiSite | None = None
 
 
 def api_tools(settings):
@@ -52,6 +54,10 @@ def api_tools(settings):
             if item.pagination and item.inputSchema.get("properties", {}).get("page", {}).get("type") != "integer":
                 raise ValueError()
             api_url(settings, item.origin, item.path)
+            if item.business_system is None:
+                item.business_system = urlsplit(item.origin).hostname.split("-")[0].upper()
+            if item.identity_site is not None:
+                api_url(settings, item.identity_site.origin, "/wms/user/getInfo")
             for field, path in item.dictionaries.items():
                 if field not in item.row_fields:
                     raise ValueError()
@@ -67,7 +73,8 @@ def api_url(settings, origin, path):
         "https://ams-test.uparcel.cn", "https://wms-test.uparcel.cn", "https://oms-test.uparcel.cn"}:
         raise AppError(403, "business_origin_denied", "只允许指定的业务测试环境")
     parts = urlsplit(path)
-    if (not path.startswith("/wms/") or parts.scheme or parts.netloc or parts.query or parts.fragment
+    prefix = "/oms/" if origin == "https://oms-test.uparcel.cn" else "/wms/"
+    if (not path.startswith(prefix) or parts.scheme or parts.netloc or parts.query or parts.fragment
         or any(value in path for value in ("..", "\\", "%", "\r", "\n"))):
         raise AppError(422, "business_path_invalid", "业务API路径配置无效")
     return origin + path
@@ -115,7 +122,7 @@ def render_parameters(value, arguments):
 
 
 async def call_api_tool(client, settings, tool, arguments, scope, token):
-    """业务系统负责数据权限；先通过同一站点核对Token主体，结果仅按配置字段返回模型"""
+    """业务系统负责数据权限；通过配置的身份站点核对Token主体，结果仅按配置字段返回模型"""
     validate_value(arguments, tool.inputSchema)
     arguments = {**{name: prop["default"] for name, prop in tool.inputSchema.get("properties", {}).items()
         if "default" in prop}, **arguments}
@@ -127,7 +134,7 @@ async def call_api_tool(client, settings, tool, arguments, scope, token):
     except KeyError:
         raise AppError(503, "business_tool_config_invalid", "工具参数模板引用了未提供的参数") from None
     async with asyncio.timeout(30):
-        identity = await api_request(client, settings, tool, token, "/wms/user/getInfo")
+        identity = await api_request(client, settings, tool.identity_site or tool, token, "/wms/user/getInfo")
         user = identity.get("user") if isinstance(identity, dict) else None
         if (not isinstance(user, dict) or str(user.get("id")) != scope["binding"]["id"]
             or str(user.get("status")) != "0" or user.get("hasProxyOwnerLogin") is True):

@@ -179,7 +179,9 @@ class BusinessRpcInput(BaseModel):
 
 
 @router.post("/mcp", summary="业务API适配MCP：配置发现工具，经本人已授权Token调用测试系统")
-async def business_rpc(body: BusinessRpcInput, actor: Actor, db: Database, request: Request):
+@router.post("/mcp/{business_system}", summary="按AMS、WMS、OMS限定业务工具发现与调用范围")
+async def business_rpc(body: BusinessRpcInput, actor: Actor, db: Database, request: Request,
+    business_system: Literal["ams", "wms", "oms"] | None = None):
     if len(encoded(body.model_dump())) > 32768:
         raise AppError(413, "mcp_request_too_large", "MCP请求不得超过32KiB")
     if body.method == "notifications/initialized" and body.id is None:
@@ -191,14 +193,17 @@ async def business_rpc(body: BusinessRpcInput, actor: Actor, db: Database, reque
         if version not in ("2025-11-25", "2025-06-18"):
             return dict(jsonrpc="2.0", id=body.id, error=dict(code=-32602, message="不支持的MCP协议版本"))
         result = dict(protocolVersion=version, capabilities=dict(tools={}),
-            serverInfo=dict(name="blm-business-api", version="1.0.0"))
+            serverInfo=dict(name=f"blm-{business_system}-api" if business_system else "blm-business-api", version="1.0.0"))
     elif body.method == "tools/list":
-        result = dict(tools=[dict(name=item.name, description=item.description, inputSchema=item.inputSchema,
-            annotations=dict(readOnlyHint=True, destructiveHint=False)) for item in api_tools(request.app.state.settings)])
+        result = dict(tools=[dict(name=item.name, title=item.title, description=item.description, inputSchema=item.inputSchema,
+            _meta=dict(business_system=item.business_system, server_name=f"{item.business_system} 业务查询服务"),
+            annotations=dict(readOnlyHint=True, destructiveHint=False)) for item in api_tools(request.app.state.settings)
+            if business_system is None or item.business_system.lower() == business_system])
     elif body.method == "tools/call":
         name, arguments = body.params.get("name"), body.params.get("arguments", {})
         tool = next((item for item in api_tools(request.app.state.settings) if item.name == name), None)
-        if not tool or set(body.params) - {"name", "arguments"}:
+        if (not tool or business_system is not None and tool.business_system.lower() != business_system
+            or set(body.params) - {"name", "arguments"}):
             return dict(jsonrpc="2.0", id=body.id, error=dict(code=-32602, message="业务工具或参数无效"))
         details = dict(tool=name, arguments_digest=hashlib.sha256(encoded(arguments)).hexdigest())
         try:

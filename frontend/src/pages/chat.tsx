@@ -1,9 +1,10 @@
 import { formatMoney } from '../lib/money';
 import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
-import { Plus, Send, Square, Pencil, Trash2, RotateCcw, PanelLeft, MessageSquare, Copy, Check, X, Sparkles } from '@lucide/vue';
+import { Plus, Send, Square, Pencil, Trash2, RotateCcw, PanelLeft, MessageSquare, Copy, Check, X, Sparkles, ArrowDown, Plug, Search, Atom } from '@lucide/vue';
 
-import { Button, ErrorNotice, Field, Modal } from '../components/ui';
+import { Badge, Button, ErrorNotice, Field, Modal } from '../components/ui';
+import { shanghaiTime } from '../components/model-access';
 import { api, ApiError } from '../lib/api';
 import type { ChatConversation, ChatDetail, ChatModel, ChatRun, ChatRunInput, Paged } from '../lib/api';
 import { requestKey } from '../lib/request-key';
@@ -37,7 +38,7 @@ export const ChatPage = defineComponent(() => {
     });
     const loading = ref(false); const listLoading = ref(false); const pending = ref(false); const moreLoading = ref(false);
     const error = ref<unknown>(null); const listError = ref<unknown>(null); const modalError = ref<unknown>(null);
-    const dialog = ref<'rename' | 'delete' | 'regenerate' | 'stop' | 'usage' | null>(null);
+    const dialog = ref<'rename' | 'delete' | 'regenerate' | 'stop' | 'usage' | 'trace' | null>(null);
     const dialogTitle = ref(''); const modalBusy = ref(false);
     // 网络结果不明时保留原参数与幂等键，恢复按钮只重放原提交。
     const uncertain = ref<{ conversationId: string; body: ChatRunInput } | null>(null);
@@ -70,6 +71,7 @@ export const ChatPage = defineComponent(() => {
         const box = messagesBox.value;
         const follow = !box || box.scrollHeight - box.scrollTop - box.clientHeight < 100;
         snapshot.value = data;
+        if (dialog.value === 'trace' && usageDetail.value?.id === data.id) usageDetail.value = data;
         const item = detail.value?.messages.find(entry => entry.id === data.message_id);
         if (item) { item.content = data.content; item.status = data.status; item.actual_model = data.actual_model; item.in_context = data.status === 'succeeded'; item.fallback = data.fallback; }
         if (follow) void nextTick(() => messagesBox.value?.scrollTo({ top: messagesBox.value.scrollHeight }));
@@ -199,9 +201,9 @@ export const ChatPage = defineComponent(() => {
         } catch (failure) { if (alive) modalError.value = failure; }
         finally { if (alive) modalBusy.value = false; }
     }
-    async function showUsage(id: string) {
-        openDialog('usage'); usageDetail.value = null; modalBusy.value = true;
-        try { const data = await api.chatRun(id, detailController?.signal); if (alive && dialog.value === 'usage') usageDetail.value = data; }
+    async function showUsage(id: string, mode: 'usage' | 'trace' = 'usage') {
+        openDialog(mode); usageDetail.value = null; modalBusy.value = true;
+        try { const data = await api.chatRun(id, detailController?.signal); if (alive && dialog.value === mode) usageDetail.value = data; }
         catch (failure) { if (alive) modalError.value = failure; }
         finally { if (alive) modalBusy.value = false; }
     }
@@ -217,6 +219,60 @@ export const ChatPage = defineComponent(() => {
                 <p class="break-all text-muted" title={attempt.routing?.provider_request_id || undefined}>调用记录：{attempt.id}</p>
             </div>) : data.usage && <><p>输入 {data.usage.prompt_tokens} / 输出 {data.usage.completion_tokens} Token</p><p>{data.usage.pending ? '费用待核对，保留预算预占' : `估算成本：${formatMoney(data.usage.cost_amount!)} ${data.usage.currency}`}</p></>}
             {data.error_message && <ErrorNotice error={data.error_message} />}<RouterLink to="/usage" class="text-brand">查看用量账本 →</RouterLink></div>;
+    }
+    function traceView(data: ChatRun) {
+        const steps = data.execution_trace;
+        return <div class="grid gap-4 text-sm">
+            <div class="chat-trace-heading"><Badge tone={data.status === 'succeeded' ? 'success' : running(data.status) ? 'neutral' : 'warning'}>{stateName(data.status)}</Badge>
+                {steps?.length ? <span class="text-muted">{steps.length} 个步骤 · 按执行顺序</span> : null}</div>
+            {steps == null ? <><p>此回答未记录完整调用链路，历史 MCP 明细无法追溯。</p>
+                {data.attempts?.map(attempt => <p key={attempt.id}>已记录模型：{attempt.routing?.actual_deployment.provider} / {attempt.routing?.actual_deployment.model || data.model}{attempt.routing?.fallback_reason ? '（备用）' : ''}</p>)}</>
+            : !steps.length ? <p>尚无调用记录。</p> : <>
+                <ol class="chat-trace-flow" aria-label="实际调用流程，箭头表示执行顺序">{steps.map((step, index) => {
+                    const interrupted = step.status === 'running' && !running(data.status);
+                    const Icon = step.kind === 'model' ? Sparkles : step.kind === 'mcp' ? Plug : Search;
+                    return <li key={step.id} class="chat-trace-flow-step">
+                        <div class={['chat-trace-node', (interrupted || !['running', 'succeeded'].includes(step.status)) && 'chat-trace-node--warning']}>
+                            <span class="chat-trace-node-icon" aria-hidden="true"><Icon size={20} /></span>
+                            <div class="chat-trace-node-content">
+                                <strong>{step.kind === 'model' ? step.tool_calls === 0 ? '生成回答' : step.tool_calls ? '模型分析' : '模型生成' : step.title || step.name}</strong>
+                                <p class="text-muted">{step.kind === 'model' ? `${step.name} · 第 ${step.round} 轮${step.fallback ? ' · 备用' : ''}`
+                                    : step.kind === 'mcp' ? `${step.business_system || step.server} · MCP 工具` : `${step.tool_count ?? '…'} 个可用工具`}</p>
+                                {step.current != null && <p class="text-muted">第 {step.current} 页 · 返回 {step.returned ?? '未知'} 条 / 共 {step.total ?? '未知'} 条</p>}
+                                {step.error_code && <p class="chat-trace-error">{step.error_code}</p>}
+                            </div>
+                            <div class="chat-trace-node-status"><Badge tone={step.status === 'succeeded' ? 'success' : !interrupted && step.status === 'running' ? 'neutral' : 'warning'}>
+                                {interrupted ? '结果未记录' : step.status === 'running' ? '执行中' : stateName(step.status)}</Badge>
+                                {step.duration_ms != null && <span>{step.duration_ms < 1000 ? `${step.duration_ms} ms` : `${(step.duration_ms / 1000).toFixed(2)} s`}</span>}
+                            </div>
+                        </div>
+                        {index < steps.length - 1 && <div class="chat-trace-arrow" aria-hidden="true"><ArrowDown size={20} /></div>}
+                    </li>;
+                })}</ol>
+                <details class="chat-trace-details"><summary>查看详细记录</summary><ol class="chat-trace-list">{steps.map(step => {
+                const interrupted = step.status === 'running' && !running(data.status);
+                return <li key={step.id} class="chat-trace-step">
+                    <div class="chat-trace-heading"><strong>{step.id}. {step.title || step.name}</strong>
+                        <span>{interrupted ? '执行中断，结果未记录' : stateName(step.status)}</span></div>
+                    <p>{step.kind === 'model' ? `模型 · 第 ${step.round} 轮 · ${step.provider} / ${step.name}${step.fallback ? ' · 备用尝试' : ''}`
+                        : step.kind === 'mcp' ? `MCP · ${step.server} · ${step.name}` : 'MCP 工具发现 · tools/list'}</p>
+                    {step.parent_id && <p>由步骤 {step.parent_id} 的模型调用触发</p>}
+                    <p class="text-muted">开始：{shanghaiTime(step.started_at)}（北京时间）
+                        {step.ended_at && <> · 结束：{shanghaiTime(step.ended_at)}</>}
+                        {step.duration_ms != null && <> · 耗时：{step.duration_ms} ms</>}</p>
+                    {step.tool_count != null && <p>发现 {step.tool_count} 个可用工具</p>}
+                    {step.tool_calls != null && <p>{step.tool_calls ? `请求调用 ${step.tool_calls} 个工具` : '返回回答正文'}</p>}
+                    {step.result_bytes != null && <p>{step.status === 'succeeded' ? '工具查询成功' : '工具返回错误'} · 响应 {step.result_bytes} 字节</p>}
+                    {step.current != null && <p>第 {step.current} 页 · 本页 {step.returned ?? '未知'} 条 · 共 {step.total ?? '未知'} 条
+                        {step.has_more != null && (step.has_more ? ` · 下一页 ${step.next_page}` : ' · 无下一页')}</p>}
+                    {step.attempt_id && <p class="text-muted">模型调用记录：{step.attempt_id}</p>}
+                    {step.error_code && <p>异常：{step.error_code}</p>}
+                </li>;
+                })}</ol>
+                    <p class="text-muted">Agent / 多 Agent、RAG 尚未接入。仅展示执行元数据。</p>
+                </details>
+            </>}
+        </div>;
     }
     async function copyMessage(id: string, content: string) {
         try {
@@ -282,17 +338,22 @@ export const ChatPage = defineComponent(() => {
                             {detail.value.has_more && <div class="chat-older"><Button variant="ghost" busy={moreLoading.value} onClick={() => void older()}>加载更早消息</Button></div>}
                             {!detail.value.messages.length && <div class="chat-conversation-empty"><Sparkles size={26} /><h3>从一个问题开始</h3></div>}
                             {detail.value.messages.map(item => <article key={item.id} aria-label={item.role === 'user' ? '我的问题' : '助手回答'} class={['chat-message', item.role === 'user' ? 'chat-message--user' : 'chat-message--assistant']}>
-                                {item.role === 'assistant' && <div class="chat-assistant-heading"><span class="chat-assistant-mark"><Sparkles size={16} aria-hidden="true" /></span><strong>BLM AI</strong><span>{item.actual_model || item.model}{item.fallback ? ' · 已切换备用' : ''}</span>
+                                {item.role === 'assistant' && <div class="chat-assistant-heading"><span class="chat-assistant-mark"><Atom size={20} aria-hidden="true" /></span><strong>BLM AI</strong><span>{item.actual_model || item.model}{item.fallback ? ' · 已切换备用' : ''}</span>
                                     {item.status !== 'succeeded' && <span class={['chat-message-status', !running(item.status) && 'is-warning']}>{stateName(item.status)}</span>}
                                     {!item.in_context && item.status === 'succeeded' && <span>历史版本</span>}
                                 </div>}
                                 {item.role === 'assistant' && item.content
                                     ? <div class="chat-message-body chat-markdown" innerHTML={markdown.render(item.content)} />
                                     : <div class="chat-message-body">{item.content || (running(item.status) ? '正在等待模型回答…' : '未返回正文')}</div>}
+                                {item.created_at && <time class="chat-message-time" datetime={item.created_at}
+                                    aria-label={`${item.role === 'user' ? '发送时间' : '回答创建时间'}（北京时间）：${shanghaiTime(item.created_at)}`}>
+                                    {shanghaiTime(item.created_at)}（北京时间）
+                                </time>}
                                 <div class="chat-message-actions">
                                     {!!item.content && <button type="button" class="chat-icon" title={copiedId.value === item.id ? '已复制' : '复制消息'} aria-label={copiedId.value === item.id ? '已复制消息' : '复制消息'} onClick={() => void copyMessage(item.id, item.content)}>{copiedId.value === item.id ? <Check size={15} /> : <Copy size={15} />}</button>}
                                     {item.role === 'assistant' && item.id === detail.value?.messages.at(-1)?.id && <button type="button" class="chat-icon" title="重新生成回答" aria-label="重新生成回答" disabled={!!activeRun.value || !selectedModel.value || pending.value || !!uncertain.value} onClick={() => openDialog('regenerate')}><RotateCcw size={15} /></button>}
                                     {item.role === 'assistant' && <button type="button" class="chat-text-action" onClick={() => void showUsage(item.run_id)}>用量详情</button>}
+                                    {item.role === 'assistant' && <button type="button" class="chat-text-action" onClick={() => void showUsage(item.run_id, 'trace')}>调用链路</button>}
                                 </div>
                             </article>)}
                         </div>
@@ -322,8 +383,8 @@ export const ChatPage = defineComponent(() => {
                 </>}
             </div>
         </section>
-        {dialog.value && <Modal title={{ rename: '重命名会话', delete: '删除会话', regenerate: '重新生成回答', stop: '停止生成', usage: '本轮调用与用量' }[dialog.value]} busy={modalBusy.value || pending.value} error={modalError.value} onClose={() => dialog.value = null}>
-            {dialog.value === 'rename' ? <form onSubmit={event => void saveDialog(event)} class="grid gap-4"><Field label="会话标题" defaultValue={detail.value?.title} required maxlength={100} onInput={event => dialogTitle.value = (event.target as HTMLInputElement).value} /><Button type="submit" busy={modalBusy.value}>保存</Button></form> : dialog.value === 'usage' ? usageDetail.value ? usageView(usageDetail.value) : <p>正在读取用量…</p> : <div class="grid gap-4 text-sm">
+        {dialog.value && <Modal title={{ rename: '重命名会话', delete: '删除会话', regenerate: '重新生成回答', stop: '停止生成', usage: '本轮调用与用量', trace: '本轮调用链路' }[dialog.value]} busy={modalBusy.value || pending.value} error={modalError.value} onClose={() => dialog.value = null}>
+            {dialog.value === 'rename' ? <form onSubmit={event => void saveDialog(event)} class="grid gap-4"><Field label="会话标题" defaultValue={detail.value?.title} required maxlength={100} onInput={event => dialogTitle.value = (event.target as HTMLInputElement).value} /><Button type="submit" busy={modalBusy.value}>保存</Button></form> : dialog.value === 'usage' || dialog.value === 'trace' ? usageDetail.value ? dialog.value === 'trace' ? traceView(usageDetail.value) : usageView(usageDetail.value) : <p>正在读取明细…</p> : <div class="grid gap-4 text-sm">
                 <p>{dialog.value === 'delete' ? `确认删除“${deleteTarget.value?.title ?? '新对话'}”？删除后立即清空本会话的消息正文和标题，无法恢复；调用及费用账本继续保留。` : dialog.value === 'stop' ? '将尽力停止上游生成并保存已收到的文本。厂商可能已产生费用，无法确认用量时预算仍会保留预占。' : '使用当前所选模型重新回答最后一条用户消息，将新增一次收费调用。旧回答保留为历史版本。'}</p>
                 <Button busy={modalBusy.value || pending.value} onClick={() => dialog.value === 'regenerate' ? void send(true) : void saveDialog()}>{dialog.value === 'delete' ? '确认删除' : dialog.value === 'stop' ? '确认停止' : '确认重新生成'}</Button>
             </div>}

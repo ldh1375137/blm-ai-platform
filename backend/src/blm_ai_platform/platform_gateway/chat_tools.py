@@ -1,5 +1,6 @@
 """Chat动态发现业务工具，由模型选择、经受控MCP调用业务API后回填结果"""
 
+import asyncio
 from contextlib import aclosing
 from dataclasses import dataclass
 import json
@@ -36,8 +37,9 @@ async def tool_completion(request, body):
         "工具报错、未找到或无权限时如实说明，不重复同一失败查询，不绕过权限，禁止写入业务系统。"
         "业务状态以接口返回的名称解释，没有名称时如实说明状态码含义未确认；不推测百分比或完成时效。")
     try:
-        return CompatibleCompletionInput(model=body.model, max_tokens=body.max_tokens, stream=True,
-            messages=[dict(role="system", content=instruction), *[item.model_dump() for item in body.messages]], tools=tools)
+        return (CompatibleCompletionInput(model=body.model, max_tokens=body.max_tokens, stream=True,
+            messages=[dict(role="system", content=instruction), *[item.model_dump() for item in body.messages]], tools=tools),
+            {item["name"]: item for item in available})
     except ValidationError:
         raise AppError(422, "chat_tool_context_invalid", "业务工具目录或会话上下文不符合模型输入限制") from None
 
@@ -92,7 +94,7 @@ async def stream_round(client, config, body, route):
     yield ChatToolChunk(provider_request_id=provider_id, calls=ordered)
 
 
-async def tool_results(request, actor, calls, tools):
+async def tool_results(request, actor, calls, tools, catalog, record_step, parent_id):
     """每次调用复核原会话与主体，工具名和参数不能覆盖身份、地址或数据范围"""
     names = {item["function"]["name"] for item in tools}
     parsed = []
@@ -113,8 +115,23 @@ async def tool_results(request, actor, calls, tools):
         principal = await request.app.state.internal_client.get_browser_principal(cookie)
         if principal.id != actor.id:
             raise AppError(401, "login_required", "当前登录主体已变化，请重新登录")
-        result = await request.app.state.internal_client.business_mcp(cookie, "tools/call", dict(name=name, arguments=arguments))
-        if type(result.get("isError")) is not bool or not isinstance(result.get("content"), list):
-            raise AppError(502, "business_tool_response_invalid", "业务工具结果格式无效")
+        definition = catalog[name]
+        metadata = definition.get("_meta", {})
+        step_id = await record_step(kind="mcp", name=name, title=definition.get("title", name), parent_id=parent_id,
+            server=metadata.get("server_name", "业务 MCP 服务"), business_system=metadata.get("business_system", ""))
+        try:
+            result = await request.app.state.internal_client.business_mcp(cookie, "tools/call", dict(name=name, arguments=arguments))
+            if type(result.get("isError")) is not bool or not isinstance(result.get("content"), list):
+                raise AppError(502, "business_tool_response_invalid", "业务工具结果格式无效")
+        except BaseException as error:
+            await record_step(step_id=step_id, status="interrupted" if isinstance(error, asyncio.CancelledError) else "failed",
+                error_code=error.code if isinstance(error, AppError) else "tool_call_interrupted")
+            raise
+        data = result.get("structuredContent")
+        summary = {key: data[key] for key in ("total", "current", "returned", "has_more", "next_page")
+            if isinstance(data, dict) and type(data.get(key)) in (int, bool)}
+        await record_step(step_id=step_id, status="failed" if result["isError"] else "succeeded",
+            error_code="business_tool_error" if result["isError"] else "",
+            result_bytes=len(json.dumps(result, ensure_ascii=False).encode("utf-8")), **summary)
         messages.append(dict(role="tool", tool_call_id=call["id"], content=json.dumps(result, ensure_ascii=False)))
     return messages

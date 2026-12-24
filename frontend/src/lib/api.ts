@@ -201,6 +201,7 @@ export interface ChatMessage {
     id: string; sequence: number; role: 'user' | 'assistant'; content: string; run_id: string;
     in_context: boolean; model: string; actual_model: string; status: string;
     fallback?: boolean;
+    created_at: string;
 }
 export interface ChatDetail extends ChatConversation { has_more: boolean; messages: ChatMessage[] }
 export interface ChatRun {
@@ -211,6 +212,14 @@ export interface ChatRun {
     fallback?: boolean; fallback_reason?: string; root_attempt_id?: string | null;
     attempts?: { id: string; routing: UsageAttempt['routing']; pending: boolean; error_code: string;
         prompt_tokens: number; completion_tokens: number; reserved_amount: string; currency: string; cost_amount: string | null }[];
+    execution_trace: ChatExecutionStep[] | null;
+}
+export interface ChatExecutionStep {
+    id: string; parent_id?: string; kind: 'discovery' | 'model' | 'mcp'; name: string; title: string;
+    status: string; started_at: string; ended_at?: string; duration_ms?: number; error_code?: string;
+    server?: string; business_system?: string; provider?: string; round?: number; fallback?: boolean;
+    tool_count?: number; tool_calls?: number; result_bytes?: number;
+    attempt_id?: string; total?: number; current?: number; returned?: number; has_more?: boolean; next_page?: number;
 }
 export interface ChatRunInput { request_key: string; model: string; content: string; max_tokens: number; regenerate: boolean }
 
@@ -403,7 +412,7 @@ export const api = {
 
 export interface McpAcl { users: string[]; roles: string[]; departments: string[] }
 export interface McpServerInput { name: string; endpoint: string; owner: string; environment: 1 | 2; credential_ref: string }
-export interface McpServer extends McpServerInput { id: string; status: number; version: number; builtin?: boolean }
+export interface McpServer extends McpServerInput { id: string; status: number; version: number; builtin?: boolean; business_system?: 'AMS' | 'WMS' | 'OMS'; tool_count?: number }
 export interface McpTool { id: string; server_id: string; server_name: string; name: string; snapshot: Record<string, unknown>;
     digest: string; status: number; server_status: number; version: number; available: boolean; acl: McpAcl | null; review_note: string; builtin?: boolean }
 export interface McpCall { id: string; tool_id: string; user_id: string; status: number; error_code: string;

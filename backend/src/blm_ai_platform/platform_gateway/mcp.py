@@ -50,7 +50,8 @@ async def forward(resource: str, request: Request, actor: Annotated[BrowserPrinc
                 or resource in {"business/resources", "business/scope", "business/accounts", "business/bindings", "business/authorization"}
                 or re.fullmatch(business_user, resource) or re.fullmatch(business_account, resource)) or
             request.method == "POST" and (re.fullmatch(writes, resource) or re.fullmatch(business_user, resource)
-                or resource in {"business/mcp", "business/authorization/login", "business/authorization/revoke"})):
+                or resource in {"business/mcp", "business/authorization/login", "business/authorization/revoke"}
+                or re.fullmatch(r"business/mcp/(ams|wms|oms)", resource))):
         raise AppError(404, "mcp_route_missing", "MCP接口不存在")
     raw = bytearray()
     async for chunk in request.stream():
@@ -75,7 +76,7 @@ async def forward(resource: str, request: Request, actor: Annotated[BrowserPrinc
                     result.extend(chunk)
                     if len(result) > 1048576:
                         raise AppError(502, "mcp_response_too_large", "MCP内部响应超过限制")
-                if resource == "business/mcp" and response.status_code == 202 and not result:
+                if (resource == "business/mcp" or re.fullmatch(r"business/mcp/(ams|wms|oms)", resource)) and response.status_code == 202 and not result:
                     return Response(status_code=202, headers={"Cache-Control": "no-store"})
                 try:
                     data = json.loads(result)

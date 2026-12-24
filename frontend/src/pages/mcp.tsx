@@ -107,9 +107,9 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
             {error.value && <ErrorNotice error={error.value} />}
             {notice.value && <p role="status" class="p-3 text-sm">{notice.value}</p>}
             <div class="table-scroll"><table class="ui-table">
-                {tab.value === 'servers' ? <><thead><tr><th>序号</th><th>服务名称</th><th>负责人</th><th>环境</th><th>固定地址</th><th class="text-center">状态</th><th class="text-center">操作</th></tr></thead>
-                    <tbody>{servers.value.map((item, index) => <tr key={item.id}><td>{index + 1}</td><td>{item.name}</td><td>{item.owner}</td><td>{item.environment === 1 ? '测试' : '生产'}</td><td class="break-all">{item.endpoint}</td><td class="text-center">{item.builtin ? '内置 / 个人业务授权' : item.status ? '启用' : '停用'}</td><td class="text-center">
-                        {item.builtin ? <RouterLink to="/security" class="ui-button ui-button--ghost">前往授权</RouterLink> : <>
+                {tab.value === 'servers' ? <><thead><tr><th>序号</th><th>服务名称</th><th>业务系统</th><th>工具数</th><th>负责人</th><th>环境</th><th>固定地址</th><th class="text-center">状态</th><th class="text-center">操作</th></tr></thead>
+                    <tbody>{servers.value.map((item, index) => <tr key={item.id}><td>{index + 1}</td><td>{item.name}</td><td>{item.business_system || '—'}</td><td>{item.tool_count ?? '—'}</td><td>{item.owner}</td><td>{item.environment === 1 ? '测试' : '生产'}</td><td class="break-all">{item.endpoint}</td><td class="text-center">{item.builtin ? (item.tool_count ? '内置 / 个人业务授权' : '暂未接入工具') : item.status ? '启用' : '停用'}</td><td class="text-center">
+                        {item.builtin ? (item.tool_count ? <RouterLink to="/security" class="ui-button ui-button--ghost">前往授权</RouterLink> : <span class="text-muted">待接入</span>) : <>
                         <Button variant="ghost" onClick={() => confirm(item.status ? '停用服务' : '启用服务', `确认${item.status ? '停用' : '启用'}“${item.name}”？已发出的请求不撤销。`, () => api.mcpServerAction(item.id, item.status ? 'disable' : 'enable', item.version))}>{item.status ? '停用' : '启用'}</Button>
                         <Button variant="ghost" disabled={!item.status} onClick={() => confirm('发现工具', `连接“${item.name}”执行initialize和tools/list。发现变化只创建待审核快照，不自动扩大授权。`, () => api.mcpServerAction(item.id, 'discover', item.version))}>发现工具</Button>
                         </>}

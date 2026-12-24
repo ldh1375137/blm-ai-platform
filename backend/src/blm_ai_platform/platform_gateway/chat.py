@@ -190,6 +190,7 @@ async def conversation_detail(conversation_id: PathId, actor: Employee, session:
                            for item in attempts}
     return dict(**conversation_view(row), has_more=more, messages=[dict(id=str(item["id"]), sequence=item["sequence"],
         role="user" if item["role"] == 1 else "assistant", content=item["content"] or "", run_id=str(item["run_id"]),
+        created_at=iso_date(item["create_date"]),
         in_context=bool(item["in_context"]), model=by_id[item["run_id"]]["model"],
         actual_model=by_id[item["run_id"]]["actual_model"], status=STATES[by_id[item["run_id"]]["status"]],
         fallback=fallback_by_attempt.get(by_id[item["run_id"]]["attempt_id"], False)) for item in rows])
@@ -273,6 +274,7 @@ async def run_snapshot(session, actor, run_id):
         error_code=row["error_code"], error_message=row["error_message"],
         fallback=bool(routing.get("fallback_reason")), fallback_reason=routing.get("fallback_reason", ""),
         root_attempt_id=routing.get("root_attempt_id"),
+        execution_trace=row["execution_trace"],
         attempts=[dict(id=str(item["id"]), routing=(item["price_snapshot"] or {}).get("routing"),
             pending=item["status"] == 1, error_code=item["error_code"],
             prompt_tokens=item["prompt_tokens"], completion_tokens=item["completion_tokens"],
@@ -356,8 +358,26 @@ async def execute_run(request, actor, run_id, conversation_id, assistant_id, bod
     content, cancelled, settled = "", False, False
     attempt_finalized, provider_id, failure_error = False, "", None
     state, error_code, error_message = 4, "", ""
+    trace, step_started = [], {}
+
+    async def record_step(step_id=None, status="running", **details):
+        with anyio.CancelScope(shield=True):
+            if step_id is None:
+                step_id = str(len(trace) + 1)
+                step_started[step_id] = time.monotonic()
+                trace.append(dict(id=step_id, status=status, started_at=iso_date(now_utc()), **details))
+            else:
+                trace[int(step_id) - 1].update(status=status, ended_at=iso_date(now_utc()),
+                    duration_ms=round((time.monotonic() - step_started[step_id]) * 1000), **details)
+            async with factory() as db:
+                await db.execute(run.update().where(owned(run, actor), run.c.id == run_id).values(execution_trace=trace))
+                await db.commit()
+        return step_id
+
     try:
-        body = await tool_completion(request, body)
+        discovery_id = await record_step(kind="discovery", name="tools/list", title="发现可用 MCP 工具")
+        body, catalog = await tool_completion(request, body)
+        await record_step(step_id=discovery_id, status="succeeded", tool_count=len(catalog))
         async with factory() as db:
             flag = await db.scalar(sa.select(run.c.cancel_requested).where(run.c.id == run_id))
             if flag:
@@ -396,6 +416,9 @@ async def execute_run(request, actor, run_id, conversation_id, assistant_id, bod
                                     cancelled = True
                                     raise AppError(409, "chat_cancelled", "已停止生成")
                             last_save = time.monotonic()
+                            model_step_id = await record_step(kind="model", name=route["model_code"],
+                                title="模型生成", provider=route["provider_code"], round=tool_round + 1,
+                                fallback=bool(index), attempt_id=str(attempt_id))
                             async with aclosing(stream_round(request.app.state.model_client.client, config, body, route)) as chunks:
                                 async for chunk in chunks:
                                     provider_id = chunk.provider_request_id
@@ -416,6 +439,7 @@ async def execute_run(request, actor, run_id, conversation_id, assistant_id, bod
                                         last_save = time.monotonic()
                             if not round_content and not calls:
                                 raise AppError(502, "empty_model_response", "模型未返回文本或业务查询，请核对用量")
+                            await record_step(step_id=model_step_id, status="succeeded", tool_calls=len(calls))
                             with anyio.CancelScope(shield=True):
                                 async with factory() as db:
                                     if provider_id:
@@ -426,6 +450,9 @@ async def execute_run(request, actor, run_id, conversation_id, assistant_id, bod
                                     settled, state = True, 3
                             break
                         except Exception as error:
+                            if trace and trace[-1]["status"] == "running" and trace[-1]["kind"] == "model":
+                                await record_step(step_id=trace[-1]["id"], status="failed",
+                                    error_code=error.code if isinstance(error, AppError) else "model_call_failed")
                             if cancelled or round_started or index or not route.get("fallback_snapshot") or not retryable(error):
                                 raise
                             if provider_id:
@@ -455,7 +482,7 @@ async def execute_run(request, actor, run_id, conversation_id, assistant_id, bod
                         break
                     if tool_round == 3:
                         raise AppError(502, "chat_tool_limit", "本轮业务查询次数已达到限制，请缩小问题范围")
-                    results = await tool_results(request, actor, calls, body.tools)
+                    results = await tool_results(request, actor, calls, body.tools, catalog, record_step, model_step_id)
                     try:
                         body = CompatibleCompletionInput.model_validate({**body.model_dump(),
                             "messages": [*body.messages, dict(role="assistant", content=round_content or None, tool_calls=calls), *results],
@@ -504,6 +531,10 @@ async def execute_run(request, actor, run_id, conversation_id, assistant_id, bod
             error_message = cause.message if isinstance(cause, AppError) else "生成失败，请核对用量后再决定是否重新生成"
     finally:
         with anyio.CancelScope(shield=True):
+            for step in trace:
+                if step["status"] == "running":
+                    await record_step(step_id=step["id"], status="cancelled" if cancelled else "interrupted" if state == 6 else "failed",
+                        error_code=error_code or "chat_execution_stopped")
             async with factory() as db:
                 if attempt_id and not settled and not attempt_finalized:
                     error = failure_error if isinstance(failure_error, AppError) else AppError(502, error_code or "chat_interrupted", error_message)

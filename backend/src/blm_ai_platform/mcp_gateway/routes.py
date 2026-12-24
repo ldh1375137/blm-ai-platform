@@ -95,10 +95,17 @@ async def servers(actor: Actor, db: Database, request: Request, name: Annotated[
     rows = (await db.execute(statement.order_by(server.c.create_date.desc()).limit(100))).mappings().all()
     items = [dict(id=str(row["id"]), name=row["name"], endpoint=row["endpoint"], owner=row["owner"],
         environment=row["environment"], credential_ref=row["credential_ref"], status=row["status"], version=row["lock_version"]) for row in rows]
-    if name.strip() in "业务系统查询" and api_tools(request.app.state.settings):
-        items.insert(0, dict(id="builtin-business", name="业务系统查询", endpoint="/api/v1/mcp/business/mcp",
-            owner="平台内置", environment=1, credential_ref="", status=1, version=0, builtin=True))
-    return dict(items=items)
+    configured = api_tools(request.app.state.settings)
+    builtin = []
+    for system in ("AMS", "WMS", "OMS"):
+        service_name = f"{system} 业务查询服务"
+        if name.strip().lower() not in service_name.lower():
+            continue
+        count = sum(item.business_system == system for item in configured)
+        builtin.append(dict(id=f"builtin-business-{system.lower()}", name=service_name,
+            endpoint=f"/api/v1/mcp/business/mcp/{system.lower()}", owner="平台内置", environment=1,
+            credential_ref="", status=int(count > 0), version=0, builtin=True, business_system=system, tool_count=count))
+    return dict(items=builtin + items)
 
 
 @router.post("/servers", summary="登记固定MCP服务，默认停用，不访问远端")
@@ -182,7 +189,8 @@ async def tools(actor: Actor, db: Database, request: Request, name: Annotated[st
             continue
         snapshot = dict(name=item.name, title=item.title, description=item.description, inputSchema=item.inputSchema,
             annotations=dict(readOnlyHint=True, destructiveHint=False))
-        configured.append(dict(id="builtin:" + item.name, server_id="builtin-business", server_name="业务系统查询",
+        configured.append(dict(id="builtin:" + item.name, server_id=f"builtin-business-{item.business_system.lower()}",
+            server_name=f"{item.business_system} 业务查询服务",
             name=item.title or item.name, snapshot=snapshot, digest=hashlib.sha256(encoded(snapshot)).hexdigest(),
             status=1, server_status=1, version=0, available=False, acl=None, review_note="", builtin=True))
     return dict(items=configured + items)
