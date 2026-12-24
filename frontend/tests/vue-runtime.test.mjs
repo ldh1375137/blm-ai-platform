@@ -820,6 +820,35 @@ test('Chat restores backup identity and displays pending primary separately from
     await click('关闭', 'document.querySelector("dialog")');
 });
 
+test('Chat smooths streamed text without splitting emoji and restores history immediately', async () => {
+    const before = chatRequests.filter(item => item.path.endsWith('/runs')).length;
+    const original = { ...chatRun };
+    const message = chatConversation.messages.at(-1);
+    const originalMessage = { ...message };
+    const content = '逐字展示🙂' + '合成文本'.repeat(40) + '<script>window.fixtureInjected=true</script>';
+    Object.assign(chatRun, { status: 'running', content });
+    Object.assign(message, { status: 'running', content });
+    chatConversation.active_run_id = chatRun.id;
+    const text = "[...document.querySelectorAll('.chat-markdown')].at(-1)?.textContent.trimEnd()";
+    try {
+        await command('Page.reload');
+        await waitFor(`(() => { const value = ${text}; return value && value.length < ${content.length} && ${JSON.stringify(content)}.startsWith(value); })()`);
+        assert.equal(await evaluate(`/\\p{Surrogate}/u.test(${text})`), false);
+        await waitFor(`${text} === ${JSON.stringify(content)}`);
+        assert.equal(await evaluate('window.fixtureInjected === true'), false);
+        Object.assign(chatRun, { status: 'succeeded' });
+        Object.assign(message, { status: 'succeeded' });
+        chatConversation.active_run_id = null;
+        await command('Page.reload');
+        await waitFor(`${text} === ${JSON.stringify(content)} && !document.querySelector('[aria-label=停止生成]')`);
+        assert.equal(chatRequests.filter(item => item.path.endsWith('/runs')).length, before);
+    } finally {
+        Object.assign(chatRun, original);
+        Object.assign(message, originalMessage);
+        chatConversation.active_run_id = null;
+    }
+});
+
 test('Chat stop requires confirmation and deletion removes the conversation through its own API', async () => {
     chatStreaming = true;
     try {

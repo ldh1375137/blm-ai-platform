@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import json
 import secrets
 from types import SimpleNamespace
 from datetime import UTC, datetime, timedelta
@@ -21,7 +22,7 @@ from blm_ai_platform.platform_gateway import invocation
 from blm_ai_platform.platform_gateway.access_models import company_budget, grant_budget, model_grant
 from blm_ai_platform.platform_gateway.credentials import encrypt_credential
 from blm_ai_platform.platform_gateway.invocation_models import (
-    key_command, metadata, price_rule, quota_bucket, subject_budget, usage_attempt, virtual_key,
+    budget_currency, key_command, metadata, price_rule, quota_bucket, subject_budget, usage_attempt, virtual_key,
 )
 from blm_ai_platform.platform_gateway.invocation_schemas import CompletionInput, KeyInput, PriceInput
 from blm_ai_platform.platform_gateway.model_client import ModelClient
@@ -144,9 +145,10 @@ class InvocationMySQLTests(AccessMySQLFixture):
         async with self.root_engine.begin() as connection:
             for table in reversed(metadata.sorted_tables):
                 await connection.execute(table.delete())
+            await connection.execute(budget_currency.insert().values(id=1, currency=1))
         master = SecretStr(Fernet.generate_key().decode())
         self.app.state.settings = self.app.state.settings.model_copy(update={"model_credentials_master_key": master})
-        await self.modify(model_resource.update().values(thinking_mode=2))
+        await self.modify(model_resource.update().values(thinking_mode=2, context_window=32768, debug_max_tokens=16))
         await self.modify(model_credential.insert().values(id=1001, provider_id=11,
             ciphertext=encrypt_credential(master, SecretStr("fixture-provider-key")), encryption_version=1, status=1))
         async def principal(user_id):
@@ -306,6 +308,7 @@ class InvocationMySQLTests(AccessMySQLFixture):
         ])
         async with self.root_engine.begin() as connection:
             for row in rows:
+                row["source_currency"] = row["currency"]
                 await connection.execute(usage_attempt.insert().values(**row))
         data = self.accept(await self.request("GET", "/admin/model-usage/trend?days=7&currency=CNY", 101))
         point = data["points"][-1]
@@ -327,7 +330,7 @@ class InvocationMySQLTests(AccessMySQLFixture):
         for i, department_id, created in ((8200, 10, stamp-timedelta(seconds=1)), (8201, 10, stamp),
                 (8202, 20, stamp), (8203, 10, stamp+timedelta(days=1))):
             await self.modify(usage_attempt.insert().values(id=i, user_id=201, department_id=department_id,
-                request_key=str(uuid4()), currency=1, status=2, cost_amount=Decimal("1"), create_date=created))
+                request_key=str(uuid4()), currency=1, source_currency=1, status=2, cost_amount=Decimal("1"), create_date=created))
         self.accept(await self.request("GET", "/department/model-usage/trend?days=7", 201), 403)
         self.accept(await self.request("GET", "/department/model-usage/trend?days=7", 203), 403)
         self.identity.people[203] = self.identity.people[203].model_copy(update={"managed_department_ids": ["10"]})
@@ -429,35 +432,37 @@ class InvocationMySQLTests(AccessMySQLFixture):
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(len(await self.rows(usage_attempt)), 1)
 
-    async def test_missing_uuid_and_unsupported_inputs_do_not_reach_vendor(self):
+    async def test_missing_uuid_is_generated_and_unsupported_inputs_do_not_reach_vendor(self):
         response = await self.client.post("/v1/chat/completions", json=completion_body(),
             headers={"Authorization": "Bearer " + self.secret})
-        self.accept(response, 422)
-        for changes in ({"stream": True}, {"max_tokens": 17}, {"tools": []}):
+        self.accept(response)
+        self.assertEqual(len(self.calls), 1)
+        self.calls.clear()
+        for changes in ({"n": 2}, {"max_tokens": 17}, {"tools": "invalid"}):
             self.accept(await self.invoke(body={**completion_body(), **changes}), 403 if "max_tokens" in changes else 422)
         self.assertFalse(self.calls)
-        self.assertFalse(await self.rows(usage_attempt))
+        self.assertEqual(len(await self.rows(usage_attempt)), 1)
 
     async def test_company_budget_failure_rolls_back_reservation(self):
-        await self.modify(company_budget.update().values(monthly_limit=Decimal("0.5")))
+        await self.modify(company_budget.update().values(monthly_limit=Decimal("0.000001")))
         self.accept(await self.invoke(), 429)
         self.assertFalse(await self.rows(quota_bucket))
         self.assertFalse(self.calls)
 
     async def test_department_budget_failure_rolls_back_earlier_company_reservation(self):
-        await self.modify(subject_budget.update().where(subject_budget.c.scope == 2).values(monthly_limit=Decimal("0.5")))
+        await self.modify(subject_budget.update().where(subject_budget.c.scope == 2).values(monthly_limit=Decimal("0.000001")))
         self.accept(await self.invoke(), 429)
         self.assertFalse(await self.rows(quota_bucket))
         self.assertFalse(self.calls)
 
     async def test_user_budget_failure_rolls_back_earlier_reservations(self):
-        await self.modify(subject_budget.update().where(subject_budget.c.scope == 3).values(monthly_limit=Decimal("0.5")))
+        await self.modify(subject_budget.update().where(subject_budget.c.scope == 3).values(monthly_limit=Decimal("0.000001")))
         self.accept(await self.invoke(), 429)
         self.assertFalse(await self.rows(quota_bucket))
         self.assertFalse(self.calls)
 
     async def test_grant_budget_failure_rolls_back_all_prior_layers(self):
-        await self.modify(grant_budget.update().values(monthly_limit=Decimal("0.5")))
+        await self.modify(grant_budget.update().values(monthly_limit=Decimal("0.000001")))
         self.accept(await self.invoke(), 429)
         self.assertFalse(await self.rows(quota_bucket))
         self.assertFalse(self.calls)
@@ -474,14 +479,14 @@ class InvocationMySQLTests(AccessMySQLFixture):
         self.assertEqual(row["error_code"], "model_timeout")
         self.assertEqual(len(self.calls), 1)
         buckets = await self.rows(quota_bucket)
-        self.assertEqual({row["reserved_amount"] for row in buckets}, {Decimal("1")})
+        self.assertEqual({row["reserved_amount"] for row in buckets}, {Decimal("0.001176")})
         self.assertEqual({row["used_amount"] for row in buckets}, {Decimal("0")})
 
     async def test_upstream_failure_keeps_pending_reservation(self):
         self.vendor_status = 503
         self.accept(await self.invoke(), 502)
-        self.assertEqual((await self.rows(usage_attempt))[0]["error_code"], "model_rejected")
-        self.assertEqual({row["reserved_amount"] for row in await self.rows(quota_bucket)}, {Decimal("1")})
+        self.assertEqual((await self.rows(usage_attempt))[0]["error_code"], "model_server_error")
+        self.assertEqual({row["reserved_amount"] for row in await self.rows(quota_bucket)}, {Decimal("0.001176")})
 
     async def test_inconsistent_usage_preserves_tokens_for_reconciliation(self):
         self.vendor_usage["total_tokens"] = 999
@@ -491,20 +496,20 @@ class InvocationMySQLTests(AccessMySQLFixture):
         self.assertEqual(row["prompt_tokens"], 100)
 
     async def test_reservation_overrun_suspends_price_and_does_not_release_hold(self):
-        await self.modify(price_rule.update().values(reserve_per_call=Decimal("0.000001")))
+        self.vendor_usage.update(prompt_tokens=1000, total_tokens=1010)
         self.accept(await self.invoke(), 502)
         self.assertEqual((await self.rows(price_rule))[0]["status"], 0)
         row = (await self.rows(usage_attempt))[0]
         self.assertEqual(row["error_code"], "reservation_bound_exceeded")
         self.assertEqual(row["completion_tokens"], 10)
-        self.assertEqual({row["reserved_amount"] for row in await self.rows(quota_bucket)}, {Decimal("0.000001")})
+        self.assertEqual({row["reserved_amount"] for row in await self.rows(quota_bucket)}, {Decimal("0.001176")})
         self.accept(await self.invoke(), 403)
         self.assertEqual(len(self.calls), 1)
 
     async def test_settlement_failure_keeps_original_hold_for_manual_recovery(self):
         with patch.object(invocation, "settle", side_effect=AppError(503, "fixture_settlement_failure", "fixture failure")):
             self.accept(await self.invoke(), 503)
-        self.assertEqual({row["reserved_amount"] for row in await self.rows(quota_bucket)}, {Decimal("1")})
+        self.assertEqual({row["reserved_amount"] for row in await self.rows(quota_bucket)}, {Decimal("0.001176")})
         self.assertEqual((await self.rows(usage_attempt))[0]["status"], 1)
 
     async def test_manual_reconciliation_releases_hold_only_once(self):
@@ -548,8 +553,8 @@ class InvocationMySQLTests(AccessMySQLFixture):
         self.assertEqual((await self.rows(usage_attempt))[0]["route_id"], int(self.product["route_id"]))
         self.assertTrue(b'"model":"fixture-model"' in self.calls[0].content)
 
-    async def test_responses_returns_explicit_not_implemented(self):
-        result = await self.client.post("/v1/responses", json={}, headers={"Authorization": "Bearer " + self.secret})
+    async def test_responses_compaction_returns_explicit_not_implemented(self):
+        result = await self.client.post("/v1/responses/compact", json={}, headers={"Authorization": "Bearer " + self.secret})
         self.accept(result, 501)
         self.assertFalse(self.calls)
 
@@ -585,3 +590,38 @@ class InvocationMySQLTests(AccessMySQLFixture):
         self.assertEqual(len(rows), 8)
         self.assertEqual(len({row["period_start"] for row in rows}), 2)
         self.assertEqual({row["used_amount"] for row in rows}, {Decimal("0.000240")})
+
+    async def test_primary_http_failure_falls_back_with_independent_mysql_ledgers(self):
+        price = dict(currency="CNY", input_per_million="2", output_per_million="4",
+            max_output_tokens=16, source="synthetic fallback rate")
+        self.product = self.accept(await self.request("POST", "/admin/model-products/publish", 101, dict(
+            code="fixture-chat", name="主备隔离验收", resource_id="111", version=1,
+            data_policy="仅发送合成测试数据", price=price, fallback=dict(resource_id="112", price=price))))
+        application = await self.submit()
+        self.accept(await self.approve(application))
+
+        async def provider(request):
+            self.calls.append(request)
+            model = json.loads(request.content)["model"]
+            if model == "fixture-model":
+                return httpx.Response(503, json=dict(error=dict(message="synthetic outage")))
+            return httpx.Response(200, json=dict(model=model, choices=[dict(index=0,
+                message=dict(role="assistant", content="backup answer"), finish_reason="stop")], usage=self.vendor_usage))
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as client:
+            self.app.state.model_client = ModelClient(client)
+            response = await self.invoke()
+        self.accept(response)
+        self.assertEqual(response.headers["x-blm-fallback"], "true")
+        self.assertEqual([json.loads(call.content)["model"] for call in self.calls],
+            ["fixture-model", "fixture-alternative"])
+        attempts = await self.rows(usage_attempt)
+        self.assertEqual(len(attempts), 2)
+        primary = next(row for row in attempts if row["error_code"] == "model_server_error")
+        backup = next(row for row in attempts if row["status"] == 2)
+        self.assertEqual(primary["status"], 1)
+        self.assertEqual(backup["price_snapshot"]["routing"]["root_attempt_id"], str(primary["id"]))
+        self.assertEqual(backup["price_snapshot"]["routing"]["fallback_reason"], "model_server_error")
+        buckets = await self.rows(quota_bucket)
+        self.assertEqual({row["reserved_amount"] for row in buckets}, {primary["reserved_amount"]})
+        self.assertEqual({row["used_amount"] for row in buckets}, {backup["cost_amount"]})

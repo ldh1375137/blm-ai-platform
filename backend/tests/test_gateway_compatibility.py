@@ -347,7 +347,7 @@ class CompatibleReservationTests(IsolatedAsyncioTestCase):
                       output_per_million="5", max_output_tokens=16, source="approved backup"))
         self.route = {**ROUTE, "resource_id": 2, "provider_id": 1, "base_url": CONFIG.base_url,
                       "fallback_snapshot": backup}
-        self.resource = dict(thinking_mode=2, context_window=32768)
+        self.resource = dict(thinking_mode=2, context_window=32768, debug_max_tokens=16)
         self.price = dict(id=8, lock_version=3, currency=1, input_per_million="2", output_per_million="4",
                           max_output_tokens=16, source="primary")
         rows = MagicMock()

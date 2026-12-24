@@ -18,14 +18,16 @@ async def tool_completion(request, body):
     """从MCP发现工具，工具名称、参数和描述均不在Chat中固定"""
     cookie = SecretStr(request.cookies.get(session_cookie_name(request.app.state.settings.environment), ""))
     result = await request.app.state.internal_client.business_mcp(cookie, "tools/list", {})
-    available = result.get("tools")
+    available = result.get("tools") if isinstance(result, dict) else None
     if not isinstance(available, list) or len(available) > 64:
         raise AppError(502, "business_tool_response_invalid", "业务工具目录格式异常")
     tools = []
     for item in available:
         if (not isinstance(item, dict) or not isinstance(item.get("name"), str)
             or not isinstance(item.get("description"), str) or not isinstance(item.get("inputSchema"), dict)
-            or item.get("annotations", {}).get("readOnlyHint") is not True):
+            or not isinstance(item.get("annotations"), dict)
+            or item["annotations"].get("readOnlyHint") is not True
+            or not isinstance(item.get("_meta", {}), dict)):
             raise AppError(502, "business_tool_response_invalid", "业务工具定义无效或未声明只读")
         tools.append(dict(type="function", function=dict(name=item["name"], description=item["description"],
             parameters=item["inputSchema"])))
@@ -121,7 +123,8 @@ async def tool_results(request, actor, calls, tools, catalog, record_step, paren
             server=metadata.get("server_name", "业务 MCP 服务"), business_system=metadata.get("business_system", ""))
         try:
             result = await request.app.state.internal_client.business_mcp(cookie, "tools/call", dict(name=name, arguments=arguments))
-            if type(result.get("isError")) is not bool or not isinstance(result.get("content"), list):
+            if (not isinstance(result, dict) or type(result.get("isError")) is not bool
+                or not isinstance(result.get("content"), list)):
                 raise AppError(502, "business_tool_response_invalid", "业务工具结果格式无效")
         except BaseException as error:
             await record_step(step_id=step_id, status="interrupted" if isinstance(error, asyncio.CancelledError) else "failed",

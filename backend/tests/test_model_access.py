@@ -21,6 +21,8 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from blm_ai_platform.platform_gateway import access
+from blm_ai_platform.platform_gateway import currency
+from blm_ai_platform.platform_gateway.invocation_models import budget_currency
 from blm_ai_platform.platform_gateway.access_models import (
     access_audit, company_budget, grant_budget, metadata, model_application, model_decision,
     model_grant, model_product, model_route,
@@ -128,6 +130,10 @@ class FixtureIdentityClient:
             display_name=self.people[user_id].display_name, status=1, department_name="测试部门")
             for user_id in user_ids if user_id in self.people]
 
+    async def get_usage_user_names(self, cookie, user_ids):
+        await self.get_browser_principal(cookie)
+        return {str(user_id): self.people[user_id].display_name for user_id in user_ids if user_id in self.people}
+
 
 @unittest.skipUnless(os.environ.get("BLM_ACCESS_TEST_MYSQL"), "需显式提供隔离测试MySQL管理配置")
 class AccessMySQLFixture(unittest.IsolatedAsyncioTestCase):
@@ -182,11 +188,14 @@ class AccessMySQLFixture(unittest.IsolatedAsyncioTestCase):
                                          dict(user=cls.runtime_user, password=cls.runtime_password.get_secret_value()))
                 cls.owns_user = True
                 await connection.execute(sa.text(f"GRANT SELECT ON `{cls.database}`.alembic_version TO '{cls.runtime_user}'@'localhost'"))
-                for name in ("20261220_0004_model_grants.sql", "20261221_0005_access_grants.sql", "20261221_0006_invocation_grants.sql"):
+                grant_files = (("20261223_0020_current_service_grants.sql",) if cls.migration_target == "head" else
+                    ("20261220_0004_model_grants.sql", "20261221_0005_access_grants.sql", "20261221_0006_invocation_grants.sql"))
+                for name in grant_files:
                     source = (Path(__file__).resolve().parents[1] / "sql" / name).read_text(encoding="utf-8")
                     for line in source.splitlines():
-                        if line.startswith("GRANT "):
+                        if line.startswith("GRANT ") and "'blmai_platform'@'localhost'" in line:
                             sql = line.replace("blm_ai_platform.", f"`{cls.database}`.")
+                            sql = sql.replace("`blm_ai_platform`.", f"`{cls.database}`.")
                             sql = sql.replace("'blmai_platform'@'localhost'", f"'{cls.runtime_user}'@'localhost'")
                             await connection.execute(sa.text(sql.rstrip(";")))
         finally:
@@ -208,6 +217,11 @@ class AccessMySQLFixture(unittest.IsolatedAsyncioTestCase):
         asyncio.run(cleanup())
 
     async def asyncSetUp(self):
+        rate = patch.object(currency, "latest_exchange_rate", new=AsyncMock(return_value=dict(
+            usd_cny=Decimal("7"), rate_date="2026-12-24", fetched_at=None,
+            rate_available=True, source="synthetic exchange rate")))
+        rate.start()
+        self.addCleanup(rate.stop)
         self.root_engine = create_mysql_engine(self.root_settings.model_copy(update={"database": self.database}))
         self.addAsyncCleanup(self.root_engine.dispose)
         async with self.root_engine.begin() as connection:
@@ -215,6 +229,8 @@ class AccessMySQLFixture(unittest.IsolatedAsyncioTestCase):
                 await connection.execute(table.delete())
             for table in reversed(resource_metadata.sorted_tables):
                 await connection.execute(table.delete())
+            await connection.execute(budget_currency.delete())
+            await connection.execute(budget_currency.insert().values(id=1, currency=1))
             await connection.execute(sa.text("UPDATE alembic_version SET version_num=:revision"), {"revision": EXPECTED_SCHEMA_REVISION})
             await connection.execute(model_provider.insert().values(
                 id=11, code="deepseek", name="测试厂商", base_url="https://api.deepseek.com", status=1,

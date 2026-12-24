@@ -31,7 +31,7 @@ blm-ai-platform/
 │   ├── config/                   # 受控业务工具配置
 │   ├── scripts/                  # 本地启动与维护
 │   └── tests/                    # 后端测试
-├── 业务时序图.md
+├── 核心业务时序图分析.md
 ├── 技术方案-blm-ai-platform.html
 └── LICENSE
 ```
@@ -59,6 +59,6 @@ blm-ai-platform/
 ## 相关文档
 
 - [总体技术方案](技术方案-blm-ai-platform.html)：架构与总体设计。
-- [业务时序图](业务时序图.md)：业务流程、权限、事务及异常处理。
+- [核心业务时序图分析](核心业务时序图分析.md)：业务流程、权限、事务及异常处理。
 - [前端说明](frontend/README.md)：页面、交互与开发说明。
 - [后端说明](backend/README.md)：服务启动、配置、接口、迁移及验证记录。

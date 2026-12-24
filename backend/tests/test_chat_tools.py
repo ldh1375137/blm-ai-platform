@@ -38,10 +38,29 @@ class ChatToolsTests(IsolatedAsyncioTestCase):
         self.assertEqual(body.messages[-1]["content"], "查询第2页")
 
     async def test_non_readonly_or_malformed_catalog_rejected(self):
-        for tools in ([{**self.definition, "annotations": {"readOnlyHint": False}}], None, [{}]):
+        for tools in ([{**self.definition, "annotations": {"readOnlyHint": False}}], None, [{}],
+                [{**self.definition, "annotations": None}], [{**self.definition, "annotations": []}],
+                [{**self.definition, "_meta": None}]):
             self.internal.business_mcp.return_value = dict(tools=tools)
             with self.subTest(tools=tools), self.assertRaises(AppError):
                 await tool_completion(self.request, self.body)
+
+    async def test_non_object_discovery_response_is_a_controlled_error(self):
+        for result in (None, [], "invalid"):
+            self.internal.business_mcp.return_value = result
+            with self.subTest(result=result), self.assertRaises(AppError) as caught:
+                await tool_completion(self.request, self.body)
+            self.assertEqual(caught.exception.code, "business_tool_response_invalid")
+
+    async def test_malformed_result_records_failure_before_returning_to_model(self):
+        body, catalog = await tool_completion(self.request, self.body)
+        for result in (None, [], dict(isError=False, content=None)):
+            self.internal.business_mcp.return_value = result
+            record = AsyncMock(return_value="3")
+            with self.subTest(result=result), self.assertRaises(AppError) as caught:
+                await tool_results(self.request, self.actor, self.calls, body.tools, catalog, record, "2")
+            self.assertEqual(caught.exception.code, "business_tool_response_invalid")
+            self.assertEqual(record.call_args.kwargs["status"], "failed")
 
     async def test_result_returns_to_model_but_trace_only_contains_metadata(self):
         body, catalog = await tool_completion(self.request, self.body)

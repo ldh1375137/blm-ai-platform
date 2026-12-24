@@ -17,13 +17,16 @@
       "additionalProperties": false
     },
     "origin": "https://ams-test.uparcel.cn",
-    "path": "/wms/warehouse/queryPageList",
+    "path": "/wms/warehouse/getPageByUser",
     "method": "GET",
     "system": "AMS",
     "business_system": "AMS",
     "readonly_confirmed": true,
     "pagination": true,
     "parameters": {
+      "userId": {
+        "$binding": "id"
+      },
       "pageNum": {
         "$arg": "page"
       },

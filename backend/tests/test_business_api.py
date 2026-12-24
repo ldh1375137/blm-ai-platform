@@ -56,7 +56,17 @@ class BusinessApiTests(IsolatedAsyncioTestCase):
         await self.invoke("list_warehouses")
         await self.invoke("list_warehouses")
         self.assertEqual([r.url.path for r in self.calls], ["/wms/user/getInfo",
-            "/wms/warehouse/queryPageList", "/wms/user/getInfo", "/wms/warehouse/queryPageList"])
+            "/wms/warehouse/getPageByUser", "/wms/user/getInfo", "/wms/warehouse/getPageByUser"])
+        self.assertEqual(dict(self.calls[-1].url.params), dict(userId="301", pageNum="2", pageSize="20"))
+
+    async def test_warehouse_user_id_comes_only_from_verified_binding(self):
+        self.user = dict(id="302", status=0)
+        await self.invoke("list_warehouses", scope=dict(binding={"id": "302"}, source_changed=False))
+        self.assertEqual(self.calls[-1].url.params["userId"], "302")
+        self.calls.clear()
+        with self.assertRaises(AppError):
+            await self.invoke("list_warehouses", {"page": 1, "userId": "301"})
+        self.assertEqual(self.calls, [])
 
     async def test_oms_identity_uses_ams_with_oms_system_then_oms_query(self):
         await self.invoke("oms_query_products")
@@ -173,3 +183,55 @@ class BusinessApiTests(IsolatedAsyncioTestCase):
             with self.assertRaises(AppError) as caught:
                 await business_sessions.authorized_token(request, actor, self.scope)
         self.assertEqual(caught.exception.code, "business_authorization_required")
+
+    async def test_two_authorized_accounts_keep_their_business_api_scopes_separate(self):
+        def handle(request):
+            account = request.headers["authorization"].removeprefix("Bearer ")
+            data = dict(user=dict(id=account, status=0)) if request.url.path == "/wms/user/getInfo" else dict(
+                total=1, current=1, size=20, rows=[dict(ownerId=account, ownerName="合成货主" + account)])
+            return httpx.Response(200, json=dict(code=1, data=data))
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            results = []
+            for account in ("301", "302", "301"):
+                results.append(await call_api_tool(client, self.settings, self.tools["list_owners"], {},
+                    dict(self.scope, binding=dict(id=account)), SecretStr("Bearer " + account)))
+            self.assertEqual([result["rows"][0]["ownerId"] for result in results], ["301", "302", "301"])
+            with self.assertRaises(AppError) as caught:
+                await call_api_tool(client, self.settings, self.tools["list_owners"], {}, self.scope, SecretStr("Bearer 302"))
+            self.assertEqual(caught.exception.code, "business_api_identity_mismatch")
+
+    async def test_last_page_and_missing_status_labels_remain_explicit(self):
+        self.page = dict(total=21, current=2, size=20, rows=[dict(ownerId="11")])
+        result = await self.invoke()
+        self.assertFalse(result["has_more"])
+        self.assertIsNone(result["next_page"])
+        self.page = dict(rows=[dict(orderNo="SYNTHETIC-001", optStatus=999)])
+        def handle(request):
+            if request.url.path == "/wms/user/getInfo":
+                data = dict(user=self.user)
+            elif request.method == "POST":
+                data = self.page
+            else:
+                data = []
+            return httpx.Response(200, json=dict(code=1, data=data))
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            result = await call_api_tool(client, self.settings, self.tools["outbound_progress"],
+                dict(order_no="SYNTHETIC-001"), self.scope, SecretStr("Bearer synthetic"))
+        self.assertEqual(result["rows"][0]["optStatus"], 999)
+        self.assertIsNone(result["rows"][0]["optStatusLabel"])
+
+    async def test_business_network_timeout_and_oversized_body_are_not_retried(self):
+        for failure, code in ((httpx.ReadTimeout("synthetic"), "business_api_unavailable"),
+                (httpx.Response(200, content=b"x" * 1048577), "business_api_result_too_large")):
+            calls = []
+            def handle(request):
+                calls.append(request)
+                if isinstance(failure, Exception):
+                    raise failure
+                return failure
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+                with self.subTest(code=code), self.assertRaises(AppError) as caught:
+                    await call_api_tool(client, self.settings, self.tools["list_owners"], {}, self.scope,
+                        SecretStr("Bearer synthetic"))
+            self.assertEqual(caught.exception.code, code)
+            self.assertEqual(len(calls), 1)

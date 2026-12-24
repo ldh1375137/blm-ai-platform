@@ -111,13 +111,15 @@ async def api_request(client, settings, tool, token, path, *, method="GET", para
     return value.get("data")
 
 
-def render_parameters(value, arguments):
+def render_parameters(value, arguments, binding):
     if isinstance(value, dict):
         if set(value) == {"$arg"}:
             return arguments[value["$arg"]]
-        return {key: render_parameters(item, arguments) for key, item in value.items()}
+        if set(value) == {"$binding"} and value["$binding"] == "id":
+            return binding["id"]
+        return {key: render_parameters(item, arguments, binding) for key, item in value.items()}
     if isinstance(value, list):
-        return [render_parameters(item, arguments) for item in value]
+        return [render_parameters(item, arguments, binding) for item in value]
     return value
 
 
@@ -129,8 +131,8 @@ async def call_api_tool(client, settings, tool, arguments, scope, token):
     if not scope["binding"] or scope["source_changed"]:
         raise AppError(403, "business_binding_required", "请先核对并绑定有效业务账号")
     try:
-        parameters = render_parameters(tool.parameters, arguments)
-        query = render_parameters(tool.query, arguments)
+        parameters = render_parameters(tool.parameters, arguments, scope["binding"])
+        query = render_parameters(tool.query, arguments, scope["binding"])
     except KeyError:
         raise AppError(503, "business_tool_config_invalid", "工具参数模板引用了未提供的参数") from None
     async with asyncio.timeout(30):
