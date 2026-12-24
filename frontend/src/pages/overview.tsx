@@ -1,5 +1,5 @@
 import { computed, defineComponent, toRefs } from 'vue';
-import { ArrowRight, ArrowUpRight, Boxes, Fingerprint, Plug, ShieldCheck, Users } from '@lucide/vue';
+import { ArrowRight, ArrowUpRight, BookOpen, Boxes, Fingerprint, Plug, ShieldCheck } from '@lucide/vue';
 import { RouterLink } from 'vue-router';
 import { useAuth } from '../auth';
 import { ServiceStatus } from '../components/service-status';
@@ -11,8 +11,8 @@ export const OverviewPage = defineComponent(() => {
     const entries = computed(() => [
         { title: '模型目录', text: '查看模型、申请与授权。', icon: Boxes, path: '/model-catalog', status: '可使用' },
         { title: 'MCP 管理', text: '管理服务、工具授权与调用。', icon: Plug, path: '/mcp/tools', status: '可使用' },
-        { title: user.value?.admin ? '用户管理' : '个人资料', text: user.value?.admin ? '管理员工、角色与数据范围。' : '查看资料、部门与角色。',
-            icon: user.value?.admin ? Users : ShieldCheck, path: user.value?.admin ? '/accounts' : '/security', status: '可使用' },
+        { title: user.value?.admin ? 'Skill管理' : '个人资料', text: user.value?.admin ? '管理Skill、发布版本与角色授权。' : '查看资料、部门与角色。',
+            icon: user.value?.admin ? BookOpen : ShieldCheck, path: user.value?.admin ? '/skills' : '/security', status: '可使用' },
     ]);
     return () => {
         return <>

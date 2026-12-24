@@ -1017,6 +1017,7 @@ test('Skill acceptance: compact edit, role grant, publish, logs and responsive d
     if (!menus.some(item => item.id === '105')) menus.push({ id: '105', parent_id: '10', path: '/chat', name: 'Chat 对话', kind: 2, icon: 'menu', visible: 1, status: 1 });
     if (!menus.some(item => item.id === '106')) menus.push({ id: '106', parent_id: '10', path: '/skills', name: 'Skill管理', kind: 2, icon: 'menu', visible: 1, status: 1 });
     await navigate('/skills', '创建Skill');
+    assert.equal(await evaluate('document.title'), 'Skill管理 · BLM AI');
     await click('创建Skill');
     await waitFor("!!document.querySelector('#skill-form input:not([disabled])')");
     assert.equal(await evaluate("document.querySelector('.skill-advanced').open"), false);

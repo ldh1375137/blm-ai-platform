@@ -825,3 +825,17 @@ Skill默认继承当前用户运行时可用的工具，由模型按任务说明
 本机启用记录（2026-12-24）：确认三个后端和前端原均未监听、无进行中Chat/MCP后，完整备份保存到`%LOCALAPPDATA%/blm-ai-platform/backups/20261224-162705-before-0024/`，SQL文件462900字节，目录仅当前Windows用户及SYSTEM可访问。使用迁移账号升级0023→0024，新增4张Skill表及2个菜单；角色菜单关联增加6条，其余原表行数不变，历史Chat技能字段保持0/NULL。为平台运行账号新增10项表权限，既有127项表权限及1项列权限不变，运行账号已实际回读新表及Chat字段。
 
 三个后端已启动，`/readyz`均200且MySQL/schema/Redis正常；前端已启动，补齐`/api/v1/skills`到平台网关的代理。前端入口及Skill/Chat模块返回200，Skill未登录接口返回401，三个就绪代理返回200。内置Skill仍为未发布草稿、没有员工角色授权。上述为迁移、服务就绪及HTTP加载核对，未执行测试用例、独立类型检查、全量构建、恢复演练、登录后的业务验收或收费模型调用。
+
+## 首批业务工具与Skill目录（2026-12-24）
+
+工具配置为 `config/business-tools.test.json`，包含12个只读测试环境工具；Skill定义为 `config/business-skills.phase1.json`，包含9个固定工具范围的Skill及角色编码。Skill定义文件不是运行时读取源，发布内容存储在数据库中。
+
+本机维护入口：`powershell -NoProfile -ExecutionPolicy Bypass -File backend/scripts/configure-business-catalog-local.ps1` 默认只读预览；明确授权替换后增加 `-Apply`。替换前在仓库外备份配置表；旧Skill逻辑删除并归档编码，历史版本、修改日志和Chat快照保留；新Skill发布为v1。该命令每次执行替换都会重新创建Skill，不用于普通启动或迁移。
+
+配置角色为业务基础资料查询、仓库作业查询、内部客服查询、OMS客户查询，不自动分配员工或变更既有角色成员。角色仅决定Skill使用资格；内置工具尚无独立平台工具ACL，实际查询仍需本人业务账号绑定、授权及下游数据权限。
+
+已在本机执行目录替换，管理员接口回读12个工具、9个已发布Skill，三个后端服务就绪接口均200。旧有效Skill为1条、注册的远程MCP工具为0条。备份位于 `%LOCALAPPDATA%/blm-ai-platform/backups/phase1-business-catalog/`，原工具文件备份位于同级时间戳目录。
+
+新增POST分页查询使用URL中的pageNum/pageSize，筛选条件置于JSON正文；适配器兼容既有正文分页配置。OMS入出库接口未配置跨站点字典请求，无状态名称时保留状态码并明确待确认。库存查询当前以SKU及维度检索可见范围，不开放模型指定身份、货主或仓库ID。
+
+目录替换阶段仅完成配置格式检查、依赖核对及管理接口回读。后续已完成本地中台连接AMS/WMS/OMS测试环境的9个Skill收费Chat场景，覆盖12个工具，及68项定向回归；OMS库存商品筛选已按业务页面的skuKeywordSearch修正。库存流水、异常及OMS出库仅覆盖空结果场景；普通员工角色授权及货主隔离仍需有效员工账号补测，不作为完整权限验收通过。

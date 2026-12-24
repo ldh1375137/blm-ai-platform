@@ -36,9 +36,12 @@ class BusinessApiTests(IsolatedAsyncioTestCase):
                 {"page": 2} if arguments is None else arguments,
                 self.scope if scope is None else scope, SecretStr("Bearer synthetic"))
 
-    async def test_four_configured_tools_use_expected_systems(self):
+    async def test_twelve_configured_tools_use_expected_systems(self):
         self.assertEqual({name: tool.business_system for name, tool in self.tools.items()},
-            dict(list_warehouses="AMS", list_owners="AMS", outbound_progress="WMS", oms_query_products="OMS"))
+            dict(list_warehouses="AMS", list_owners="AMS", outbound_progress="WMS", oms_query_products="OMS",
+                wms_inbound_progress="WMS", wms_query_stock="WMS", wms_query_stock_movements="WMS",
+                wms_query_exceptions="WMS", wms_query_work_orders="WMS", oms_inbound_progress="OMS",
+                oms_outbound_progress="OMS", oms_query_stock="OMS"))
         self.assertTrue(all(tool.readonly_confirmed for tool in self.tools.values()))
 
     async def test_owner_api_pagination_and_field_allowlist_replace_direct_sql(self):
@@ -141,7 +144,9 @@ class BusinessApiTests(IsolatedAsyncioTestCase):
     async def test_mcp_discovery_is_partitioned_by_business_system(self):
         request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=self.settings)))
         for system, names in (("ams", {"list_owners", "list_warehouses"}),
-                ("wms", {"outbound_progress"}), ("oms", {"oms_query_products"})):
+                ("wms", {"outbound_progress", "wms_inbound_progress", "wms_query_stock",
+                    "wms_query_stock_movements", "wms_query_exceptions", "wms_query_work_orders"}),
+                ("oms", {"oms_query_products", "oms_inbound_progress", "oms_outbound_progress", "oms_query_stock"})):
             result = await business.business_rpc(business.BusinessRpcInput(jsonrpc="2.0", id=1, method="tools/list"),
                 None, None, request, system)
             self.assertEqual({tool["name"] for tool in result["result"]["tools"]}, names)
@@ -235,3 +240,19 @@ class BusinessApiTests(IsolatedAsyncioTestCase):
                         SecretStr("Bearer synthetic"))
             self.assertEqual(caught.exception.code, code)
             self.assertEqual(len(calls), 1)
+
+    async def test_oms_stock_uses_exact_keyword_filter_and_url_pagination(self):
+        self.page["rows"] = []
+        await self.invoke("oms_query_stock", dict(sku_no="SYNTHETIC-SKU", page=2))
+        request = self.calls[-1]
+        self.assertEqual(json.loads(request.content), dict(tab=1, skuKeywordSearch=dict(
+            keywordField="999", keywordIsLike=False, keywordList=["SYNTHETIC-SKU"])))
+        self.assertEqual(dict(request.url.params), dict(pageNum="2", pageSize="20"))
+
+    async def test_inbound_filter_remains_in_body_with_url_pagination(self):
+        self.page["rows"] = []
+        result = await self.invoke("wms_inbound_progress", dict(order_no="SYNTHETIC-IB", page=2))
+        request = self.calls[-1]
+        self.assertEqual(json.loads(request.content), dict(orderNos=["SYNTHETIC-IB"]))
+        self.assertEqual(dict(request.url.params), dict(pageNum="2", pageSize="20"))
+        self.assertEqual(result["current"], 2)

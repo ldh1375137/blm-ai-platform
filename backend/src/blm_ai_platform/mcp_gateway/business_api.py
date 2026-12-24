@@ -156,7 +156,8 @@ async def call_api_tool(client, settings, tool, arguments, scope, token):
                 if type(value) is not int or value < (0 if name == "total" else 1):
                     raise AppError(502, "business_api_response_invalid", "业务API分页计数格式异常")
                 result[name] = value
-            if result["current"] != arguments["page"] or result["size"] != parameters.get("pageSize"):
+            requested_size = parameters.get("pageSize") if tool.method == "GET" else query.get("pageSize", parameters.get("pageSize"))
+            if result["current"] != arguments["page"] or result["size"] != requested_size:
                 raise AppError(502, "business_api_response_invalid", "业务API返回页码或每页数量与请求不一致")
             result["has_more"] = result["current"] * result["size"] < result["total"]
             result["next_page"] = result["current"] + 1 if result["has_more"] else None
