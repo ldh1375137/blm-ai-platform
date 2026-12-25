@@ -24,6 +24,7 @@ from blm_ai_platform.shared.context import get_request_context
 from blm_ai_platform.shared.db.dependencies import get_db_session
 from blm_ai_platform.shared.db.schema import EXPECTED_SCHEMA_REVISION
 from blm_ai_platform.shared.errors import AppError
+from blm_ai_platform.shared.authorization import capable, require_capability, resource_allowed, require_resource,log_users
 from blm_ai_platform.shared.service_auth import ServiceClaims, require_service_scope
 from blm_ai_platform.platform_gateway.access import author, common_filter, iso_date, modification, now_utc
 
@@ -58,14 +59,12 @@ def identifier():
 
 
 def administrator(actor):
-    if not actor.admin:
-        raise AppError(403, "mcp_admin_required", "仅平台管理员可管理MCP服务与工具发布")
+    require_capability(actor, "mcp:edit")
 
 
 def allowed(row, actor):
-    acl = row["acl"] or {}
-    return (actor.id in acl.get("users", []) or bool(set(map(str, actor.role_ids)) & set(acl.get("roles", []))) or
-            actor.department_id != "0" and actor.department_id in acl.get("departments", []))
+    return capable(actor, "tool:"+row["name"]+":call") and capable(actor, "credential:use") and resource_allowed(
+        actor, "mcp_server", row["server_id"], "use_credential")
 
 
 async def audit_action(db, request, actor, action, target, details):
@@ -88,8 +87,9 @@ def version_check(row, body):
 
 @router.get("/servers", summary="管理员查看固定MCP服务登记")
 async def servers(actor: Actor, db: Database, request: Request, name: Annotated[str, Query(max_length=100)] = ""):
-    administrator(actor)
-    statement = sa.select(server).where(common_filter(server))
+    require_capability(actor,"mcp:read")
+    ids=[int(v["resource_id"]) for v in actor.resource_access if v["resource_type"]=="mcp_server" and v["environment"]==actor.environment and v["action"] in {"view","edit","publish"}]
+    statement = sa.select(server).where(common_filter(server),server.c.id.in_(ids))
     if name.strip():
         statement = statement.where(sa.func.lower(server.c.name).contains(name.strip().lower(), autoescape=True))
     rows = (await db.execute(statement.order_by(server.c.create_date.desc()).limit(100))).mappings().all()
@@ -123,6 +123,7 @@ async def register(body: ServerInput, actor: Actor, db: Database, request: Reque
 @router.post("/servers/{server_id}/enable", summary="启用固定服务，调用时仍需已发布版本与ACL")
 async def enable(server_id: PathId, body: VersionInput, actor: Actor, db: Database, request: Request):
     administrator(actor)
+    require_resource(actor,"mcp_server",server_id,"edit")
     row = await load(db, server, server_id, True)
     version_check(row, body)
     endpoint_headers(request.app.state.settings, row)
@@ -135,6 +136,7 @@ async def enable(server_id: PathId, body: VersionInput, actor: Actor, db: Databa
 @router.post("/servers/{server_id}/disable", summary="停用服务，阻止新调用，不撤销已发送请求")
 async def disable_server(server_id: PathId, body: VersionInput, actor: Actor, db: Database, request: Request):
     administrator(actor)
+    require_resource(actor,"mcp_server",server_id,"edit")
     row = await load(db, server, server_id, True)
     version_check(row, body)
     await db.execute(server.update().where(server.c.id == server_id).values(status=0, **modification(actor)))
@@ -146,7 +148,11 @@ async def disable_server(server_id: PathId, body: VersionInput, actor: Actor, db
 @router.post("/servers/{server_id}/discover", summary="发现远程工具并保存不可变待审核快照，不自动发布")
 async def discovery(server_id: PathId, body: VersionInput, actor: Actor, db: Database, request: Request):
     administrator(actor)
+    require_resource(actor,"mcp_server",server_id,"edit")
     row = dict(await load(db, server, server_id))
+    if row["credential_ref"]:
+        require_capability(actor,"credential:use")
+        require_resource(actor,"mcp_server",server_id,"use_credential")
     version_check(row, body)
     if row["status"] != 1:
         raise AppError(409, "mcp_server_disabled", "请先启用服务")
@@ -182,7 +188,7 @@ async def tools(actor: Actor, db: Database, request: Request, name: Annotated[st
         name=row["name"], snapshot=row["snapshot"], digest=row["snapshot_digest"], status=row["status"],
         server_status=row["server_status"], version=row["lock_version"], available=row["status"] == 1 and row["server_status"] == 1 and allowed(row, actor),
         acl=row["acl"] if actor.admin else None, review_note=row["review_note"] if actor.admin else "")
-        for row in rows if actor.admin or row["status"] == 1 and row["server_status"] == 1 and allowed(row, actor)]
+        for row in rows if capable(actor,"mcp:read") and resource_allowed(actor,"mcp_server",row["server_id"],"view") or row["status"] == 1 and row["server_status"] == 1 and allowed(row, actor)]
     configured = []
     for item in api_tools(request.app.state.settings):
         if name.strip().lower() not in (item.name + " " + item.title).lower():
@@ -198,8 +204,9 @@ async def tools(actor: Actor, db: Database, request: Request, name: Annotated[st
 
 @router.post("/tools/{tool_id}/publish", summary="确认只读公共资源并发布固定版本ACL，默认不给管理员执行特权")
 async def publish(tool_id: PathId, body: PublishInput, actor: Actor, db: Database, request: Request):
-    administrator(actor)
+    require_capability(actor,"mcp:publish")
     initial = await load(db, tool, tool_id)
+    require_resource(actor,"mcp_server",initial["server_id"],"publish")
     await load(db, server, initial["server_id"], True)
     row = await load(db, tool, tool_id, True)
     version_check(row, body)
@@ -214,21 +221,20 @@ async def publish(tool_id: PathId, body: PublishInput, actor: Actor, db: Databas
         raise AppError(422, "mcp_schema_unsupported", "工具输入Schema须为对象")
     if "outputSchema" in snapshot:
         schema_check(snapshot["outputSchema"])
-    acl = body.acl.model_dump()
-    if not any(acl.values()) or any(not value.isascii() or not value.isdigit() or int(value) <= 0 or int(value) >= 2**63
-                                  for values in acl.values() for value in values):
-        raise AppError(422, "mcp_acl_invalid", "ACL须明确填写有效用户、角色或直属部门ID")
-    await db.execute(tool.update().where(tool.c.id == tool_id).values(status=1, acl=acl,
+    if any(body.acl.model_dump().values()):
+        raise AppError(422,"legacy_acl_retired","工具发布不再授予ACL，请到权限中心申请工具能力和连接使用动作")
+    await db.execute(tool.update().where(tool.c.id == tool_id).values(status=1,
         review_note=body.review_note, **modification(actor)))
-    await audit_action(db, request, actor, "tool:publish", tool_id, dict(acl=acl, digest=row["snapshot_digest"]))
+    await audit_action(db, request, actor, "tool:publish", tool_id, dict(digest=row["snapshot_digest"]))
     await db.commit()
     return dict(status="published")
 
 
 @router.post("/tools/{tool_id}/disable", summary="停用工具版本并保留历史快照和调用记录")
 async def disable_tool(tool_id: PathId, body: VersionInput, actor: Actor, db: Database, request: Request):
-    administrator(actor)
+    require_capability(actor,"mcp:publish")
     initial = await load(db, tool, tool_id)
+    require_resource(actor,"mcp_server",initial["server_id"],"publish")
     await load(db, server, initial["server_id"], True)
     row = await load(db, tool, tool_id, True)
     version_check(row, body)
@@ -331,7 +337,9 @@ async def invoke(tool_id: PathId, body: CallInput, actor: Actor, db: Database, r
 
 @router.get("/calls", summary="管理员查看全部工具调用元数据，员工仅查看本人")
 async def calls(actor: Actor, db: Database, page: Annotated[int, Query(ge=1, le=100000)] = 1):
-    condition = common_filter(call) if actor.admin else sa.and_(common_filter(call), call.c.user_id == int(actor.id))
+    users=log_users(actor,"metadata") if capable(actor,"log:metadata:read") else set()
+    condition=common_filter(call)
+    if "*" not in users:condition=sa.and_(condition,call.c.user_id.in_([int(actor.id)]+[int(v) for v in users if v.isdigit()]))
     rows = (await db.execute(sa.select(call).where(condition).order_by(call.c.create_date.desc(), call.c.id.desc())
         .offset((page - 1) * 20).limit(20))).mappings().all()
     total = await db.scalar(sa.select(sa.func.count()).select_from(call).where(condition))
@@ -351,9 +359,12 @@ async def call_state(tool_id: PathId, request_key: UUID, actor: Actor, db: Datab
 
 @router.get("/audits", summary="管理员读取MCP配置与拒绝审计，不返回工具正文或凭据")
 async def audits(actor: Actor, db: Database, page: Annotated[int, Query(ge=1, le=100000)] = 1):
-    administrator(actor)
-    rows = (await db.execute(sa.select(audit).where(common_filter(audit)).order_by(audit.c.create_date.desc(), audit.c.id.desc())
+    require_capability(actor,"log:metadata:read")
+    users=log_users(actor,"metadata")
+    condition=common_filter(audit)
+    if "*" not in users:condition=sa.and_(condition,audit.c.create_user_id.in_([int(actor.id)]+[int(v) for v in users if v.isdigit()]))
+    rows = (await db.execute(sa.select(audit).where(condition).order_by(audit.c.create_date.desc(), audit.c.id.desc())
         .offset((page - 1) * 20).limit(20))).mappings().all()
-    total = await db.scalar(sa.select(sa.func.count()).select_from(audit).where(common_filter(audit)))
+    total = await db.scalar(sa.select(sa.func.count()).select_from(audit).where(condition))
     return dict(items=[dict(id=str(row["id"]), action=row["action"], target_id=str(row["target_id"]),
         request_id=row["request_id"], details=row["details"], created_at=iso_date(row["create_date"])) for row in rows], total=total, page=page)

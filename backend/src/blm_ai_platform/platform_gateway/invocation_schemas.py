@@ -11,6 +11,12 @@ from blm_ai_platform.platform_gateway.access_schemas import Money, BudgetMoney, 
 
 
 class KeyInput(VersionInput):
+    app_id: int = Field(default=0,ge=0,le=2**63-1)
+    access_group_id: int = Field(default=0,ge=0,le=2**63-1)
+    allowed_models: list[Annotated[str,Field(pattern=r"^[a-z0-9][a-z0-9-]{0,63}$")]] = Field(default_factory=list,max_length=100)
+    monthly_limit: BudgetMoney | None = None
+    rpm: int = Field(default=30,ge=1,le=30)
+    tpm: int = Field(default=200000,ge=1,le=200000)
     action: Literal["issue", "rotate"]
     request_key: UUID
     valid_until: datetime
@@ -24,7 +30,7 @@ class KeyInput(VersionInput):
 
 
 class SubjectBudgetInput(VersionInput):
-    scope: Literal[2, 3]
+    scope: Literal[2, 3, 5]
     subject_id: int = Field(gt=0, le=2**63 - 1)
     currency: Currency
     monthly_limit: BudgetMoney

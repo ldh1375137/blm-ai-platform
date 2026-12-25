@@ -2,7 +2,7 @@ import { defineComponent, ref, toRefs, watch } from 'vue';
 
 import { useAuth } from '../auth';
 import { Badge, Button, ErrorNotice, Field, PageHeader, Panel, Modal, SelectValue } from '../components/ui';
-import { api, type CompanyModelBudget, type ModelCurrency, type BudgetCurrency } from '../lib/api';
+import { api, can, type CompanyModelBudget, type ModelCurrency, type BudgetCurrency } from '../lib/api';
 import { formatMoney } from '../lib/money';
 import { InvocationSettingsPage } from './invocation-settings';
 
@@ -16,8 +16,8 @@ export const BudgetSettingsPage = defineComponent(() => {
     const error = ref<unknown>(null);
     const success = ref('');
     const revision = ref(0);
-    watch(() => [user.value?.admin, revision.value], (_value, _previous, onCleanup) => {
-        if (!user.value?.admin) return;
+    watch(() => [can(user.value,'budget:manage'), revision.value], (_value, _previous, onCleanup) => {
+        if (!can(user.value,'budget:manage')) return;
         const controller = new AbortController();
         loading.value = true; error.value = null; budgets.value = [];
         Promise.all([api.companyModelBudgets(controller.signal), api.budgetCurrency(controller.signal)])
@@ -37,7 +37,7 @@ export const BudgetSettingsPage = defineComponent(() => {
         } catch (failure) { error.value = failure; } finally { busy.value = false; }
     }
     return () => {
-        if (!user.value?.admin) return <Panel class="p-8 text-center">仅平台管理员可配置预算。</Panel>;
+        if (!can(user.value,'budget:manage')) return <Panel class="p-8 text-center">仅平台管理员可配置预算。</Panel>;
         return <>
         <PageHeader eyebrow="BUDGET SETTINGS" title="预算配置" />
         <ErrorNotice error={error.value} />{success.value && <p role="status" class="mb-3 text-sm text-brand">{success.value}</p>}

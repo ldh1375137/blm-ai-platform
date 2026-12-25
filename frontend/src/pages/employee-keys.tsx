@@ -1,7 +1,7 @@
 import { defineComponent, ref, toRefs, watch } from 'vue';
 import { RouterLink } from 'vue-router';
 import { useAuth } from '../auth';
-import { api, type EmployeeKey, type Paged } from '../lib/api';
+import { api, can, type EmployeeKey, type Paged } from '../lib/api';
 import { AccessPagination, shanghaiTime } from '../components/model-access';
 import { Badge, Button, ErrorNotice, Field, Modal, PageHeader, Panel, SelectValue } from '../components/ui';
 
@@ -19,8 +19,8 @@ export const EmployeeKeysPage = defineComponent(() => {
     const loading = ref(false);
     const error = ref<unknown>(null);
     const message = ref('');
-    watch(() => [page.value, filters.value, revision.value, user.value?.admin], (_value, _previous, onCleanup) => {
-        if (!user.value?.admin) return;
+    watch(() => [page.value, filters.value, revision.value, can(user.value,'key:manage')], (_value, _previous, onCleanup) => {
+        if (!can(user.value,'key:manage')) return;
         const controller = new AbortController();
         loading.value = true; error.value = null; data.value = null;
         api.companyVirtualKeys(page.value, filters.value, controller.signal)
@@ -49,7 +49,7 @@ export const EmployeeKeysPage = defineComponent(() => {
         error.value = null; selected.value = item; operation.value = action;
     }
     return () => {
-        if (!user.value?.admin) return <Panel class="p-6">仅超级管理员可管理员工密钥。</Panel>;
+        if (!can(user.value,'key:manage')) return <Panel class="p-6">仅超级管理员可管理员工密钥。</Panel>;
         return <>
             <PageHeader eyebrow="EMPLOYEE KEYS" title="员工密钥"
                 action={<RouterLink to="/team-usage" class="ui-button ui-button--secondary">查看员工用量</RouterLink>} />

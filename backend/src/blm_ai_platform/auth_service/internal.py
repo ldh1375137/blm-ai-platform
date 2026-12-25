@@ -11,6 +11,7 @@ from blm_ai_platform.auth_service.routes import CurrentAccount, Database, Sessio
 from blm_ai_platform.auth_service.models import auth_department, auth_role, platform_user
 from blm_ai_platform.auth_service.management import user_scope
 from blm_ai_platform.shared.errors import AppError
+from blm_ai_platform.shared.authorization import require_capability, capable
 from blm_ai_platform.shared.service_auth import require_service_scope
 
 
@@ -40,7 +41,7 @@ async def inspect_key_owner(
     user_id: Annotated[int, Path(gt=0, le=2**63 - 1)], session: Database, response: Response, request: Request,
 ) -> UserResponse:
     account = await load_account(session, platform_user.c.id == user_id, settings=request.app.state.settings)
-    if account is None or account.status != 1 or account.credential_status != 1:
+    if account is None or account.status != 1 or account.credential_status != 1 or account.user_type != 1:
         raise AppError(401, "principal_unavailable", "员工已停用或不存在")
     response.headers["Cache-Control"] = "no-store"
     return UserResponse.from_account(account)
@@ -63,8 +64,7 @@ class KeyOwnersInput(BaseModel):
 
 @router.post("/session/key-owners", summary="管理员会话及服务认证后读取当前页密钥所属员工资料")
 async def key_owners(body: KeyOwnersInput, account: CurrentAccount, session: Database, response: Response):
-    if not account.admin:
-        raise AppError(403, "administrator_required", "仅平台管理员可查看员工密钥资料")
+    require_capability(account,"key:manage")
     response.headers["Cache-Control"] = "no-store"
     rows = (await session.execute(sa.select(platform_user.c.id, platform_user.c.username,
         platform_user.c.display_name, platform_user.c.status,
@@ -73,7 +73,7 @@ async def key_owners(body: KeyOwnersInput, account: CurrentAccount, session: Dat
             (platform_user.c.department_id == auth_department.c.id) & (auth_department.c.tenant_id == 0)
             & (auth_department.c.is_deleted == 0)))
         .where(platform_user.c.tenant_id == 0, platform_user.c.is_deleted == 0,
-               platform_user.c.id.in_(body.user_ids)))).mappings().all()
+               platform_user.c.id.in_(body.user_ids),user_scope(account)))).mappings().all()
     return [dict(user_id=str(row["id"]), username=row["username"], display_name=row["display_name"],
                  status=row["status"], department_name=row["department_name"]) for row in rows]
 
@@ -94,7 +94,10 @@ async def inspect_applicant(
 ) -> UserResponse:
     response.headers["Cache-Control"] = "no-store"
     if not account.admin:
-        raise AppError(403, "administrator_required", "仅平台管理员可复核申请人")
+        target=await session.scalar(sa.select(platform_user.c.id).where(user_scope(account),platform_user.c.id==user_id))
+        if not target:raise AppError(403,"applicant_scope_denied","目标员工不在管理范围")
+    if not any(capable(account,c) for c in ("model:subscription:review","key:manage","budget:manage","business:identity:manage")):
+        raise AppError(403,"applicant_scope_denied","没有复核目标员工的能力")
     applicant = await load_account(session, platform_user.c.id == user_id, settings=request.app.state.settings)
     if applicant is None or applicant.status != 1 or applicant.credential_status != 1:
         raise AppError(409, "applicant_unavailable", "申请人已停用或不存在")
@@ -108,8 +111,7 @@ class BudgetSubjectsInput(BaseModel):
 
 @router.post("/session/budget-subjects", summary="管理员会话及服务认证后批量读取预算主体名称")
 async def budget_subjects(body: BudgetSubjectsInput, account: CurrentAccount, session: Database, response: Response):
-    if not account.admin:
-        raise AppError(403, "administrator_required", "仅平台管理员可查看预算主体资料")
+    require_capability(account,"budget:manage")
     response.headers["Cache-Control"] = "no-store"
     result = {"users": {}, "departments": {}}
     for ids, table, column, key in (
@@ -118,7 +120,8 @@ async def budget_subjects(body: BudgetSubjectsInput, account: CurrentAccount, se
     ):
         if ids:
             rows = (await session.execute(sa.select(table.c.id, column).where(
-                table.c.tenant_id == 0, table.c.is_deleted == 0, table.c.id.in_(ids)))).all()
+                table.c.tenant_id == 0, table.c.is_deleted == 0, table.c.id.in_(ids),
+                sa.true() if account.admin else (user_scope(account) if table is platform_user else table.c.id.in_(account.management_department_ids))))).all()
             result[key] = {str(subject_id): name for subject_id, name in rows}
     return result
 

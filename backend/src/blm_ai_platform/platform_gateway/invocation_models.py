@@ -24,6 +24,12 @@ key_account = sa.Table(
 virtual_key = sa.Table(
     "fd_virtual_key", metadata, identity(),
     column("user_id", sa.BigInteger, "员工ID"),
+    column("app_id",sa.BigInteger,"应用ID"),
+    column("key_type",sa.Integer,"用途：1=模型/2=AI运行","1"),
+    sa.Column("allowed_models",sa.JSON,nullable=True,comment="允许模型编码"),
+    sa.Column("allowed_resources",sa.JSON,nullable=True,comment="允许非模型资源"),
+    column("access_group_id",sa.BigInteger,"访问组ID"),
+    column("budget_subject_id",sa.BigInteger,"密钥预算主体ID"),
     column("public_id", sa.String(300), "密钥公开标识", ""),
     column("secret_digest", sa.String(300), "密钥摘要", ""),
     sa.Column("secret_ciphertext", sa.Text, nullable=True, comment="密钥密文"),
@@ -58,7 +64,7 @@ price_rule = sa.Table(
 sa.UniqueConstraint(price_rule.c.tenant_id, price_rule.c.route_id, name="uq_fn_model_price_rule_route")
 subject_budget = sa.Table(
     "fn_model_subject_budget", metadata, identity(),
-    column("scope", sa.Integer, "预算层级：2=部门/3=员工"),
+    column("scope", sa.Integer, "预算层级：2=部门/3=员工/5=应用"),
     column("subject_id", sa.BigInteger, "部门ID或员工ID"),
     column("currency", sa.Integer, "币种：1=CNY/2=USD"),
     column("monthly_limit", sa.Numeric(24, 6), "月度预算上限", "0.000000"),
@@ -69,7 +75,7 @@ sa.UniqueConstraint(subject_budget.c.tenant_id, subject_budget.c.scope, subject_
                     subject_budget.c.currency, name="uq_fn_model_subject_budget")
 quota_bucket = sa.Table(
     "fn_model_quota_bucket", metadata, identity(),
-    column("scope", sa.Integer, "层级：1=公司/2=部门/3=员工/4=员工逻辑模型"),
+    column("scope", sa.Integer, "层级：1=公司/2=部门/3=员工/4=员工模型/5=应用/6=密钥"),
     column("subject_id", sa.BigInteger, "主体ID"),
     column("product_id", sa.BigInteger, "逻辑模型ID"),
     column("currency", sa.Integer, "币种：1=CNY/2=USD"),
@@ -83,6 +89,9 @@ sa.UniqueConstraint(quota_bucket.c.tenant_id, quota_bucket.c.scope, quota_bucket
                     name="uq_fn_model_quota_bucket")
 usage_attempt = sa.Table(
     "fn_model_usage_attempt", metadata, identity(),
+    column("app_id",sa.BigInteger,"应用ID"),
+    column("initiator_user_id",sa.BigInteger,"发起人ID"),
+    column("execution_user_id",sa.BigInteger,"执行主体ID"),
     column("user_id", sa.BigInteger, "员工ID"),
     column("department_id", sa.BigInteger, "部门ID快照"),
     column("key_id", sa.BigInteger, "密钥ID"),

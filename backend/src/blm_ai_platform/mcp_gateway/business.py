@@ -8,11 +8,12 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 import sqlalchemy as sa
 
 from blm_ai_platform.mcp_gateway.models import business_scope
-from blm_ai_platform.mcp_gateway.routes import Actor, Database, PathId, administrator, audit_action
+from blm_ai_platform.mcp_gateway.routes import Actor, Database, PathId, audit_action
 from blm_ai_platform.mcp_gateway.wms_database import account_page, account_summaries, source_settings, user_scope
 from blm_ai_platform.platform_gateway.access import author, common_filter, modification
 from blm_ai_platform.shared.browser_auth import session_cookie_name
 from blm_ai_platform.shared.errors import AppError
+from blm_ai_platform.shared.authorization import capable, require_capability, resource_allowed, require_resource, environment_id
 from blm_ai_platform.mcp_gateway.business_api import api_tools, call_api_tool
 from blm_ai_platform.mcp_gateway.schemas import encoded
 from blm_ai_platform.mcp_gateway.business_sessions import authorized_token
@@ -95,13 +96,13 @@ async def resources(actor: Actor, db: Database, request: Request,
 async def accounts(actor: Actor, request: Request,
     page: Annotated[int, Query(ge=1, le=100000)] = 1,
     query: Annotated[str, Query(max_length=100)] = ""):
-    administrator(actor)
+    require_capability(actor,"business:identity:manage")
     return await account_page(request.app.state.settings, page, query)
 
 
 @router.get("/accounts/{account_id}/scope", summary="超管预览所选业务用户的实时货主和仓库权限")
 async def account_scope(account_id: PathId, actor: Actor, request: Request):
-    administrator(actor)
+    require_capability(actor,"business:identity:manage")
     _, digest = source_settings(request.app.state.settings)
     result = await user_scope(request.app.state.settings, dict(id=str(account_id)), digest)
     result.pop("business_tenant_id", None)
@@ -111,7 +112,8 @@ async def account_scope(account_id: PathId, actor: Actor, request: Request):
 @router.get("/bindings", summary="超管批量读取当前用户列表的业务账号绑定，不逐个解析权限")
 async def bindings(actor: Actor, db: Database, request: Request,
     user_ids: Annotated[list[ResourceId], Query(min_length=1, max_length=100)]):
-    administrator(actor)
+    require_capability(actor,"business:identity:manage")
+    for uid in user_ids:await target_principal(request,int(uid))
     if any(int(value) >= 2**63 for value in user_ids):
         raise AppError(422, "business_user_id_invalid", "中台用户ID超出范围")
     _, digest = source_settings(request.app.state.settings)
@@ -135,14 +137,14 @@ async def bindings(actor: Actor, db: Database, request: Request,
 
 @router.get("/users/{user_id}/scope", summary="超管查看任意有效中台用户的业务账号绑定及权限")
 async def user_binding(user_id: PathId, actor: Actor, db: Database, request: Request):
-    administrator(actor)
+    require_capability(actor,"business:identity:manage")
     target = await target_principal(request, user_id)
     return await effective_scope(db, request.app.state.settings, target)
 
 
 @router.post("/users/{user_id}/scope", summary="超管绑定或解绑业务账号，含中台超管本人，禁止手工扩大业务权限")
 async def save_scope(user_id: PathId, body: ScopeInput, actor: Actor, db: Database, request: Request):
-    administrator(actor)
+    require_capability(actor,"business:identity:manage")
     await target_principal(request, user_id)
     _, digest = source_settings(request.app.state.settings)
     if body.source_digest != digest:
@@ -198,13 +200,21 @@ async def business_rpc(body: BusinessRpcInput, actor: Actor, db: Database, reque
         result = dict(tools=[dict(name=item.name, title=item.title, description=item.description, inputSchema=item.inputSchema,
             _meta=dict(business_system=item.business_system, server_name=f"{item.business_system} 业务查询服务"),
             annotations=dict(readOnlyHint=True, destructiveHint=False)) for item in api_tools(request.app.state.settings)
-            if business_system is None or item.business_system.lower() == business_system])
+            if (business_system is None or item.business_system.lower() == business_system)
+            and capable(actor, "tool:"+item.name+":call")
+            and capable(actor, "credential:use")
+            and resource_allowed(actor,"connector", {"AMS":1,"WMS":2,"OMS":3}[item.business_system],
+                "use_credential",environment_id(request.app.state.settings))])
     elif body.method == "tools/call":
         name, arguments = body.params.get("name"), body.params.get("arguments", {})
         tool = next((item for item in api_tools(request.app.state.settings) if item.name == name), None)
         if (not tool or business_system is not None and tool.business_system.lower() != business_system
             or set(body.params) - {"name", "arguments"}):
             return dict(jsonrpc="2.0", id=body.id, error=dict(code=-32602, message="业务工具或参数无效"))
+        require_capability(actor, "tool:"+name+":call")
+        require_capability(actor, "credential:use")
+        require_resource(actor, "connector", {"AMS":1,"WMS":2,"OMS":3}[tool.business_system],
+            "use_credential", environment_id(request.app.state.settings))
         details = dict(tool=name, arguments_digest=hashlib.sha256(encoded(arguments)).hexdigest())
         try:
             scope = await effective_scope(db, request.app.state.settings, actor, resolve=False)

@@ -14,8 +14,7 @@ export const SessionGate = defineComponent(() => {
             void router.replace({ path: '/login', state: { from: route.path } });
         } else if (auth.user && !auth.user.admin && route.path === '/') {
             void router.replace('/model-catalog');
-        } else if (auth.user?.admin && route.path === '/api-keys') {
-            void router.replace('/employee-keys');
+
         }
     }, { immediate: true });
     return () => {
@@ -30,7 +29,7 @@ export const App = defineComponent(() => {
     const auth = useAuth();
     watch(() => [route.path, auth.user?.admin] as const, async ([pathname]) => {
         const titles: Record<string, string> = {
-            '/': '工作台', '/login': '登录', '/models': '模型资源', '/tools': 'MCP 管理', '/chat': 'Chat 对话',
+            '/permissions':'权限中心','/connections':'业务连接','/client-applications':'应用接入','/': '工作台', '/login': '登录', '/models': '模型资源', '/tools': 'MCP 管理', '/chat': 'Chat 对话',
             '/accounts': '用户管理', '/security': '个人资料', '/services': '服务监控', '/skills': 'Skill管理',
             '/organization': '部门管理', '/roles': '角色管理', '/menus': '菜单管理', '/dictionaries': '字典管理', '/identity-audits': '操作审计',
             '/model-catalog': '模型目录', '/approvals': '使用审批', '/model-publishing': '模型发布',

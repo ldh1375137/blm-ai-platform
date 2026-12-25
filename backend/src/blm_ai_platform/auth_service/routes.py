@@ -42,6 +42,13 @@ class Account(BaseModel):
     role_ids: list[int]
     permissions: list[str]
     managed_department_ids: list[int]
+    management_user_ids: list[int] = []
+    management_department_ids: list[int] = []
+    resource_access: list[dict] = Field(default_factory=list)
+    log_access: list[dict] = Field(default_factory=list)
+    permission_sources: list[dict] = Field(default_factory=list)
+    environment: int = 1
+    user_type: int = 1
 
 
 class UserResponse(BrowserPrincipal):
@@ -53,6 +60,9 @@ class UserResponse(BrowserPrincipal):
             id=str(account.id), username=account.username, display_name=account.display_name, admin=account.admin,
             department_id=str(account.department_id), role_ids=account.role_ids, permissions=account.permissions,
             managed_department_ids=[str(value) for value in account.managed_department_ids],
+            management_user_ids=account.management_user_ids, management_department_ids=account.management_department_ids,
+            resource_access=account.resource_access, log_access=account.log_access,
+            permission_sources=account.permission_sources, user_type=account.user_type, environment=account.environment,
         )
 
 
@@ -91,7 +101,7 @@ async def load_account(session: AsyncSession, condition, *, settings=None) -> Ac
     if settings is not None:
         binding &= (feishu_identity.c.app_id == settings.feishu_app_id) & (feishu_identity.c.tenant_key == settings.feishu_tenant_key)
     row = (await session.execute(
-        sa.select(platform_user.c.id, platform_user.c.username, platform_user.c.display_name,
+        sa.select(platform_user.c.id, platform_user.c.username, platform_user.c.display_name, platform_user.c.user_type,
                   platform_user.c.status, sa.func.coalesce(feishu_identity.c.status, local_credential.c.status, 0).label("credential_status"),
                   sa.func.coalesce(local_credential.c.password_hash, "").label("password_hash"),
                   sa.func.coalesce(local_credential.c.status, 0).label("local_status"),
@@ -103,7 +113,7 @@ async def load_account(session: AsyncSession, condition, *, settings=None) -> Ac
     if row is None:
         return None
     access = await load_access(session, row["id"])
-    return Account.model_validate({**row, **access.model_dump(), "admin": 4 in access.role_ids})
+    return Account.model_validate({**row, **access.model_dump(), "admin": 4 in access.role_ids, "environment": {"local":1,"test":2,"production":3}[settings.environment] if settings else 1})
 
 
 async def current_account(request: Request, session: Database, redis: SessionStore) -> Account:
@@ -114,7 +124,7 @@ async def current_account(request: Request, session: Database, redis: SessionSto
         raise AppError(401, "login_required", "请先登录或重新登录")
     user_id, version = value.split(":")
     account = await load_account(session, platform_user.c.id == int(user_id), settings=request.app.state.settings)
-    if account is None or account.status != 1 or account.credential_status != 1 or account.session_version != int(version):
+    if account is None or account.user_type != 1 or account.status != 1 or account.credential_status != 1 or account.session_version != int(version):
         await redis.delete(key)
         raise AppError(401, "login_required", "请先登录或重新登录")
     return account

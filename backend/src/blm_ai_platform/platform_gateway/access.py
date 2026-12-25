@@ -403,6 +403,9 @@ async def application_page(session: AsyncSession, actor: BrowserPrincipal, page:
     conditions = [common_filter(model_application)]
     if not admin:
         conditions.append(model_application.c.applicant_id == int(actor.id))
+    elif not actor.admin:
+        conditions.append(sa.or_(model_application.c.applicant_id.in_(actor.management_user_ids),
+            model_application.c.department_id.in_(actor.management_department_ids)))
     if status:
         conditions.append(model_application.c.status == {v: k for k, v in APPLICATION_STATUSES.items()}[status])
     total = await session.scalar(sa.select(sa.func.count()).select_from(model_application).where(*conditions))
@@ -428,6 +431,9 @@ async def lock_application(session: AsyncSession, application_id: int, actor: Br
     conditions = [common_filter(model_application), model_application.c.id == application_id]
     if not admin:
         conditions.append(model_application.c.applicant_id == int(actor.id))
+    elif not actor.admin:
+        conditions.append(sa.or_(model_application.c.applicant_id.in_(actor.management_user_ids),
+            model_application.c.department_id.in_(actor.management_department_ids)))
     reference = (await session.execute(sa.select(model_application.c.product_id).where(*conditions))).mappings().one_or_none()
     if reference is None:
         raise AppError(404, "model_application_missing", "申请不存在或无权访问")
@@ -456,6 +462,8 @@ async def cancel_application(application_id: PathId, body: VersionInput, actor: 
 async def decide(application_id: PathId, body: DecisionInput, actor: Administrator,
                   session: Database, request: Request) -> dict:
     product, row = await lock_application(session, application_id, actor, admin=True)
+    cookie=request.cookies.get(session_cookie_name(request.app.state.settings.environment),"")
+    await request.app.state.internal_client.get_browser_principal(SecretStr(cookie),row["applicant_id"])
     if row["applicant_id"] == int(actor.id):
         raise AppError(403, "self_approval_forbidden", "不能审批本人申请，请由另一位平台管理员处理")
     previous = (await session.execute(sa.select(model_decision).where(
@@ -519,6 +527,8 @@ async def grant_page(actor: BrowserPrincipal, session: AsyncSession, page: int, 
     conditions = [common_filter(model_grant)]
     if not admin:
         conditions.append(model_grant.c.user_id == int(actor.id))
+    elif not actor.admin:
+        conditions.append(model_grant.c.user_id.in_(actor.management_user_ids))
     total = await session.scalar(sa.select(sa.func.count()).select_from(model_grant).where(*conditions))
     rows = (await session.execute(sa.select(model_grant, grant_budget.c.currency, grant_budget.c.monthly_limit,
                                           model_application.c.applicant_name)
@@ -587,6 +597,8 @@ async def revoke_grant(grant_id: PathId, body: RevokeInput, actor: Administrator
     row = (await session.execute(sa.select(model_grant).where(
         common_filter(model_grant), model_grant.c.id == grant_id,
     ).with_for_update())).mappings().one()
+    cookie=request.cookies.get(session_cookie_name(request.app.state.settings.environment),"")
+    await request.app.state.internal_client.get_browser_principal(SecretStr(cookie),row["user_id"])
     if row["status"] != 1 or row["lock_version"] != body.version:
         raise AppError(409, "model_grant_changed", "授权已变化，请刷新")
     await session.execute(model_grant.update().where(model_grant.c.id == grant_id).values(

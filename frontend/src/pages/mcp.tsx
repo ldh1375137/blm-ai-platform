@@ -6,7 +6,7 @@ import { Search, RotateCcw } from '@lucide/vue';
 import { useAuth } from '../auth';
 import { AccessPagination } from '../components/model-access';
 import { Button, ErrorNotice, Field, Modal, PageHeader, Panel } from '../components/ui';
-import { api } from '../lib/api';
+import { api,can,canResource } from '../lib/api';
 import type { McpAudit, McpCall, McpServer, McpServerInput, McpTool } from '../lib/api';
 import { requestKey } from '../lib/request-key';
 
@@ -22,7 +22,7 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
     const selected = shallowRef<McpTool | null>(null);
     const action = shallowRef<{ title: string; description: string; execute: () => Promise<unknown> } | null>(null);
     const draft = ref<McpServerInput>({ name: '', endpoint: '', owner: '', environment: 1, credential_ref: '' });
-    const users = ref(''), roles = ref(''), departments = ref(''), review = ref(''), confirmed = ref(false);
+    const review=ref(''),confirmed=ref(false);
     const argumentsText = ref('{}'), commandKey = ref(''), sentArguments = ref(''), result = shallowRef<unknown>(null);
     const submitted = ref(false), detail = shallowRef<unknown>(null);
     let controller: AbortController | undefined;
@@ -56,8 +56,7 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
         selected.value = item || null; modalError.value = null; dialog.value = kind;
         if (kind === 'register') draft.value = { name: '', endpoint: '', owner: '', environment: 1, credential_ref: '' };
         if (kind === 'publish') {
-            users.value = item?.acl?.users.join(',') || ''; roles.value = item?.acl?.roles.join(',') || '';
-            departments.value = item?.acl?.departments.join(',') || ''; review.value = item?.review_note || ''; confirmed.value = false;
+            review.value = item?.review_note || ''; confirmed.value = false;
         }
         if (kind === 'call') {
             argumentsText.value = '{}'; commandKey.value = requestKey(); sentArguments.value = ''; result.value = null; submitted.value = false;
@@ -73,14 +72,13 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
         catch (failure) { if (alive) modalError.value = failure; }
         finally { if (alive) pending.value = false; }
     }
-    const ids = (value: string) => [...new Set(value.split(/[,，\s]+/).filter(Boolean))];
     async function submit(event: Event) {
         event.preventDefault();
         if (dialog.value === 'register') return mutate(() => api.mcpRegister(draft.value));
         const item = selected.value;
         if (!item) return;
         if (dialog.value === 'publish') return mutate(() => api.mcpPublish(item.id, { version: item.version,
-            acl: { users: ids(users.value), roles: ids(roles.value), departments: ids(departments.value) },
+            acl: { users: [], roles: [], departments: [] },
             readonly_public_confirmed: confirmed.value, review_note: review.value }));
         pending.value = true; modalError.value = null;
         try {
@@ -102,7 +100,7 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
             {['tools', 'servers'].includes(tab.value) && <form class="system-filter-bar" onSubmit={search}>
                 <label>{tab.value === 'tools' ? '工具名称' : '服务名称'}<input class="ui-input" placeholder="请输入（支持模糊查询）" maxlength={100} value={name.value} onInput={event => name.value = (event.target as HTMLInputElement).value} /></label>
                 <div class="system-filter-actions"><Button type="submit" disabled={loading.value || pending.value}><Search size={14} />查询</Button><Button type="button" variant="secondary" disabled={loading.value || pending.value} onClick={() => { name.value = ''; search(); }}><RotateCcw size={14} />重置</Button></div>
-                {tab.value === 'servers' && user.value?.admin && <Button type="button" onClick={() => open('register')}>登记服务</Button>}
+                {tab.value === 'servers' && can(user.value,'mcp:edit') && <Button type="button" onClick={() => open('register')}>登记服务</Button>}
             </form>}
             {error.value && <ErrorNotice error={error.value} />}
             {notice.value && <p role="status" class="p-3 text-sm">{notice.value}</p>}
@@ -116,7 +114,7 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
                     </td></tr>)}</tbody></> : tab.value === 'tools' ? <><thead><tr><th>序号</th><th>工具</th><th>服务</th><th>版本ID</th><th class="text-center">状态</th><th class="text-center">操作</th></tr></thead>
                     <tbody>{tools.value.map((item, index) => <tr key={item.id}><td>{index + 1}</td><td>{item.name}</td><td>{item.server_name}</td><td title={item.digest}>{item.builtin ? '内置配置' : item.id}</td><td class="text-center">{item.builtin ? '按个人业务权限查询' : <>{['待审核', '已发布', '停用'][item.status]}{!item.server_status ? ' / 服务停用' : ''}</>}</td><td class="text-center">
                         <Button variant="ghost" onClick={() => open('detail', item)}>契约详情</Button>
-                        {user.value?.admin && !item.builtin && <><Button variant="ghost" onClick={() => open('publish', item)}>发布授权</Button><Button variant="ghost" disabled={item.status !== 1} onClick={() => confirm('停用工具', `确认停用“${item.name}”的当前版本？历史快照和调用记录保留。`, () => api.mcpDisable(item.id, item.version))}>停用</Button></>}
+                        {can(user.value,'mcp:publish') && canResource(user.value,'mcp_server',item.server_id,'publish') && !item.builtin && <><Button variant="ghost" onClick={() => open('publish', item)}>发布版本</Button><Button variant="ghost" disabled={item.status !== 1} onClick={() => confirm('停用工具', `确认停用“${item.name}”的当前版本？历史快照和调用记录保留。`, () => api.mcpDisable(item.id, item.version))}>停用</Button></>}
                         {item.builtin ? <><RouterLink to="/security" class="ui-button ui-button--ghost">业务授权</RouterLink><RouterLink to="/chat" class="ui-button ui-button--ghost">前往 Chat</RouterLink></> : <Button variant="ghost" disabled={!item.available} onClick={() => open('call', item)}>调用</Button>}
                     </td></tr>)}</tbody></> : tab.value === 'calls' ? <><thead><tr><th>序号</th><th>工具版本</th><th>员工</th><th>请求ID</th><th>耗时</th><th class="text-center">状态</th><th class="text-center">操作</th></tr></thead>
                     <tbody>{calls.value.map((item, index) => <tr key={item.id}><td>{(page.value - 1) * 20 + index + 1}</td><td>{item.tool_id}</td><td>{item.user_id}</td><td>{item.request_id}</td><td>{item.elapsed_ms} ms</td><td class="text-center">{states[item.status]}</td><td class="text-center"><Button variant="ghost" onClick={() => { open('detail'); detail.value = item; }}>详情</Button></td></tr>)}</tbody></> : <><thead><tr><th>序号</th><th>动作</th><th>目标</th><th>时间</th><th>请求ID</th><th class="text-center">操作</th></tr></thead>
@@ -134,10 +132,7 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
                     <label class="grid gap-1 text-sm">环境<select class="ui-select" value={draft.value.environment} onChange={event => draft.value.environment = Number((event.target as HTMLSelectElement).value) as 1 | 2}><option value="1">测试</option><option value="2">生产</option></select></label>
                     <Field label="凭据引用（可选）" hint="填写服务端凭据引用名称，不填令牌" maxlength={100} onInput={event => draft.value.credential_ref = (event.target as HTMLInputElement).value} />
                 </> : dialog.value === 'publish' ? <>
-                    <p class="text-sm">{selected.value?.name} · 版本 {selected.value?.id}。用户、角色、直属部门任意一项命中即可使用；不自动包含下级部门。</p>
-                    <Field label="用户 ID" defaultValue={users.value} hint="多个ID使用逗号分隔。" onInput={event => users.value = (event.target as HTMLInputElement).value} />
-                    <Field label="角色 ID" defaultValue={roles.value} onInput={event => roles.value = (event.target as HTMLInputElement).value} />
-                    <Field label="直属部门 ID" defaultValue={departments.value} onInput={event => departments.value = (event.target as HTMLInputElement).value} />
+                    <p class="text-sm">{selected.value?.name} · 版本 {selected.value?.id}。发布仅更新版本；使用授权统一在权限中心配置。</p>
                     <Field label="核查依据" defaultValue={review.value} required minlength={5} maxlength={1000} onInput={event => review.value = (event.target as HTMLInputElement).value} />
                     <label class="flex items-start gap-2 text-sm"><input type="checkbox" required checked={confirmed.value} onChange={event => confirmed.value = (event.target as HTMLInputElement).checked} />已核查工具只访问公司公共资源且无写入副作用；不能只依据远端只读注解。</label>
                 </> : <>
@@ -147,7 +142,7 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
                     <p class="text-sm text-muted">调用键：{commandKey.value}。结果未确认时请到调用记录核对，勿重复执行。</p>
                     {result.value && <pre class="whitespace-pre-wrap break-all text-sm">{json(result.value)}</pre>}
                 </>}
-                <Button type="submit" busy={pending.value} disabled={dialog.value === 'call' && submitted.value}>{dialog.value === 'register' ? '保存登记' : dialog.value === 'publish' ? '确认发布授权' : sentArguments.value ? '查询本次提交状态' : '确认调用'}</Button>
+                <Button type="submit" busy={pending.value} disabled={dialog.value === 'call' && submitted.value}>{dialog.value === 'register' ? '保存登记' : dialog.value === 'publish' ? '确认发布版本' : sentArguments.value ? '查询本次提交状态' : '确认调用'}</Button>
             </form>}
         </Modal>}
     </>;

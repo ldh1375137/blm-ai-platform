@@ -85,6 +85,8 @@ class InternalServiceClient:
                 code = None
             if code == "login_required":
                 raise AppError(401, "login_required", "请先登录或重新登录")
+        if response.status_code == 403:
+            raise AppError(403,"permission_denied","没有复核目标人员的权限或管理范围")
         if response.status_code == 503:
             raise AppError(503, "identity_service_unavailable", "身份服务暂时不可用")
         if response.status_code == 409 and user_id is not None:

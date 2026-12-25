@@ -13,7 +13,7 @@ import type { ApplicationStatus, ModelApplication, ModelGrant, Paged } from '../
 export const ApplicationsPage = defineComponent(() => {
     const { user } = toRefs(useAuth());
     return () => {
-        return <ApplicationRecords admin={false} grantsOnly={!!user.value?.admin} />;
+        return <ApplicationRecords admin={false} grantsOnly={can(user.value,'model:subscription:review')} />;
     };
 }, { name: 'ApplicationsPage', inheritAttrs: false });
 
@@ -26,7 +26,7 @@ export const ApprovalsPage = defineComponent(() => {
 
 export const ApplicationRecords = defineComponent((props: { admin: boolean; grantsOnly?: boolean; embedded?: boolean }) => {
     const { user } = toRefs(useAuth());
-    const allowed = computed(() => !props.admin || !!user.value?.admin);
+    const allowed = computed(() => !props.admin || can(user.value,'model:subscription:review'));
     const tab = ref<'applications' | 'grants'>(props.grantsOnly ? 'grants' : 'applications');
     const page = ref(1);
     const status = ref<ApplicationStatus>('');

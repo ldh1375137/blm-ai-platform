@@ -1,6 +1,10 @@
 """历史本地账号与飞书目录只读查询及中台角色分配，所有读取均按当前身份生成数据过滤条件"""
 
 import secrets
+from datetime import UTC, datetime
+from blm_ai_platform.auth_service.governance_models import delegation
+from blm_ai_platform.shared.authorization import require_capability
+
 from typing import Annotated
 
 import sqlalchemy as sa
@@ -92,15 +96,15 @@ class AuditRecord(BaseModel):
 
 
 def require_permission(account: Account, permission: str) -> None:
-    if permission not in account.permissions:
-        raise AppError(403, "permission_denied", "当前账号没有此操作权限")
+    require_capability(account, permission)
 
 
 def user_scope(account: Account):
     company = (platform_user.c.tenant_id == 0) & (platform_user.c.is_deleted == 0)
     if 4 in account.role_ids:
         return company
-    own = platform_user.c.id == account.id
+    own = sa.or_(platform_user.c.id == account.id,platform_user.c.id.in_(account.management_user_ids),
+        platform_user.c.department_id.in_(account.management_department_ids))
     if 2 in account.role_ids and account.managed_department_ids:
         own = sa.or_(own, platform_user.c.department_id.in_(account.managed_department_ids))
     return company & own
@@ -176,9 +180,14 @@ async def list_users(
             if str(dept_id) not in departments[user_id]:
                 departments[user_id].append(str(dept_id))
         for user_id, role_id in (await session.execute(sa.select(auth_user_role.c.user_id, auth_user_role.c.role_id)
+            .join(auth_role,auth_role.c.id==auth_user_role.c.role_id)
             .where(auth_user_role.c.user_id.in_(ids), auth_user_role.c.tenant_id == 0,
-                   auth_user_role.c.is_deleted == 0).order_by(auth_user_role.c.role_id))).all():
-            roles[user_id].append(role_id)
+                   auth_user_role.c.is_deleted == 0,auth_user_role.c.valid_until>datetime.now(UTC).replace(tzinfo=None),
+                   auth_role.c.tenant_id==0,auth_role.c.is_deleted==0,auth_role.c.status==1,
+                   sa.or_(auth_user_role.c.delegation_id==0,auth_user_role.c.delegation_id.in_(
+                       sa.select(delegation.c.id).where(delegation.c.tenant_id==0,delegation.c.is_deleted==0,
+                           delegation.c.status==1,delegation.c.valid_until>datetime.now(UTC).replace(tzinfo=None))))).order_by(auth_user_role.c.role_id))).all():
+            if role_id not in roles[user_id]:roles[user_id].append(role_id)
         for user_id, dept_id in (await session.execute(sa.select(
             auth_managed_department.c.user_id, auth_managed_department.c.department_id).where(
             auth_managed_department.c.user_id.in_(ids), auth_managed_department.c.tenant_id == 0,
@@ -196,52 +205,7 @@ async def list_users(
 @router.put("/users/{user_id}/roles", summary="分配已启用角色与明确部门范围；撤销旧会话", status_code=204)
 async def assign_roles(user_id: PathId, body: RoleAssignment, account: CurrentAccount, session: Database) -> None:
     require_permission(account, "role:assign")
-    await lock_target(session, account, user_id, body.version)
-    if user_id == account.id and 4 not in body.role_ids:
-        raise AppError(409, "self_demote_forbidden", "不能移除当前登录管理员的平台管理员角色")
-    available_roles = set((await session.scalars(sa.select(auth_role.c.id).where(
-        auth_role.c.id.in_(body.role_ids), auth_role.c.tenant_id == 0,
-        auth_role.c.is_deleted == 0, auth_role.c.status == 1,
-    ).with_for_update())).all())
-    if available_roles != set(body.role_ids):
-        raise AppError(422, "role_unavailable", "角色不存在或已停用")
-    if body.managed_department_ids:
-        existing = set((await session.scalars(sa.select(auth_department.c.id).where(
-            auth_department.c.id.in_(body.managed_department_ids), auth_department.c.tenant_id == 0,
-            auth_department.c.is_deleted == 0, auth_department.c.status == 1,
-        ).with_for_update())).all())
-        if existing != set(body.managed_department_ids):
-            raise AppError(422, "department_unavailable", "管理范围包含不存在或已停用的部门")
-    old_roles = list((await session.scalars(sa.select(auth_user_role.c.role_id).where(
-        auth_user_role.c.user_id == user_id, auth_user_role.c.tenant_id == 0,
-    ).with_for_update())).all())
-    old_departments = list((await session.scalars(sa.select(auth_managed_department.c.department_id).where(
-        auth_managed_department.c.user_id == user_id, auth_managed_department.c.tenant_id == 0,
-    ).with_for_update())).all())
-    for table in (auth_user_role, auth_managed_department):
-        await session.execute(table.delete().where(table.c.user_id == user_id, table.c.tenant_id == 0))
-    audit = {"create_user_id": account.id, "create_user_name": account.username,
-             "modify_user_id": account.id, "modify_user_name": account.username}
-    await session.execute(auth_user_role.insert(), [
-        {"id": secrets.randbelow(2**63 - 1) + 1, "user_id": user_id, "role_id": value, **audit}
-        for value in body.role_ids
-    ])
-    if body.managed_department_ids:
-        await session.execute(auth_managed_department.insert(), [
-            {"id": secrets.randbelow(2**63 - 1) + 1, "user_id": user_id, "department_id": value, **audit}
-            for value in body.managed_department_ids
-        ])
-    await session.execute(platform_user.update().where(platform_user.c.id == user_id).values(
-        admin=int(4 in body.role_ids), lock_version=platform_user.c.lock_version + 1, **modification(account),
-    ))
-    await revoke_sessions(session, account, user_id)
-    await audit_change(session, account, "user:roles", user_id, {
-        "old_role_ids": old_roles, "role_ids": body.role_ids,
-        "old_managed_department_ids": [str(value) for value in old_departments],
-        "managed_department_ids": [str(value) for value in body.managed_department_ids],
-    })
-    await session.commit()
-
+    raise AppError(409, "role_approval_required", "角色分配请到权限中心提交申请，由独立审批人处理")
 
 @router.get("/departments", summary="按当前公司、本部门及明确管理范围读取部门")
 async def list_departments(account: CurrentAccount, session: Database) -> list[DepartmentRecord]:
@@ -249,7 +213,7 @@ async def list_departments(account: CurrentAccount, session: Database) -> list[D
     condition = (auth_department.c.tenant_id == 0) & (auth_department.c.is_deleted == 0) & auth_department.c.id.in_(
         sa.select(feishu_department.c.department_id).where(feishu_department.c.tenant_id == 0, feishu_department.c.is_deleted == 0))
     if not account.admin:
-        condition &= auth_department.c.id.in_({account.department_id, *account.managed_department_ids} - {0})
+        condition &= auth_department.c.id.in_({account.department_id, *account.managed_department_ids,*account.management_department_ids} - {0})
     rows = (await session.execute(sa.select(auth_department, feishu_department.c.parent_open_department_id)
         .join(feishu_department, (feishu_department.c.department_id == auth_department.c.id)
             & (feishu_department.c.tenant_id == 0) & (feishu_department.c.is_deleted == 0))

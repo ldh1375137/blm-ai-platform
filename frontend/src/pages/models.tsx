@@ -1,20 +1,21 @@
 import { computed, defineComponent, ref, shallowRef, toRefs, watch } from 'vue';
-import { ArrowUpRight, Boxes, CircleCheck, MessageSquare, Send } from '@lucide/vue';
+import { ArrowUpRight, Boxes } from '@lucide/vue';
 
+import { RouterLink } from 'vue-router';
 import { Redirect } from '../components/redirect';
 import { useAuth } from '../auth';
 import { Badge, Button, ErrorNotice, Field, PageHeader, Panel, PasswordField, Modal, SelectValue } from '../components/ui';
-import { api } from '../lib/api';
-import type { DebugChatResult, ProviderOverview } from '../lib/api';
+import { api,can } from '../lib/api';
+import type { ProviderOverview } from '../lib/api';
 
 export const ModelsPage = defineComponent(() => {
     const { user } = toRefs(useAuth());
     const provider = ref<'deepseek' | 'qwen'>('deepseek');
     const busy = ref(false);
     return () => {
-        if (!user.value?.admin) return <Redirect to="/model-catalog" />;
+        if (!can(user.value,'model:read')) return <Redirect to="/model-catalog" />;
         return <>
-        {user.value?.admin && <fieldset disabled={busy.value} class="mb-4 flex gap-2"><legend class="sr-only">选择模型厂商</legend>
+        {can(user.value,'model:read') && <fieldset disabled={busy.value} class="mb-4 flex gap-2"><legend class="sr-only">选择模型厂商</legend>
             {(['deepseek', 'qwen'] as const).map(value => <Button key={value} variant={provider.value === value ? 'primary' : 'secondary'} aria-pressed={provider.value === value} onClick={() => provider.value = value}>{value === 'qwen' ? '千问 · Qwen' : 'DeepSeek'}</Button>)}
         </fieldset>}
         <ProviderPanel key={provider.value} provider={provider.value} onBusy={(value => { busy.value = value; })} />
@@ -77,11 +78,8 @@ const ProviderPanel = defineComponent((props: { provider: 'deepseek' | 'qwen'; o
     const selectedModel = ref('');
     const loading = ref(false);
     const connectionError = ref<unknown>(null);
-    const chatError = ref<unknown>(null);
     const pending = ref(false);
-    const result = ref<DebugChatResult | null>(null);
     const saved = ref('');
-    const debugging = ref(false);
     const activeRequest = shallowRef<AbortController | null>(null);
     const refresh = async () => {
         activeRequest.value?.abort();
@@ -103,45 +101,31 @@ const ProviderPanel = defineComponent((props: { provider: 'deepseek' | 'qwen'; o
             if (!controller.signal.aborted) loading.value = false;
         }
     };
-    watch(() => [user.value?.admin, props.provider], (_value, _previous, onCleanup) => {
-        if (user.value?.admin) void refresh();
+    watch(() => [can(user.value,'model:read'), props.provider], (_value, _previous, onCleanup) => {
+        if (can(user.value,'model:read')) void refresh();
         onCleanup(() => activeRequest.value?.abort());
     }, { immediate: true, flush: 'post' });
-    async function submit(event: SubmitEvent) {
-        event.preventDefault();
-        const data = new FormData((event.currentTarget as HTMLFormElement));
-        pending.value = true;
-        props.onBusy(true);
-        chatError.value = null;
-        result.value = null;
-        try {
-            const debug = props.provider === 'qwen' ? api.debugQwen : api.debugDeepseek;
-            result.value = await debug(selectedModel.value, String(data.get('prompt')), Number(data.get('max_tokens')));
-        } catch (failure) { chatError.value = failure; } finally { pending.value = false; props.onBusy(false); }
-    }
     async function persist(work: () => Promise<ProviderOverview>) {
-        pending.value = true; props.onBusy(true); connectionError.value = null; saved.value = ''; result.value = null;
+        pending.value = true; props.onBusy(true); connectionError.value = null; saved.value = '';
         try {
             overview.value = await work(); saved.value = '配置已保存到数据库，后续请求将使用新配置。';
         } catch (failure) { connectionError.value = failure; }
         finally { pending.value = false; props.onBusy(false); }
     }
-    const currentModel = computed(() => overview.value?.models.find(model => model.id === selectedModel.value));
-    const available = computed(() => overview.value?.configured && overview.value.enabled && currentModel.value?.status === 1 && !loading.value);
     const status = computed(() => loading.value ? '读取配置中' : overview.value ? ({ connected: '已验证', unverified: '凭据待验证', not_configured: '未配置', auth_failed: '鉴权失败', unavailable: '请求异常', disabled: '已停用' }[overview.value.status]) : '未确认');
     return () => {
         return <>
         <PageHeader eyebrow="MODEL CONNECTION" title="模型接入" />
-        <Panel class="mb-4 p-4"><div class="flex flex-wrap items-center justify-between gap-4"><div class="flex items-center gap-4"><span class="flex h-12 w-12 items-center justify-center rounded bg-brand-soft text-brand"><Boxes size={25} strokeWidth={1.5} aria-hidden="true" /></span><div><div class="flex items-center gap-3"><h2 class="text-lg font-semibold">{overview.value?.name ?? name.value}</h2><Badge tone={overview.value?.status === 'connected' && !loading.value ? 'success' : 'neutral'}>{status.value}</Badge></div><p class="mt-1 text-xs text-muted">厂商连接与调试</p></div></div>
+        <Panel class="mb-4 p-4"><div class="flex flex-wrap items-center justify-between gap-4"><div class="flex items-center gap-4"><span class="flex h-12 w-12 items-center justify-center rounded bg-brand-soft text-brand"><Boxes size={25} strokeWidth={1.5} aria-hidden="true" /></span><div><div class="flex items-center gap-3"><h2 class="text-lg font-semibold">{overview.value?.name ?? name.value}</h2><Badge tone={overview.value?.status === 'connected' && !loading.value ? 'success' : 'neutral'}>{status.value}</Badge></div><p class="mt-1 text-xs text-muted">厂商连接配置</p></div></div>
             <a href={props.provider === 'qwen' ? 'https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope' : 'https://api-docs.deepseek.com/'} target="_blank" rel="noreferrer" class="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted hover:text-brand">官方文档<ArrowUpRight size={13} aria-hidden="true" /></a></div>
-            <dl class="mt-4 grid gap-4 border-t border-line pt-5 text-sm sm:grid-cols-3"><div><dt class="text-muted">服务端凭据</dt><dd class="mt-2 font-medium">{overview.value?.configured ? '已配置' : overview.value ? '等待配置' : '等待确认'}</dd></div><div><dt class="text-muted">官方接口</dt><dd class="mt-2 break-all font-mono">{overview.value?.base_url ?? (props.provider === 'qwen' ? 'https://dashscope.aliyuncs.com/compatible-mode/v1' : 'https://api.deepseek.com')}</dd></div><div><dt class="text-muted">开放范围</dt><dd class="mt-2 font-medium">仅管理员接入调试</dd></div></dl>
+            <dl class="mt-4 grid gap-4 border-t border-line pt-5 text-sm sm:grid-cols-3"><div><dt class="text-muted">服务端凭据</dt><dd class="mt-2 font-medium">{overview.value?.configured ? '已配置' : overview.value ? '等待配置' : '等待确认'}</dd></div><div><dt class="text-muted">官方接口</dt><dd class="mt-2 break-all font-mono">{overview.value?.base_url ?? (props.provider === 'qwen' ? 'https://dashscope.aliyuncs.com/compatible-mode/v1' : 'https://api.deepseek.com')}</dd></div><div><dt class="text-muted">开放范围</dt><dd class="mt-2 font-medium">按模型配置权限管理</dd></div></dl>
         </Panel>
-        {overview.value && <ProviderSettings key={`${props.provider}-${overview.value.version}`} overview={overview.value} busy={pending.value || loading.value} persist={persist} error={connectionError.value} saved={saved.value} />}
+        {overview.value && can(user.value,'model:edit') && <ProviderSettings key={`${props.provider}-${overview.value.version}`} overview={overview.value} busy={pending.value || loading.value} persist={persist} error={connectionError.value} saved={saved.value} />}
         {saved.value && <p role="status" class="mb-4 rounded bg-brand-soft p-3 text-sm text-brand">{saved.value}</p>}
         <ErrorNotice error={connectionError.value} />
         <div class="mt-4 grid items-start gap-4 xl:grid-cols-[1fr_1.25fr]">
-            <Panel><div class="border-b border-line px-4 py-3"><h2 class="text-sm font-semibold">已登记模型资源</h2><p class="mt-1 text-xs leading-5 text-muted">仅启用型号可调试。</p></div>
-                <fieldset class="space-y-3 p-5" disabled={pending.value || loading.value}><legend class="sr-only">选择调试模型</legend>
+            <Panel><div class="border-b border-line px-4 py-3"><h2 class="text-sm font-semibold">已登记模型资源</h2><p class="mt-1 text-xs leading-5 text-muted">发布后可在对话中使用。</p></div>
+                <fieldset class="space-y-3 p-5" disabled={pending.value || loading.value}><legend class="sr-only">查看模型资源</legend>
                     {overview.value?.models.map(model => <label key={model.id} class={`block cursor-pointer rounded border p-4 transition ${selectedModel.value === model.id ? 'border-brand/50 bg-brand-soft/50' : 'border-line hover:border-brand/30'}`}>
                         <div class="flex items-center gap-3"><input type="radio" name="selected_model" value={model.id} checked={selectedModel.value === model.id} onInput={() => selectedModel.value = model.id} class="h-4 w-4 shrink-0 accent-brand" /><div class="min-w-0"><h3 class="break-all text-sm font-medium">{model.name || model.id}</h3>{model.name && <p class="mt-1 break-all font-mono text-xs text-muted">{model.id}</p>}</div></div>
                         <dl class="mt-4 flex flex-wrap gap-x-6 gap-y-2 pl-7 text-sm text-muted"><div><dt>上下文窗口</dt><dd class="mt-1 font-mono text-ink">{model.context_window?.toLocaleString() ?? '未登记'}</dd></div><div><dt>模型输出上限</dt><dd class="mt-1 font-mono text-ink">{model.max_output_tokens?.toLocaleString()}</dd></div><div><dt>状态</dt><dd class="mt-1 text-ink">{model.status === 1 ? '启用' : '停用'}</dd></div></dl>
@@ -149,23 +133,7 @@ const ProviderPanel = defineComponent((props: { provider: 'deepseek' | 'qwen'; o
                     {!overview.value?.models.length && <div class="px-4 py-10 text-center text-sm leading-7 text-muted">{loading.value ? '正在读取可用模型…' : '暂无可用目录，请检查连接状态。'}</div>}
                 </fieldset>
             </Panel>
-            <div><Button disabled={!available.value || pending.value} onClick={() => debugging.value = true}><MessageSquare size={16} />打开模型调试</Button>{debugging.value && <Modal title={`单轮文本调试 · ${currentModel.value?.name ?? name.value}`} busy={pending.value} error={chatError.value} onClose={() => { debugging.value = false; result.value = null; chatError.value = null; }}><div class="space-y-4"><Panel><div class="flex items-center gap-3 border-b border-line px-4 py-3"><MessageSquare size={18} class="text-brand" aria-hidden="true" /><h2 class="text-sm font-semibold">单轮文本调试</h2></div>
-                <form onSubmit={event => void submit(event)} class="space-y-4 p-4" aria-label={`${name.value}模型调试`}>
-                    <div><label for="model-prompt" class="ui-field-label">输入内容</label><textarea id="model-prompt" name="prompt" required maxlength={4000} rows={5} disabled={pending.value || !available.value}
-                        placeholder="输入一段用于验证模型响应的简短文本" class="ui-textarea" />
-                        <p class="mt-2 text-xs leading-5 text-muted">最多4,000字符。本次输入会发送至 {name.value}，不保存为平台聊天记录。</p></div>
-                    <div class="flex flex-wrap items-end justify-between gap-4"><div><label for="output-limit" class="mb-2 block text-xs font-medium">最大输出 Token</label><input key={`${selectedModel.value}-${currentModel.value?.max_output_tokens}`} id="output-limit" name="max_tokens" type="number" min={1} max={currentModel.value?.max_output_tokens ?? 2048} v-initialValue={Math.min(256, currentModel.value?.max_output_tokens ?? 2048)} required disabled={pending.value || !available.value} class="ui-input ui-input--compact" /></div>
-                        <Button type="submit" busy={pending.value} disabled={!available.value || !selectedModel.value}><Send size={15} aria-hidden="true" />发送调试请求</Button></div>
-                    <p class="rounded bg-amber-50 p-3 text-xs leading-6 text-amber-800">调试消耗厂商额度，不扣减中台月度预算。</p>
-                    {props.provider === 'qwen' && <p class="text-xs leading-6 text-muted">API Key 须匹配地域与业务空间。</p>}<ErrorNotice error={chatError.value} />
-                </form>
-            </Panel>
-                {result.value && <Panel class="p-4"><div class="mb-5 flex flex-wrap items-center justify-between gap-3"><h2 class="flex items-center gap-2 text-sm font-semibold"><CircleCheck size={16} class="text-brand" aria-hidden="true" />模型回答</h2><span class="break-all font-mono text-xs text-muted">{result.value.model}</span></div>
-                    <div role="status" class="text-sm leading-7 break-words whitespace-pre-wrap">{result.value.content || '模型返回了空文本。'}</div>
-                    <dl class="mt-4 grid grid-cols-3 gap-3 border-t border-line pt-4 text-sm"><div><dt class="text-muted">输入 Token</dt><dd class="mt-2 font-mono">{result.value.usage.prompt_tokens.toLocaleString()}</dd></div><div><dt class="text-muted">输出 Token</dt><dd class="mt-2 font-mono">{result.value.usage.completion_tokens.toLocaleString()}</dd></div><div><dt class="text-muted">合计 Token</dt><dd class="mt-2 font-mono">{result.value.usage.total_tokens.toLocaleString()}</dd></div></dl>
-                    {result.value.finish_reason === 'length' && <p class="mt-4 text-xs leading-6 text-muted">回答已达到输出上限，可能不完整。</p>}
-                </Panel>}
-            </div></Modal>}</div>
+            <Panel class="space-y-3 p-4"><h2 class="text-sm font-semibold">验证模型响应</h2><p class="text-sm text-muted">在对话页面选择已发布模型进行验证，统一执行权限、预算和用量记录。</p><RouterLink to="/chat" class="ui-button ui-button--secondary">进入对话</RouterLink></Panel>
         </div>
     </>;
     };

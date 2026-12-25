@@ -17,6 +17,7 @@ from blm_ai_platform.auth_service.system_catalog import ADMIN_ONLY, ICONS, PERMI
 from blm_ai_platform.auth_service.system_models import dict_item, dict_type, role_menu, role_permission, system_menu
 from blm_ai_platform.shared.browser_auth import protect_browser_request
 from blm_ai_platform.shared.errors import AppError
+from blm_ai_platform.shared.authorization import capable
 
 router = APIRouter(prefix="/api/v1/system", tags=["system-management"], dependencies=[Depends(protect_browser_request)])
 
@@ -37,7 +38,7 @@ class NamedInput(BaseModel):
 class RoleInput(NamedInput, VersionInput):
     code: str = Field(min_length=3, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")
     remark: str = Field(default="", max_length=1000)
-    permissions: list[str] = Field(default_factory=list, max_length=30)
+    permissions: list[str] = Field(default_factory=list, max_length=1000)
     menu_ids: list[int] = Field(default_factory=list, max_length=500)
 
 
@@ -114,27 +115,18 @@ async def write_record(session, table, body, object_id, account, action, extra=N
 
 
 async def dict_writer(session, account):
-    require_permission(account, "system:dict:manage")
-    await session.execute(sa.select(auth_role.c.id).where(auth_role.c.id == 4).with_for_update())
-    current = (await session.execute(sa.select(platform_user.c.session_version, sa.func.coalesce(feishu_identity.c.status, local_credential.c.status, 0).label("status"),
-        platform_user.c.status.label("user_status")).select_from(platform_user.outerjoin(feishu_identity, (platform_user.c.id == feishu_identity.c.user_id) & active(feishu_identity))
-            .outerjoin(local_credential, (platform_user.c.id == local_credential.c.user_id) & active(local_credential)))
-        .where(platform_user.c.id == account.id, active(platform_user))
-        .with_for_update())).mappings().one_or_none()
-    permission = await session.scalar(sa.select(role_permission.c.id).join(auth_role, auth_role.c.id == role_permission.c.role_id)
-        .join(auth_user_role, auth_user_role.c.role_id == auth_role.c.id)
-        .where(auth_user_role.c.user_id == account.id, active(auth_user_role), active(auth_role), auth_role.c.status == 1,
-               active(role_permission), role_permission.c.permission == "system:dict:manage").with_for_update())
-    if (not current or current["status"] != 1 or current["user_status"] != 1
-            or current["session_version"] != account.session_version or permission is None):
-        raise AppError(403, "permission_changed", "账号或权限已变更，请重新登录")
+    require_permission(account,"system:dict:manage")
+    await lock_admin(session,account)
 
 
 @router.get("/catalog", summary="查询可配置的真实路由、图标和操作，不支持任意代码注入")
-async def catalog(account: CurrentAccount):
-    require_permission(account, "system:menu:manage")
+async def catalog(account: CurrentAccount, session: Database):
+    if not capable(account,"system:menu:manage") and not capable(account,"system:role:manage"):
+        raise AppError(403,"permission_denied","没有配置目录查看能力")
+    known={**PERMISSIONS,**{"tool:"+name+":call":"调用工具："+name for name in (await session.scalars(sa.text(
+        "SELECT DISTINCT name FROM fd_mcp_tool_version WHERE tenant_id=0 AND is_deleted=0"))).all()}}
     return {"routes": ROUTES, "icons": ICONS,
-            "permissions": [{"code": code, "name": name, "admin_only": code in ADMIN_ONLY} for code, name in PERMISSIONS.items()]}
+            "permissions": [{"code": code, "name": name, "admin_only": code in ADMIN_ONLY} for code, name in known.items()]}
 
 
 @router.get("/navigation", summary="读取当前账号启用角色可见的导航树，页面菜单不替代后端权限")
@@ -146,37 +138,29 @@ async def navigation(account: CurrentAccount, session: Database):
     by_id = {row["id"]: row for row in rows}
     included = set()
     for row in rows:
-        if not account.admin and row["path"] in {
-            "/accounts", "/organization", "/roles", "/menus", "/dictionaries", "/identity-audits", "/services",
-            "/mcp/servers", "/mcp/audits", "/skills/manage",
-        }:
-            continue
         if row["path"] == "/" and not account.admin:
-            continue
-        if row["path"] == "/api-keys" and account.admin:
-            continue
-        if row["path"] == "/employee-keys" and not account.admin:
             continue
         if row["path"] == "/team-usage" and not (account.admin or 2 in account.role_ids):
             continue
-        if row["kind"] != 2 or (not account.admin and row["id"] not in granted):
+        if row["kind"] != 2 or (not account.admin and row["id"] not in granted and row["path"]!="/permissions"):
             continue
         permission = ROUTES.get(row["path"])
-        if permission is None or (permission and permission not in account.permissions):
+        if permission is None or (permission and not capable(account, permission)):
             continue
         ancestors = [row["id"]]
         parent = row["parent_id"]
         while parent and parent in by_id and parent not in ancestors:
             ancestors.append(parent)
             parent = by_id[parent]["parent_id"]
-        if parent == 0 and (account.admin or 30 not in ancestors):
+        if parent == 0:
             included.update(ancestors)
     return [record(row) for row in rows if row["id"] in included]
 
 
 @router.get("/menus", summary="读取全部菜单配置")
 async def menus(account: CurrentAccount, session: Database):
-    require_permission(account, "system:menu:manage")
+    if not capable(account,"system:menu:manage") and not capable(account,"system:role:manage"):
+        raise AppError(403,"permission_denied","没有配置目录查看能力")
     rows = (await session.execute(sa.select(system_menu).where(active(system_menu)).order_by(system_menu.c.sort_order, system_menu.c.id))).mappings()
     return [record(row) for row in rows]
 
@@ -233,18 +217,34 @@ async def roles(account: CurrentAccount, session: Database):
 async def save_role(body, account, session, object_id=None):
     require_permission(account, "system:role:manage")
     await lock_admin(session, account)
-    if len(set(body.permissions)) != len(body.permissions) or set(body.permissions)-PERMISSIONS.keys():
+    known=set(PERMISSIONS)
+    known.update("tool:"+name+":call" for name in (await session.scalars(sa.text(
+        "SELECT DISTINCT name FROM fd_mcp_tool_version WHERE tenant_id=0 AND is_deleted=0"))).all())
+    if len(set(body.permissions)) != len(body.permissions) or set(body.permissions)-known:
         raise AppError(422, "invalid_permission", "权限码不存在或重复")
-    if object_id != 4 and set(body.permissions) & ADMIN_ONLY:
-        raise AppError(422, "admin_permission", "用户、部门、模型及角色菜单管理仍由内置平台管理员执行")
+    if object_id != 4 and "*" in body.permissions:
+        raise AppError(403, "root_permission_protected", "全局能力仅供现有根管理员角色")
+    previous = set((await session.scalars(sa.select(role_permission.c.permission).where(
+        active(role_permission), role_permission.c.role_id == object_id))).all()) if object_id else set()
+    additions = set(body.permissions) - previous
+    if additions:
+        raise AppError(409, "role_approval_required", "角色新增能力须到权限中心申请独立审批；可先保存无新增能力的角色")
+    if not account.admin:
+        from blm_ai_platform.auth_service.governance import boundary
+        members=(await session.execute(sa.select(platform_user.c.id,platform_user.c.department_id).join(
+            auth_user_role,auth_user_role.c.user_id==platform_user.c.id).where(active(platform_user),
+            active(auth_user_role),auth_user_role.c.role_id==object_id))).mappings().all()
+        if not members: members=[dict(id=account.id,department_id=account.department_id)]
+        for member in members:
+            await boundary(session,account,member,permissions=body.permissions,roles=[object_id] if object_id else [])
     if object_id:
         old = await locked(session, auth_role, object_id, body.version)
         if body.code != old["code"]:
             raise AppError(422, "immutable_role_code", "角色编码不能修改")
         if object_id <= 5 and body.status != 1:
             raise AppError(409, "builtin_role", "内置角色不能停用")
-        if object_id == 4 and set(body.permissions) != set(PERMISSIONS):
-            raise AppError(409, "protected_administrator", "平台管理员必须保留全部系统操作权限")
+        if object_id == 4 and "*" not in body.permissions:
+            raise AppError(409, "protected_administrator", "根管理员必须保留全局能力")
     menu_ids = set(body.menu_ids)
     available = set((await session.scalars(sa.select(system_menu.c.id).where(active(system_menu), system_menu.c.id.in_(menu_ids)))).all())
     if menu_ids != available:

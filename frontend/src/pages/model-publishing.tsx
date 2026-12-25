@@ -4,7 +4,7 @@ import { Plus, Search, RotateCcw } from '@lucide/vue';
 import { useAuth } from '../auth';
 import { AccessPagination } from '../components/model-access';
 import { Badge, Button, ErrorNotice, Field, PageHeader, Panel, Modal, SelectValue } from '../components/ui';
-import { api } from '../lib/api';
+import { api,can } from '../lib/api';
 import type { ModelCurrency, ModelDeployment, ModelProduct, ModelPriceInput, Paged } from '../lib/api';
 
 export const ModelPublishingPage = defineComponent(() => {
@@ -25,7 +25,7 @@ export const ModelPublishingPage = defineComponent(() => {
     const active = shallowRef<AbortController | null>(null);
     const fallbackEnabled = ref(false);
     const load = async () => {
-        if (!user.value?.admin) return;
+        if (!can(user.value,'model:publish')) return;
         active.value?.abort(); const controller = new AbortController(); active.value = controller;
         loading.value = true; error.value = null; products.value = null; deployments.value = []; editing.value = null; creating.value = false; statusTarget.value = null; deleteTarget.value = null; priceTarget.value = null;
         try {
@@ -34,7 +34,7 @@ export const ModelPublishingPage = defineComponent(() => {
         } catch (failure) { if (!controller.signal.aborted) error.value = failure; }
         finally { if (!controller.signal.aborted) loading.value = false; }
     };
-    watch(() => [page.value, query.value, user.value?.admin], (_value, _previous, onCleanup) => {
+    watch(() => [page.value, query.value, can(user.value,'model:publish')], (_value, _previous, onCleanup) => {
         void load();
         onCleanup(() => active.value?.abort());
     }, { immediate: true, flush: 'post' });
@@ -77,7 +77,7 @@ export const ModelPublishingPage = defineComponent(() => {
         else { query.value = next; page.value = 1; }
     }
     return () => {
-        if (!user.value?.admin) return <Panel class="p-8 text-center">仅平台管理员可发布模型。</Panel>;
+        if (!can(user.value,'model:publish')) return <Panel class="p-8 text-center">仅平台管理员可发布模型。</Panel>;
         return <>
         <PageHeader eyebrow="MODEL PUBLISHING" title="模型发布"
             action={<div class="flex gap-2"><Button disabled={pending.value || loading.value || !products.value} onClick={() => { creating.value = true; editing.value = null; fallbackEnabled.value = false; }}><Plus size={14} />发布逻辑模型</Button></div>} />

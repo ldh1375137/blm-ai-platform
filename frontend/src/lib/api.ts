@@ -3,10 +3,14 @@ export interface User {
     username: string;
     display_name: string;
     admin: boolean;
+    environment: number;
     department_id: string;
     role_ids: number[];
     permissions: string[];
     managed_department_ids: string[];
+    resource_access: ResourceScope[];
+    permission_sources: { permission: string; source: string; id?: string; valid_until?: string }[];
+    log_access: { data_kind:string; users:string[]; departments:string[] }[];
 }
 
 export interface PersonalProfile {
@@ -147,7 +151,7 @@ export interface ModelDecisionInput {
 
 export interface VirtualKeyInfo {
     version: number;
-    key: { id: string; public_id: string; status: 'active' | 'revoked' | 'expired'; valid_until: string; scope: string; retrievable: boolean } | null;
+    key: { id: string; public_id: string; status: 'active' | 'revoked' | 'expired'; valid_until: string; scope: string; retrievable: boolean; app_id:string; access_group_id:string; allowed_models:string[] } | null;
 }
 export interface EmployeeKey {
     user_id: string; version: number; key: NonNullable<VirtualKeyInfo['key']>;
@@ -175,7 +179,7 @@ export interface UsageTrend {
     points: { date: string; calls: number; input_tokens: number; output_tokens: number; cost: string; cumulative_cost: string; pending: string; pending_calls: number }[];
 }
 export interface InvocationBudget {
-    id: string; scope: 2 | 3; subject_id: string; subject_name: string; currency: ModelCurrency; monthly_limit: string; status: number; version: number;
+    id: string; scope: 2 | 3 | 5; subject_id: string; subject_name: string; currency: ModelCurrency; monthly_limit: string; status: number; version: number;
 }
 export interface InvocationPrice {
     id: string; route_id: string; currency: ModelCurrency; input_per_million: string; output_per_million: string;
@@ -317,7 +321,7 @@ export const api = {
     skillDetail: (id: string, signal?: AbortSignal) => request<SkillDetail>(`/api/v1/skills/${encodeURIComponent(id)}`, { signal }),
     createSkill: (body: SkillContent) => request<{ id: string }>('/api/v1/skills', { method: 'POST', body: JSON.stringify(body) }),
     editSkill: (id: string, body: SkillContent & { version: number }) => request<void>(`/api/v1/skills/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) }),
-    skillAction: (id: string, action: 'publish' | 'disable', version: number) => request<void>(`/api/v1/skills/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: JSON.stringify({ version }) }),
+    skillAction: (id: string, action: 'publish' | 'disable' | 'delete', version: number) => request<void>(`/api/v1/skills/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: JSON.stringify({ version }) }),
     skillRoles: (id: string, version: number, role_ids: string[]) => request<void>(`/api/v1/skills/${encodeURIComponent(id)}/roles`, { method: 'PUT', body: JSON.stringify({ version, role_ids }) }),
     skillVersions: (id: string, page: number, signal?: AbortSignal) => request<Paged<SkillVersion>>(`/api/v1/skills/${encodeURIComponent(id)}/versions?page=${page}`, { signal }),
     skillAudits: (id: string, page: number, signal?: AbortSignal) => request<Paged<SkillAudit>>(`/api/v1/skills/${encodeURIComponent(id)}/audits?page=${page}`, { signal }),
@@ -476,3 +480,18 @@ export function systemSave(path: string, body: object, id?: string | number) {
         method: id === undefined ? 'POST' : 'PUT', body: JSON.stringify(body),
     });
 }
+
+
+export interface ResourceScope { resource_type:string;resource_id:string;environment:number;action:string;source_id?:string }
+export function can(user: User | null | undefined,code:string) {
+    const grants=user?.permissions ?? [];
+    return grants.includes('*') || grants.includes(code) || grants.includes(code.split(':')[0]+':*');
+}
+export function canResource(user:User | null | undefined,type:string,id:string,action:string) {
+    return user?.resource_access?.some(v=>v.resource_type===type && v.resource_id===id && v.action===action && v.environment===user?.environment) ?? false;
+}
+export function permissionRead<T>(path:string,signal?:AbortSignal) { return request<T>('/api/v1/permissions/'+path,{signal}); }
+export function permissionSave<T=unknown>(path:string,body:object) { return request<T>('/api/v1/permissions/'+path,{method:'POST',body:JSON.stringify(body)}); }
+
+export const applicationKeyRead = <T>(path:string,signal?:AbortSignal) => request<T>('/api/v1/application-keys'+path,{signal});
+export const applicationKeySave = <T=unknown>(path:string,body:object) => request<T>('/api/v1/application-keys'+path,{method:'POST',body:JSON.stringify(body)});

@@ -21,6 +21,13 @@ class BrowserPrincipal(BaseModel):
     role_ids: list[int] = Field(default_factory=list)
     permissions: list[str] = Field(default_factory=list)
     managed_department_ids: list[str] = Field(default_factory=list)
+    management_user_ids: list[int] = []
+    management_department_ids: list[int] = []
+    resource_access: list[dict] = Field(default_factory=list)
+    log_access: list[dict] = Field(default_factory=list)
+    environment: int = 1
+    user_type: int = 1
+    permission_sources: list[dict] = Field(default_factory=list)
 
 
 def session_cookie_name(environment: str) -> str:

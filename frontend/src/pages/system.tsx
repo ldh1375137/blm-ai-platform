@@ -4,7 +4,7 @@ import { Activity, ArrowLeftRight, BookOpen, Boxes, Building2, ChartNoAxesCombin
 import type { VNodeChild } from 'vue';
 import { useAuth } from '../auth';
 import { Badge, Button, ErrorNotice, Field, Modal, PageHeader, Panel, SelectValue } from '../components/ui';
-import { systemRead, systemSave } from '../lib/api';
+import { systemRead, systemSave,can } from '../lib/api';
 import type { DictionaryItem, DictionaryType, SystemCatalog, SystemMenu, SystemRole } from '../lib/api';
 
 function useConfiguration<T>(path: () => string, allowed: () => boolean) {
@@ -47,7 +47,7 @@ const StatusField = defineComponent((props: { value?: number; disabled?: boolean
 
 export const RolesPage = defineComponent(() => {
     const { user, forgetSession } = toRefs(useAuth());
-    const allowed = computed(() => user.value?.permissions.includes('system:role:manage') ?? false);
+    const allowed = computed(() => can(user.value,'system:role:manage'));
     const list = useConfiguration<SystemRole>(() => 'roles', () => allowed.value);
     const menus = ref<SystemMenu[]>([]);
     const catalog = ref<SystemCatalog | null>(null);
@@ -75,7 +75,7 @@ export const RolesPage = defineComponent(() => {
         try {
             await systemSave('roles', { name: String(values.get('name')), code: String(values.get('code')),
                 status: Number(values.get('status')), remark: String(values.get('remark')), version: item?.version ?? 0,
-                permissions: item?.id === 4 ? catalog.value!.permissions.map(permission => permission.code) : values.getAll('permissions').map(String),
+                permissions: item?.id === 4 ? item.permissions : values.getAll('permissions').map(String),
                 menu_ids: values.getAll('menu_ids').map(String) }, item?.id);
             editing.value = null; list.reload(); window.dispatchEvent(new Event('blm:navigation-changed'));
             if (item && user.value?.role_ids.includes(item.id)) forgetSession.value();
@@ -99,7 +99,7 @@ export const RolesPage = defineComponent(() => {
         <ConfigTable columns={['序号', '角色名称', '角色编码', '类型', '权限数', '状态', '操作']} empty={!filteredRoles.value.length} loading={list.loading}>{filteredRoles.value.map((item, index) => <tr key={item.id}><td>{index + 1}</td><td>{item.name}</td><td>{item.code}</td><td>{item.builtin ? '内置角色' : '自定义角色'}</td><td>{item.permissions.length}</td><td><Status value={item.status} /></td><td><Button variant="ghost" disabled={!catalog.value} onClick={() => { error.value = null; editing.value = { item, detail: true }; }}>详情</Button><Button variant="ghost" disabled={!catalog.value} onClick={() => { error.value = null; editing.value = { item }; }}>编辑</Button></td></tr>)}</ConfigTable>
         {editing.value && catalog.value && <Modal title={editing.value.detail ? '角色详情' : editing.value?.item ? '编辑角色' : '新增角色'} busy={busy.value} error={error.value} onClose={() => editing.value = null}><form onSubmit={event => void save(event)}><fieldset disabled={busy.value || editing.value.detail} class="space-y-4">
             <div class="grid gap-4 md:grid-cols-2"><Field label="角色名称" name="name" required maxlength={100} defaultValue={editing.value?.item?.name} /><Field label="角色编码" name="code" required pattern="[a-z][a-z0-9_]*" minlength={3} maxlength={64} readonly={!!editing.value?.item} defaultValue={editing.value?.item?.code} /><StatusField value={editing.value?.item?.status} disabled={editing.value?.item?.builtin} /><Field label="说明" name="remark" maxlength={1000} defaultValue={editing.value?.item?.remark} /></div>
-            <fieldset class="rounded border border-line p-4"><legend class="text-sm font-medium">操作权限</legend><div class="grid gap-3 md:grid-cols-2">{catalog.value.permissions.map(permission => <label key={permission.code} class="flex gap-2 text-sm"><input type="checkbox" name="permissions" value={permission.code} v-initialChecked={editing.value?.item?.permissions.includes(permission.code)} disabled={editing.value?.item?.id === 4 || permission.admin_only} />{permission.name}{permission.admin_only && <span class="text-muted">（平台管理员）</span>}</label>)}</div></fieldset>
+            <fieldset class="rounded border border-line p-4"><legend class="text-sm font-medium">操作权限</legend><p class="mb-3 text-sm text-muted">新增能力请在权限中心提交“角色能力变更”申请；此处只允许回收已有能力。</p><div class="grid gap-3 md:grid-cols-2">{catalog.value.permissions.map(permission => <label key={permission.code} class="flex gap-2 text-sm"><input type="checkbox" name="permissions" value={permission.code} v-initialChecked={editing.value?.item?.permissions.includes(permission.code)} disabled={editing.value?.item?.id === 4 || !editing.value?.item?.permissions.includes(permission.code)} />{permission.name}{permission.admin_only && <span class="text-muted">（平台管理员）</span>}</label>)}</div></fieldset>
             <fieldset class="rounded border border-line p-4"><legend class="text-sm font-medium">页面菜单</legend><p class="mb-3 text-xs text-muted">目录自动显示，首页保留。管理员可见全部启用菜单。</p><div class="grid gap-3 md:grid-cols-2">{menus.value.filter(menu => menu.kind === 2 && (editing.value?.item?.id === 4 || menu.path !== '/')).map(menu => <label key={menu.id} class="flex gap-2 text-sm"><input type="checkbox" name="menu_ids" value={menu.id} v-initialChecked={menu.path === (editing.value?.item?.id === 4 ? '/' : '/model-catalog') || editing.value?.item?.menu_ids.includes(menu.id)} />{menus.value.find(parent => parent.id === menu.parent_id)?.name} / {menu.name}</label>)}</div></fieldset>
             <p class="text-xs text-muted">修改后关联用户需重新登录；内置角色不可停用，编码不可修改。</p>
             {!editing.value.detail && <Button type="submit" busy={busy.value}>保存角色</Button>}
@@ -110,7 +110,7 @@ export const RolesPage = defineComponent(() => {
 
 export const MenusPage = defineComponent(() => {
     const { user } = toRefs(useAuth());
-    const allowed = computed(() => user.value?.permissions.includes('system:menu:manage') ?? false);
+    const allowed = computed(() => can(user.value,'system:menu:manage'));
     const list = useConfiguration<SystemMenu>(() => 'menus', () => allowed.value);
     const catalog = ref<SystemCatalog | null>(null);
     const editing = ref<{ item?: SystemMenu; detail?: boolean } | null>(null);
@@ -211,7 +211,7 @@ export const MenusPage = defineComponent(() => {
 
 export const DictionariesPage = defineComponent(() => {
     const { user } = toRefs(useAuth());
-    const allowed = computed(() => user.value?.permissions.includes('system:dict:manage') ?? false);
+    const allowed = computed(() => can(user.value,'system:dict:manage'));
     const list = useConfiguration<DictionaryType>(() => 'dictionary-types', () => allowed.value);
     const editing = ref<{ item?: DictionaryType; detail?: boolean } | null>(null);
     const selected = ref<DictionaryType | null>(null);

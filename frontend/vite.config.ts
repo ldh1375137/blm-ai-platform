@@ -21,7 +21,7 @@ export default defineConfig(({ mode }) => {
                 '^/api/v1/chat(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
                 '^/api/v1/skills(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
                 '^/v1(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
-                '^/api/v1/(?:virtual-key|model-usage|department/model-usage|budget-currency)(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
+                '^/api/v1/(?:virtual-key|application-keys|model-usage|department/model-usage|budget-currency)(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
                 '^/api/v1/admin/(?:virtual-keys|invocation-budgets|invocation-prices|model-usage)(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
                 '^/api/v1/(?:model-catalog|model-applications|model-grants)(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
                 '^/api/v1/admin/(?:model-products|model-deployments|company-model-budgets|model-applications|model-grants)(?:[/?]|$)': { target: targets.platform, changeOrigin: false },

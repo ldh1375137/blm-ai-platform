@@ -3,7 +3,6 @@ import { computed, defineComponent, onBeforeUnmount, onMounted, ref, shallowRef,
 import { api, type KeyTestContext, type KeyTestResult, type ModelGrant } from '../lib/api';
 import { requestKey } from '../lib/request-key';
 import { shanghaiTime } from './model-access';
-import { FeishuQrLogin } from './feishu-qr-login';
 import { Badge, Button, ErrorNotice, Modal } from './ui';
 
 export const KeyTestModal = defineComponent((props: { onClose: () => void }) => {
@@ -15,9 +14,7 @@ export const KeyTestModal = defineComponent((props: { onClose: () => void }) => 
     const error = ref<unknown>(null);
     const loading = ref(true);
     const contextLoading = ref(false);
-    const verifying = ref(false);
     const running = ref(false);
-    const qrOpen = ref(false);
     const confirmed = ref(false);
     const secret = ref<string | null>(null);
     const elapsed = ref(0);
@@ -54,15 +51,6 @@ export const KeyTestModal = defineComponent((props: { onClose: () => void }) => 
         onCleanup(() => request.abort());
     });
 
-    async function verify(proof: string) {
-        verifying.value = true; error.value = null;
-        try {
-            const value = await api.revealVirtualKey(proof, controller.signal);
-            if (!controller.signal.aborted) secret.value = value.secret;
-        } catch (failure) { if (!controller.signal.aborted) error.value = failure; }
-        finally { verifying.value = false; qrOpen.value = false; }
-    }
-
     async function run(event: SubmitEvent) {
         event.preventDefault();
         if (running.value || !secret.value || !selected.value || !context.value || !confirmed.value || insufficient.value) return;
@@ -86,13 +74,13 @@ export const KeyTestModal = defineComponent((props: { onClose: () => void }) => 
         }
     }
 
-    return () => <Modal title="个人 Key 测试调用" busy={running.value || verifying.value} onClose={props.onClose}>
+    return () => <Modal title="个人 Key 测试调用" busy={running.value} onClose={props.onClose}>
         <div class="space-y-4">
             <p class="text-sm">将使用当前 Key 发起一次收费调用。</p>
             <ErrorNotice error={error.value} />
             {loading.value ? <p role="status">正在读取本人模型授权…</p> : !grants.value.length ? <p>暂无有效模型授权，请先前往“模型目录”申请并获批。</p> : <>
-                {!qrOpen.value && <form onSubmit={event => void run(event)} class="space-y-4">
-                    <fieldset disabled={running.value || verifying.value || qrOpen.value} class="space-y-4">
+                {<form onSubmit={event => void run(event)} class="space-y-4">
+                    <fieldset disabled={running.value} class="space-y-4">
                         <label class="block"><span class="ui-field-label">测试模型</span><select class="ui-select" value={selectedCode.value} onChange={event => selectedCode.value = (event.target as HTMLSelectElement).value}>
                             {grants.value.map(item => <option key={item.id} value={item.product_code}>{item.product_name} · {item.product_code}</option>)}
                         </select></label>
@@ -108,15 +96,15 @@ export const KeyTestModal = defineComponent((props: { onClose: () => void }) => 
                             <p class="text-muted">预算与预占仅供参考，费用按实际用量估算，以厂商账单为准。</p>
                             {insufficient.value && <p role="alert">当月可用预算不足以预占本次调用，请联系管理员调整预算或核对未决用量。</p>}
                         </div>}
-                        <div class="flex items-center gap-3"><Button type="button" variant="secondary" disabled={!context.value || contextLoading.value || insufficient.value} onClick={() => { secret.value = null; confirmed.value = false; qrOpen.value = true; }}>飞书扫码验证测试 Key</Button>{secret.value && <Badge tone="success">本人 Key 已验证</Badge>}</div>
+                        <label class="block"><span class="ui-field-label">粘贴已保存的Key</span><input type="password" class="ui-input" autocomplete="off" value={secret.value ?? ''} onInput={event=>secret.value=(event.target as HTMLInputElement).value} /></label>
                         <label class="flex items-start gap-2 text-sm"><input type="checkbox" checked={confirmed.value} onChange={event => confirmed.value = (event.target as HTMLInputElement).checked} required />我确认发送上述测试文本，会产生真实调用、计入用量及费用；失败或超时也可能保留预占。</label>
                         <Button type="submit" busy={running.value} disabled={!secret.value || !context.value || contextLoading.value || insufficient.value || !confirmed.value}>发送测试请求</Button>
                     </fieldset>
                 </form>}
-                {qrOpen.value && <FeishuQrLogin returnTo="/api-keys" purpose="key_reveal" onVerified={proof => void verify(proof)} />}
+
             </>}
             {running.value && <p role="status">正在调用模型，请勿离开页面或重复发送…</p>}
-            {invocationKey.value && <div class="space-y-2 text-sm"><p>调用编号：<code>{invocationKey.value}</code>；耗时：{running.value ? '进行中' : `${elapsed.value} ms`}。</p><p>失败也可能产生费用，请先核对用量。每次新测试需重新扫码。</p><a href="/usage" class="ui-button ui-button--secondary" aria-disabled={running.value} onClick={event => { if (running.value) event.preventDefault(); }}>查看用量记录</a></div>}
+            {invocationKey.value && <div class="space-y-2 text-sm"><p>调用编号：<code>{invocationKey.value}</code>；耗时：{running.value ? '进行中' : `${elapsed.value} ms`}。</p><p>失败也可能产生费用，请先核对用量。每次新调用需重新提供Key。</p><a href="/usage" class="ui-button ui-button--secondary" aria-disabled={running.value} onClick={event => { if (running.value) event.preventDefault(); }}>查看用量记录</a></div>}
             {result.value && <section class="space-y-3 border border-line p-3" aria-label="测试调用结果">
                 <Badge tone="success">调用成功</Badge><p class="whitespace-pre-wrap break-words text-sm">{result.value.choices[0]?.message.content}</p>
                 <p class="text-sm">输入 / 输出 / 总 Token：{result.value.usage.prompt_tokens} / {result.value.usage.completion_tokens} / {result.value.usage.total_tokens}</p>

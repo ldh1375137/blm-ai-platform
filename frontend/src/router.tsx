@@ -5,6 +5,7 @@ import { ServiceStatus } from './components/service-status';
 import { PageHeader, Panel } from './components/ui';
 import { AccountsPage } from './pages/accounts';
 import { ApiKeysPage } from './pages/api-keys';
+import { ApplicationKeysPage } from './pages/application-keys';
 import { EmployeeKeysPage } from './pages/employee-keys';
 import { ChatPage } from './pages/chat';
 import { CostTrendsPage } from './pages/cost-trends';
@@ -20,6 +21,7 @@ import { McpPage } from './pages/mcp';
 import { OrganizationPage } from './pages/organization';
 import { OverviewPage } from './pages/overview';
 import { SecurityPage } from './pages/security';
+import { PermissionsPage, GovernedResourcesPage } from './pages/permissions';
 import { SkillsPage } from './pages/skills';
 import { DictionariesPage, MenusPage, RolesPage } from './pages/system';
 
@@ -31,6 +33,10 @@ export const router = createRouter({
             { path: '', component: Layout, children: [
                 { path: '', component: OverviewPage },
                 { path: 'chat', component: ChatPage },
+                { path:'permissions',component:PermissionsPage },
+                { path:'connections',component:GovernedResourcesPage,props:{connections:true} },
+                { path:'client-applications',component:GovernedResourcesPage },
+                { path:'client-applications/:appId(\\d+)/keys',component:ApplicationKeysPage,meta:{menuPath:'/client-applications'} },
                 { path: 'skills', component: SkillsPage },
                 { path: 'skills/manage', redirect: '/skills' },
                 { path: 'chat/:conversationId(\\d+)', component: ChatPage, meta: { menuPath: '/chat' } },

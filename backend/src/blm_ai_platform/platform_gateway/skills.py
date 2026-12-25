@@ -4,16 +4,17 @@ from typing import Annotated
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Query, Request
-from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from blm_ai_platform.platform_gateway.access import (
-    Administrator, Database, Employee, Page, PathId, author, common_filter, iso_date, modification,
+    Database, Employee, Page, PathId, author, common_filter, iso_date, modification,
 )
 from blm_ai_platform.platform_gateway.invocation import identifier
-from blm_ai_platform.platform_gateway.skill_models import skill, skill_audit, skill_role, skill_version
-from blm_ai_platform.shared.browser_auth import protect_browser_request, session_cookie_name
+from blm_ai_platform.platform_gateway.skill_models import skill, skill_audit, skill_version
+from blm_ai_platform.shared.browser_auth import protect_browser_request
 from blm_ai_platform.shared.context import get_request_context
 from blm_ai_platform.shared.errors import AppError
+from blm_ai_platform.shared.authorization import capable, require_capability,log_users,log_allowed
 
 router = APIRouter(prefix="/api/v1/skills", tags=["skills"], dependencies=[Depends(protect_browser_request)])
 
@@ -57,13 +58,8 @@ class SkillRolesInput(SkillVersionInput):
         return self
 
 
-def cookie(request):
-    return SecretStr(request.cookies.get(session_cookie_name(request.app.state.settings.environment), ""))
-
-
 def visible_to(actor):
-    return sa.true() if actor.admin else sa.exists(sa.select(skill_role.c.id).where(
-        common_filter(skill_role), skill_role.c.skill_id == skill.c.id, skill_role.c.role_id.in_(actor.role_ids)))
+    return sa.true() if capable(actor, "skill:read") else sa.false()
 
 
 async def require_skill(db, skill_id, *, version=None):
@@ -82,13 +78,8 @@ async def record_audit(db, request, actor, skill_id, action, details):
 
 
 async def tool_options(request):
-    result = await request.app.state.internal_client.business_mcp(cookie(request), "tools/list", {})
-    tools = result.get("tools") if isinstance(result, dict) else None
-    if not isinstance(tools, list) or len(tools) > 64 or any(not isinstance(item, dict)
-        or not isinstance(item.get("name"), str) or not isinstance(item.get("annotations"), dict)
-        or item["annotations"].get("readOnlyHint") is not True for item in tools):
-        raise AppError(502, "business_tool_response_invalid", "业务工具目录格式异常")
-    return [dict(name=item["name"], title=item.get("title", item["name"])) for item in tools]
+    from blm_ai_platform.mcp_gateway.business_api import api_tools
+    return [dict(name=t.name,title=t.title or t.name) for t in api_tools(request.app.state.settings)]
 
 
 async def check_tools(request, names):
@@ -101,8 +92,9 @@ async def check_tools(request, names):
 
 
 @router.get("/options", summary="管理员读取可选只读工具和启用角色")
-async def options(actor: Administrator, request: Request, include_tools: bool = True):
-    roles = await request.app.state.internal_client.get_skill_roles(cookie(request))
+async def options(actor: Employee, request: Request, include_tools: bool = True):
+    require_capability(actor, "skill:edit")
+    roles = []
     return dict(tools=await tool_options(request) if include_tools else [], roles=roles)
 
 
@@ -121,8 +113,9 @@ async def available(actor: Employee, db: Database, page: Page = 1,
 
 
 @router.get("", summary="管理员分页查看Skill草稿及发布状态")
-async def management(actor: Administrator, db: Database, page: Page = 1,
+async def management(actor: Employee, db: Database, page: Page = 1,
     query: Annotated[str, Query(max_length=100)] = ""):
+    require_capability(actor, "skill:read")
     conditions = [common_filter(skill)]
     if query.strip():
         conditions.append(skill.c.name.startswith(query.strip(), autoescape=True))
@@ -140,7 +133,8 @@ async def available_detail(skill_id: PathId, actor: Employee, db: Database):
 
 
 @router.post("", summary="管理员创建Skill草稿", status_code=201)
-async def create(body: SkillInput, actor: Administrator, db: Database, request: Request):
+async def create(body: SkillInput, actor: Employee, db: Database, request: Request):
+    require_capability(actor, "skill:edit")
     await check_tools(request, body.tools)
     skill_id = identifier()
     await db.execute(skill.insert().values(id=skill_id, **body.model_dump(), **author(actor)))
@@ -151,16 +145,17 @@ async def create(body: SkillInput, actor: Administrator, db: Database, request: 
 
 
 @router.get("/{skill_id}", summary="管理员查看草稿和角色授权")
-async def detail(skill_id: PathId, actor: Administrator, db: Database):
+async def detail(skill_id: PathId, actor: Employee, db: Database):
+    require_capability(actor, "skill:read")
     row = await require_skill(db, skill_id)
-    roles = (await db.scalars(sa.select(skill_role.c.role_id).where(common_filter(skill_role),
-        skill_role.c.skill_id == skill_id).order_by(skill_role.c.role_id))).all()
+    roles=[]
     return dict(id=str(row["id"]), **{key: row[key] for key in SkillInput.model_fields},
         status=row["status"], version=row["lock_version"], published_version=row["version_number"], role_ids=[str(value) for value in roles])
 
 
 @router.put("/{skill_id}", summary="管理员修改草稿，不改变已发布内容")
-async def edit(skill_id: PathId, body: SkillEditInput, actor: Administrator, db: Database, request: Request):
+async def edit(skill_id: PathId, body: SkillEditInput, actor: Employee, db: Database, request: Request):
+    require_capability(actor, "skill:edit")
     await check_tools(request, body.tools)
     row = await require_skill(db, skill_id, version=body.version)
     if body.code != row["code"]:
@@ -175,7 +170,8 @@ async def edit(skill_id: PathId, body: SkillEditInput, actor: Administrator, db:
 
 
 @router.post("/{skill_id}/publish", summary="管理员发布不可变版本并启用Skill")
-async def publish(skill_id: PathId, body: SkillVersionInput, actor: Administrator, db: Database, request: Request):
+async def publish(skill_id: PathId, body: SkillVersionInput, actor: Employee, db: Database, request: Request):
+    require_capability(actor, "skill:publish")
     row = await require_skill(db, skill_id, version=body.version)
     await check_tools(request, row["tools"] or [])
     # 种子草稿和在线编辑遵循相同的内容约束
@@ -194,7 +190,8 @@ async def publish(skill_id: PathId, body: SkillVersionInput, actor: Administrato
 
 
 @router.post("/{skill_id}/disable", summary="停用Skill，禁止新运行，保留历史版本和既有运行")
-async def disable(skill_id: PathId, body: SkillVersionInput, actor: Administrator, db: Database, request: Request):
+async def disable(skill_id: PathId, body: SkillVersionInput, actor: Employee, db: Database, request: Request):
+    require_capability(actor, "skill:publish")
     row = await require_skill(db, skill_id, version=body.version)
     await db.execute(skill.update().where(skill.c.id == skill_id).values(status=2, **modification(actor)))
     await record_audit(db, request, actor, skill_id, "skill:disable", dict(
@@ -204,33 +201,12 @@ async def disable(skill_id: PathId, body: SkillVersionInput, actor: Administrato
 
 
 @router.put("/{skill_id}/roles", summary="替换Skill使用角色，空列表仅管理员可使用")
-async def roles(skill_id: PathId, body: SkillRolesInput, actor: Administrator, db: Database, request: Request):
-    choices = await request.app.state.internal_client.get_skill_roles(cookie(request))
-    if set(body.role_ids) - {item["id"] for item in choices}:
-        raise AppError(422, "skill_role_invalid", "角色不存在或已停用")
-    await require_skill(db, skill_id, version=body.version)
-    previous_roles = sorted(str(value) for value in (await db.scalars(sa.select(skill_role.c.role_id).where(
-        common_filter(skill_role), skill_role.c.skill_id == skill_id))).all())
-    await db.execute(skill_role.update().where(common_filter(skill_role), skill_role.c.skill_id == skill_id)
-        .values(is_deleted=1, **modification(actor)))
-    for value in body.role_ids:
-        role_id = int(value)
-        existing = await db.scalar(sa.select(skill_role.c.id).where(skill_role.c.tenant_id == 0,
-            skill_role.c.skill_id == skill_id, skill_role.c.role_id == role_id))
-        if existing:
-            await db.execute(skill_role.update().where(skill_role.c.id == existing).values(is_deleted=0, **modification(actor)))
-        else:
-            await db.execute(skill_role.insert().values(id=identifier(), skill_id=skill_id, role_id=role_id, **author(actor)))
-    await db.execute(skill.update().where(skill.c.id == skill_id).values(**modification(actor)))
-    await record_audit(db, request, actor, skill_id, "skill:roles", dict(role_ids=body.role_ids,
-        changes=dict(role_ids=dict(before=previous_roles, after=sorted(body.role_ids)))
-            if previous_roles != sorted(body.role_ids) else {}))
-    await db.commit()
-    return dict(version=body.version + 1)
-
+async def roles(skill_id: PathId, body: SkillRolesInput, actor: Employee, db: Database, request: Request):
+    raise AppError(410, "skill_role_grants_retired", "Skill已改为模块动作授权，请到权限中心管理")
 
 @router.get("/{skill_id}/versions", summary="管理员分页查看不可变发布内容")
-async def versions(skill_id: PathId, actor: Administrator, db: Database, page: Page = 1):
+async def versions(skill_id: PathId, actor: Employee, db: Database, page: Page = 1):
+    require_capability(actor, "skill:read")
     await require_skill(db, skill_id)
     conditions = [common_filter(skill_version), skill_version.c.skill_id == skill_id]
     total = await db.scalar(sa.select(sa.func.count()).select_from(skill_version).where(*conditions))
@@ -241,19 +217,23 @@ async def versions(skill_id: PathId, actor: Administrator, db: Database, page: P
 
 
 @router.get("/{skill_id}/audits", summary="管理员分页查看Skill修改日志")
-async def audits(skill_id: PathId, actor: Administrator, db: Database, page: Page = 1):
+async def audits(skill_id: PathId, actor: Employee, db: Database, page: Page = 1):
+    require_capability(actor, "log:metadata:read")
     await require_skill(db, skill_id)
     conditions = [common_filter(skill_audit), skill_audit.c.skill_id == skill_id]
+    users=log_users(actor,"metadata")
+    if "*" not in users:conditions.append(skill_audit.c.create_user_id.in_([int(actor.id)]+[int(v) for v in users if v.isdigit()]))
     total = await db.scalar(sa.select(sa.func.count()).select_from(skill_audit).where(*conditions))
     rows = (await db.execute(sa.select(skill_audit).where(*conditions).order_by(skill_audit.c.create_date.desc(),
         skill_audit.c.id.desc()).offset((page - 1) * 20).limit(20))).mappings().all()
     return dict(items=[dict(id=str(row["id"]), action=row["action"], actor=row["create_user_name"],
-        created_at=iso_date(row["create_date"]), request_id=row["request_id"], details=row["details"]) for row in rows],
+        created_at=iso_date(row["create_date"]), request_id=row["request_id"], details=row["details"] if log_allowed(actor,"content",row["create_user_id"]) else {"redacted":True}) for row in rows],
         total=total, page=page, page_size=20)
 
 
 async def execution_skill(db, actor, skill_id):
     """提交运行时固定已发布内容，草稿编辑和后续发布不改变本次任务"""
+    require_capability(actor, "skill:read")
     await require_skill(db, skill_id)
     row = (await db.execute(sa.select(skill_version.c.snapshot).select_from(skill.join(skill_version,
         skill.c.published_version_id == skill_version.c.id)).where(common_filter(skill), skill.c.id == skill_id,
@@ -262,3 +242,12 @@ async def execution_skill(db, actor, skill_id):
     if not row:
         raise AppError(403, "skill_unavailable", "Skill未发布、已停用或无使用权限")
     return row
+
+
+@router.post("/{skill_id}/delete",summary="逻辑删除Skill，保留历史版本与运行快照")
+async def delete_skill(skill_id:PathId,body:SkillVersionInput,actor:Employee,db:Database,request:Request):
+    require_capability(actor,"skill:delete")
+    await require_skill(db,skill_id,version=body.version)
+    await db.execute(skill.update().where(skill.c.id==skill_id).values(status=2,is_deleted=1,**modification(actor)))
+    await record_audit(db,request,actor,skill_id,"skill:delete",{"logical_delete":True})
+    await db.commit();return {"status":"deleted"}

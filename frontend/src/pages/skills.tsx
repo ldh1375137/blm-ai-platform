@@ -5,13 +5,13 @@ import { Plus, RotateCcw, Search } from '@lucide/vue';
 import { useAuth } from '../auth';
 import { AccessPagination, shanghaiTime } from '../components/model-access';
 import { Badge, Button, ErrorNotice, Field, Modal, PageHeader, Panel } from '../components/ui';
-import { api } from '../lib/api';
+import { api, can } from '../lib/api';
 import type { SkillAudit, SkillContent, SkillDetail, SkillOptions, SkillSummary, SkillVersion } from '../lib/api';
 
 const emptyDraft = (): SkillContent => ({ code: '', name: '', description: '', instructions: '', tools: [], example: '' });
 const labels: Record<number, string> = { 0: '草稿', 1: '已发布', 2: '已停用' };
 const auditLabels: Record<string, string> = { 'skill:create': '创建', 'skill:edit': '编辑草稿',
-    'skill:publish': '发布', 'skill:disable': '停用', 'skill:roles': '角色授权' };
+    'skill:publish': '发布', 'skill:disable': '停用', 'skill:delete':'删除', 'skill:roles': '角色授权' };
 const fieldLabels: Record<string, string> = { code: 'Skill编码', name: 'Skill名称', description: '用途说明',
     instructions: '任务说明', tools: '允许工具', example: '使用示例', role_ids: '允许使用的角色ID',
     status: '状态', published_version: '发布版本' };
@@ -29,9 +29,9 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
     const items = ref<SkillSummary[]>([]), available = ref<SkillVersion[]>([]);
     const loading = ref(false), busy = ref(false), dialogLoading = ref(false);
     const error = shallowRef<unknown>(null), modalError = shallowRef<unknown>(null), notice = ref('');
-    const dialog = ref<'edit' | 'roles' | 'detail' | 'versions' | 'audits' | 'publish' | 'disable' | null>(null);
+    const dialog = ref<'edit' | 'detail' | 'versions' | 'audits' | 'publish' | 'disable' | 'delete' | null>(null);
     const selected = ref<SkillDetail | null>(null), draft = ref<SkillContent>(emptyDraft());
-    const options = ref<SkillOptions>({ tools: [], roles: [] }), roleIds = ref<string[]>([]);
+    const options = ref<SkillOptions>({ tools: [], roles: [] });
     const limitTools = ref(false), toolLoading = ref(false), toolsReady = ref(false), formReady = ref(false);
     const toolError = shallowRef<unknown>(null);
     const toolQuery = ref(''), toolPage = ref(1);
@@ -47,7 +47,7 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
 
     async function load() {
         controller?.abort(); const current = new AbortController(); controller = current;
-        if (props.manage && !auth.user?.admin) return;
+        if (props.manage && !can(auth.user,'skill:read')) return;
         loading.value = true; error.value = null; items.value = []; available.value = [];
         try {
             if (props.manage) {
@@ -108,19 +108,14 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
                 const result = await api.availableSkill(id, current.signal);
                 if (!current.signal.aborted) published.value = result;
             } else {
-                const [record, choices] = await Promise.all([
-                    id ? api.skillDetail(id, current.signal) : Promise.resolve(null),
-                    mode === 'roles' ? api.skillOptions(current.signal, false) : Promise.resolve(null),
-                ]);
+                const record=id ? await api.skillDetail(id,current.signal) : null;
                 if (current.signal.aborted) return;
                 selected.value = record;
                 if (record) {
                     draft.value = { code: record.code, name: record.name, description: record.description,
                         instructions: record.instructions, tools: [...record.tools], example: record.example };
-                    roleIds.value = [...record.role_ids];
                     limitTools.value = record.tools.length > 0;
-                } else roleIds.value = [];
-                if (choices) options.value = choices;
+                }
                 formReady.value = true;
                 if (mode === 'edit' && limitTools.value) void loadTools();
                 if (mode === 'versions' || mode === 'audits') await history();
@@ -138,8 +133,7 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
                 const body = { ...draft.value, tools: limitTools.value ? draft.value.tools : [] };
                 if (item) await api.editSkill(item.id, { ...body, version: item.version });
                 else await api.createSkill(body);
-            } else if (item && mode === 'roles') await api.skillRoles(item.id, item.version, roleIds.value);
-            else if (item && (mode === 'publish' || mode === 'disable')) await api.skillAction(item.id, mode, item.version);
+            } else if (item && (mode === 'publish' || mode === 'disable' || mode === 'delete')) await api.skillAction(item.id, mode, item.version);
             else return;
             if (alive) { close(); notice.value = '操作已完成。'; await load(); }
         } catch (failure) { if (alive) modalError.value = failure; }
@@ -151,9 +145,9 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
     </div>;
 
     return () => {
-        if (props.manage && !auth.user?.admin) return <ErrorNotice error="仅平台管理员可使用Skill管理。" />;
+        if (props.manage && !can(auth.user,'skill:read')) return <ErrorNotice error="没有Skill查看能力。" />;
         return <>
-            <PageHeader eyebrow="SKILLS" title="Skill管理" action={props.manage
+            <PageHeader eyebrow="SKILLS" title="Skill管理" action={can(auth.user,'skill:edit')
                 ? <Button onClick={() => void open('edit')}><Plus size={14} />创建Skill</Button> : undefined} />
             <ErrorNotice error={error.value} />{notice.value && <p role="status" class="mb-3 text-sm text-brand">{notice.value}</p>}
             <Panel><form class="system-filter-bar" onSubmit={search}>
@@ -169,12 +163,13 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
                     <td class="table-index">{(page.value - 1) * 20 + index + 1}</td><td>{item.name}</td><td>{item.code}</td><td>{item.description}</td>
                     <td>{item.published_version ? `v${item.published_version}` : '未发布'}</td>
                     <td class="table-action"><Badge tone={item.status === 1 ? 'success' : 'neutral'}>{labels[item.status]}</Badge></td>
-                    <td class="table-action"><div class="skill-row-actions"><Button variant="ghost" onClick={() => void open('edit', item.id)}>编辑</Button>
-                        <Button variant="ghost" onClick={() => void open('roles', item.id)}>授权</Button>
-                        <Button variant="ghost" onClick={() => void open('publish', item.id)}>发布</Button>
-                        <Button variant="ghost" disabled={item.status !== 1} onClick={() => void open('disable', item.id)}>停用</Button>
-                        <Button variant="ghost" onClick={() => void open('versions', item.id)}>版本</Button>
-                        <Button variant="ghost" onClick={() => void open('audits', item.id)}>日志</Button></div></td>
+                    <td class="table-action"><div class="skill-row-actions"><Button variant="ghost" onClick={() => void open('detail',item.id)}>详情</Button>
+                        {can(auth.user,'skill:edit') && <Button variant="ghost" onClick={() => void open('edit', item.id)}>编辑</Button>}
+                        <RouterLink to="/permissions" class="ui-button ui-button--ghost">权限</RouterLink>
+                        {can(auth.user,'skill:publish') && <Button variant="ghost" onClick={() => void open('publish', item.id)}>发布</Button>}
+                        {can(auth.user,'skill:publish') && <Button variant="ghost" disabled={item.status !== 1} onClick={() => void open('disable', item.id)}>停用</Button>}
+                        {can(auth.user,'skill:delete') && <Button variant="ghost" onClick={() => void open('delete', item.id)}>删除</Button>}<Button variant="ghost" onClick={() => void open('versions', item.id)}>版本</Button>
+                        {can(auth.user,'log:metadata:read') && <Button variant="ghost" onClick={() => void open('audits', item.id)}>日志</Button>}</div></td>
                 </tr>) : available.value.map((item, index) => <tr key={item.id}>
                     <td class="table-index">{(page.value - 1) * 20 + index + 1}</td><td>{item.name}</td><td>{item.code}</td><td>{item.description}</td><td>v{item.version}</td>
                     <td class="table-action"><Button variant="ghost" onClick={() => void open('detail', item.id)}>详情</Button>
@@ -184,17 +179,17 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
                 {loading.value ? '正在读取Skill…' : error.value ? '读取失败，请重试' : props.manage ? '暂无匹配Skill，可创建或调整查询条件' : '暂无可用Skill，请联系管理员发布并授权'}</p>}
                 <AccessPagination page={page.value} total={total.value} loading={loading.value} onPage={value => page.value = value} />
             </Panel>
-            {dialog.value && <Modal title={{ edit: selected.value ? '编辑Skill' : '创建Skill', roles: '使用授权', detail: 'Skill详情',
-                publish: '发布确认', disable: '停用确认', versions: '发布版本', audits: '修改日志' }[dialog.value]}
-                class={['skill-modal', (dialog.value === 'publish' || dialog.value === 'disable' || dialog.value === 'roles') && 'skill-modal--compact']}
+            {dialog.value && <Modal title={{ edit: selected.value ? '编辑Skill' : '创建Skill', detail: 'Skill详情',
+                publish: '发布确认', disable: '停用确认', delete:'删除确认', versions: '发布版本', audits: '修改日志' }[dialog.value]}
+                class={['skill-modal', (dialog.value === 'publish' || dialog.value === 'disable' || dialog.value === 'delete') && 'skill-modal--compact']}
                 busy={busy.value} error={modalError.value} onClose={close} v-slots={{ footer: () => <>
                     <Button type="button" variant="secondary" disabled={busy.value} onClick={close}>
-                        {['edit', 'roles', 'publish', 'disable'].includes(dialog.value || '') ? '取消' : '关闭'}</Button>
-                    {(dialog.value === 'edit' || dialog.value === 'roles') && <Button type="submit" form="skill-form" busy={busy.value}
+                        {['edit', 'publish', 'disable', 'delete'].includes(dialog.value || '') ? '取消' : '关闭'}</Button>
+                    {(dialog.value === 'edit') && <Button type="submit" form="skill-form" busy={busy.value}
                         disabled={!formReady.value || dialog.value === 'edit' && limitTools.value && (!toolsReady.value || !draft.value.tools.length)}>
-                        {dialog.value === 'edit' ? '保存草稿' : '保存授权'}</Button>}
-                    {(dialog.value === 'publish' || dialog.value === 'disable') && <Button type="button" busy={busy.value}
-                        disabled={!formReady.value || !selected.value} onClick={() => void submit()}>确认{dialog.value === 'publish' ? '发布' : '停用'}</Button>}
+                        保存草稿</Button>}
+                    {(dialog.value === 'publish' || dialog.value === 'disable' || dialog.value === 'delete') && <Button type="button" busy={busy.value}
+                        disabled={!formReady.value || !selected.value} onClick={() => void submit()}>确认{dialog.value === 'publish' ? '发布' : dialog.value === 'delete' ? '删除' : '停用'}</Button>}
                 </> }}>
                 {dialogLoading.value ? <p role="status">正在读取…</p> : modalError.value && !selected.value && !published.value && dialog.value !== 'edit' ? null
                 : dialog.value === 'edit' ? <form id="skill-form" onSubmit={event => void submit(event)}><fieldset disabled={busy.value || !formReady.value} class="skill-form-grid">
@@ -230,20 +225,11 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
                         <AccessPagination page={toolPage.value} total={filteredTools.value.length} loading={toolLoading.value} onPage={value => toolPage.value = value} />
                     </div>}</div></details>
                     <p class="skill-full-row text-sm text-muted">保存草稿后，发布生效。</p>
-                </fieldset></form> : dialog.value === 'roles' ? <form id="skill-form" onSubmit={event => void submit(event)} class="skill-dialog-content">
-                    <p class="skill-dialog-name">{selected.value?.name}</p>
-                    <fieldset disabled={busy.value || !formReady.value}><legend class="ui-field-label">允许使用的角色</legend><div class="skill-choice-list">{options.value.roles.map(role =>
-                        <label key={role.id} class="skill-choice"><input type="checkbox" checked={roleIds.value.includes(role.id)}
-                            onChange={event => roleIds.value = (event.target as HTMLInputElement).checked ? [...roleIds.value, role.id] : roleIds.value.filter(id => id !== role.id)} /><span>{role.name}</span></label>)}
-                        {roleIds.value.filter(id => !options.value.roles.some(role => role.id === id)).map(id => <label key={id} class="skill-choice">
-                            <input type="checkbox" checked onChange={() => roleIds.value = roleIds.value.filter(value => value !== id)} /><span>已停用角色<small>{id}，可取消授权</small></span>
-                        </label>)}</div></fieldset>
-                    <p class="text-sm text-muted">未选角色时仅管理员可用；保存后立即生效。</p>
-                </form> : dialog.value === 'detail' ? published.value && <>{contentView(published.value)}<p class="mt-3 text-sm">当前发布：v{published.value.version}</p>
+                </fieldset></form> : dialog.value === 'detail' ? selected.value ? contentView(selected.value) : published.value && <>{contentView(published.value)}<p class="mt-3 text-sm">当前发布：v{published.value.version}</p>
                     <RouterLink class="ui-button ui-button--primary mt-4" to={{ path: '/chat', query: { skill: published.value.id } }}>使用此Skill</RouterLink></>
-                : dialog.value === 'publish' || dialog.value === 'disable' ? <div class="skill-dialog-content">
+                : dialog.value === 'publish' || dialog.value === 'disable' || dialog.value === 'delete' ? <div class="skill-dialog-content">
                     <p class="skill-dialog-name">{selected.value?.name}</p>
-                    <p>{dialog.value === 'publish' ? `发布为 v${(selected.value?.published_version ?? 0) + 1}，供已授权角色使用。` : '停用后不再接受新运行。'}</p>
+                    <p>{dialog.value === 'publish' ? `发布为 v${(selected.value?.published_version ?? 0) + 1}，供具有Skill读取能力的用户使用。` : dialog.value === 'delete' ? '删除后从管理目录移除，不再接受新运行。' : '停用后不再接受新运行。'}</p>
                     {dialog.value === 'publish' && <p class="text-sm text-muted">工具范围：{selected.value?.tools.length ? `限定 ${selected.value.tools.length} 个工具` : '继承用户可用工具'}</p>}
                     <p class="text-sm text-muted">{dialog.value === 'publish' ? '历史发布版本保留。' : '历史记录及已提交运行保留。'}</p>
                 </div> : <div class="grid gap-3 text-sm">
@@ -273,5 +259,5 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
 
 export const SkillsPage = defineComponent(() => {
     const auth = useAuth();
-    return () => <SkillSection key={String(!!auth.user?.admin)} manage={!!auth.user?.admin} />;
+    return () => <SkillSection key={String(!!can(auth.user,'skill:read'))} manage={!!can(auth.user,'skill:read')} />;
 });

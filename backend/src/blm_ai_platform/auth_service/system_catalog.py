@@ -38,8 +38,8 @@ DEFAULT_MENUS = [
     (207, 20, "员工密钥", "/employee-keys", "key", 2, 70),
     (301, 30, "用户管理", "/accounts", "users", 2, 10),
     (302, 30, "部门管理", "/organization", "building", 2, 20),
-    (303, 30, "角色管理", "/roles", "shield", 2, 30),
-    (304, 30, "菜单管理", "/menus", "menu", 2, 40),
+    (303, 70, "角色管理", "/roles", "shield", 2, 10),
+    (304, 70, "菜单管理", "/menus", "menu", 2, 20),
     (305, 30, "字典管理", "/dictionaries", "book", 2, 50),
     (306, 30, "操作审计", "/identity-audits", "audit", 2, 60),
     (307, 30, "服务监控", "/services", "activity", 2, 70),
@@ -51,4 +51,41 @@ DEFAULT_MENUS = [
     (602, 60, "管理审计", "/mcp/audits", "audit", 2, 30),
     (603, 60, "调用记录", "/mcp/calls", "clipboard", 2, 40),
     (106, 10, "Skill管理", "/skills", "book", 2, 25),
+    (70, 0, "权限管理", "", "shield", 1, 31),
+    (80, 0, "集成管理", "", "plug", 1, 32),
+    (310, 70, "权限中心", "/permissions", "shield", 2, 30),
+    (311, 80, "业务连接", "/connections", "plug", 2, 10),
+    (312, 80, "应用接入", "/client-applications", "boxes", 2, 20),
 ]
+
+# 固定动作目录；通配仅覆盖能力，不覆盖资源、凭据和业务范围
+PERMISSIONS.update({
+    "business:identity:manage":"管理业务账号绑定",
+    "*": "全局能力（高权限）", "access:manage": "管理资源访问", "permission:grant": "授予个人权限",
+    "admin:delegation:manage": "管理委派", "admin:approval:decide": "审批授权",
+    "model:read": "查看模型配置", "model:edit": "编辑模型配置", "model:publish": "发布模型",
+    "model:subscription:review": "审批模型订阅", "budget:manage": "管理预算", "cost:read": "查看费用",
+    "skill:read": "查看Skill", "skill:edit": "编辑Skill", "skill:publish": "发布Skill", "skill:delete": "删除Skill",
+    "mcp:read": "查看MCP配置", "mcp:edit": "编辑MCP配置", "mcp:publish": "发布MCP工具",
+    "connector:read": "查看连接", "connector:edit": "维护连接", "credential:use": "使用凭据",
+    "credential:create": "新增凭据", "credential:update": "更新凭据", "credential:delete": "删除凭据",
+    "app:create": "创建应用", "app:read": "查看应用", "app:edit": "维护应用", "key:manage": "管理密钥",
+    "log:metadata:read": "查看运行元数据", "log:content:read": "查看运行正文", "log:export": "导出日志",
+    "trace:config": "维护追踪配置",
+})
+for domain, actions in {"agent": ["create","read","edit","run","publish"],
+    "flow": ["create","read","edit","run","publish","resume","cancel"],
+    "kb": ["create","read","edit","upload","download"]}.items():
+    PERMISSIONS.update({domain+":"+action: domain+" / "+action for action in actions})
+ROUTES.update({"/permissions": "", "/connections": "connector:read", "/client-applications": "app:read"})
+
+ROUTES.update({"/skills":"skill:read", "/skills/manage":"skill:edit", "/models":"model:read",
+    "/model-publishing":"model:publish", "/approvals":"model:subscription:review",
+    "/employee-keys":"key:manage", "/budget-settings":"budget:manage", "/invocation-settings":"cost:read",
+    "/mcp/servers":"mcp:read", "/mcp/audits":"log:metadata:read"})
+import json
+from pathlib import Path
+for tool in json.loads((Path(__file__).resolve().parents[3]/"config/business-tools.test.json").read_text(encoding="utf-8")):
+    PERMISSIONS["tool:"+tool["name"]+":call"] = "调用工具："+tool.get("title",tool["name"])
+for domain in {k.split(":",1)[0] for k in list(PERMISSIONS) if ":" in k}:
+    PERMISSIONS[domain+":*"] = domain+"全部能力（不包含对象授权）"

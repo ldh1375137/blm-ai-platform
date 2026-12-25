@@ -7,6 +7,7 @@ from pydantic import SecretStr
 
 from blm_ai_platform.shared.browser_auth import BrowserPrincipal, session_cookie_name
 from blm_ai_platform.shared.errors import AppError
+from blm_ai_platform.shared.authorization import require_capability
 
 async def require_browser_principal(request: Request) -> BrowserPrincipal:
     """由认证服务实时复核员工会话，网关不直接读取认证表"""
@@ -19,6 +20,18 @@ async def require_browser_principal(request: Request) -> BrowserPrincipal:
 async def require_model_admin(request: Request) -> BrowserPrincipal:
     """由认证服务实时复核管理员身份，网关不直接读取认证表"""
     principal = await require_browser_principal(request)
-    if not principal.admin:
-        raise AppError(403, "model_admin_required", "仅平台管理员可管理模型、使用审批与授权")
+    path = request.url.path
+    if "model-applications" in path or "model-grants" in path:
+        code = "model:subscription:review"
+    elif "budget" in path or "prices" in path or "reconcile" in path:
+        code = "budget:manage"
+    elif "model-usage" in path:
+        code = "cost:read"
+    elif "virtual-key" in path:
+        code = "key:manage"
+    elif "publish" in path or "model-products" in path and request.method != "GET":
+        code = "model:publish"
+    else:
+        code = "model:read" if request.method == "GET" else "model:edit"
+    require_capability(principal, code)
     return principal

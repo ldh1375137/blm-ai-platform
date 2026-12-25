@@ -17,6 +17,7 @@ from blm_ai_platform.shared.browser_auth import BrowserPrincipal, protect_browse
 from blm_ai_platform.shared.context import get_request_context
 from blm_ai_platform.shared.db.dependencies import get_db_session
 from blm_ai_platform.shared.errors import AppError
+from blm_ai_platform.shared.authorization import require_capability
 
 
 ProviderName = Literal["deepseek", "qwen"]
@@ -159,6 +160,7 @@ async def update_provider(
     if body.api_key is not None or row["base_url"] != base_url:
         changes.update(credential_status=0, checked_at=sa.text("'1970-01-01 00:00:00'"))
     if body.api_key is not None:
+        require_capability(actor,"credential:update")
         ciphertext = encrypt_credential(request.app.state.settings.model_credentials_master_key, body.api_key)
         credential_id = await session.scalar(sa.select(model_credential.c.id).where(
             model_credential.c.provider_id == row["id"], model_credential.c.tenant_id == 0,
@@ -220,38 +222,7 @@ async def update_resource(
 async def debug_chat(
     provider: ProviderName, body: ChatInput, actor: ModelAdmin, session: Database, request: Request,
 ) -> ChatResult:
-    row = await load_provider(session, provider)
-    if row["status"] != 1:
-        raise AppError(409, "model_provider_disabled", "该厂商已停用")
-    resource = (await session.execute(sa.select(model_resource).where(
-        model_resource.c.provider_id == row["id"], model_resource.c.model_code == body.model,
-        model_resource.c.tenant_id == 0, model_resource.c.is_deleted == 0, model_resource.c.status == 1,
-    ))).mappings().one_or_none()
-    if resource is None:
-        raise AppError(422, "model_resource_disabled", "所选模型未登记或已停用，请刷新配置")
-    if body.max_tokens > resource["debug_max_tokens"] or resource["thinking_mode"] != 2:
-        raise AppError(422, "model_debug_limit", "请求超出当前模型调试上限或思考配置不受支持")
-    credential = (await session.execute(sa.select(model_credential.c.ciphertext, model_credential.c.encryption_version)
-        .where(model_credential.c.provider_id == row["id"], model_credential.c.tenant_id == 0,
-               model_credential.c.is_deleted == 0, model_credential.c.status == 1))).mappings().one_or_none()
-    if credential is None or not credential["ciphertext"]:
-        raise AppError(503, "model_credential_missing", "厂商凭据未配置")
-    config = ProviderConnection(
-        provider=provider, provider_id=row["id"], version=row["lock_version"], base_url=row["base_url"],
-        timeout_seconds=row["timeout_seconds"], api_key=decrypt_credential(
-            request.app.state.settings.model_credentials_master_key,
-            credential["ciphertext"], credential["encryption_version"],
-        ),
-    )
-    await session.rollback()
-    try:
-        result = await request.app.state.model_client.complete(config, body.model, body.prompt, body.max_tokens)
-    except AppError as error:
-        status = 2 if error.code == "model_auth_failed" else 3
-        await record_check(session, config, status)
-        raise
-    await record_check(session, config, 1)
-    return result
+    raise AppError(410,"unmetered_debug_retired","厂商直连调试已关闭，请使用已发布逻辑模型的Chat或个人Key，统一校验权限与预算")
 
 
 async def record_check(session: AsyncSession, config: ProviderConnection, status: int) -> None:

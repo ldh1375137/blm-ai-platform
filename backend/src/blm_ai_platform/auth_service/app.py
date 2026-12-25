@@ -1,5 +1,6 @@
 """认证服务的独立 ASGI 应用入口"""
 
+from blm_ai_platform.auth_service.governance import router as governance_router
 from blm_ai_platform.auth_service.routes import router
 from blm_ai_platform.auth_service.feishu import router as feishu_router
 from blm_ai_platform.auth_service.feishu_qr import router as qr_router
@@ -22,3 +23,5 @@ app.include_router(internal_router)
 app.include_router(principal_router)
 app.include_router(management_router)
 app.include_router(system_router)
+
+app.include_router(governance_router)

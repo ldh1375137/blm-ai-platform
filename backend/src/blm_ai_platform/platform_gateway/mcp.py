@@ -14,6 +14,7 @@ from blm_ai_platform.platform_gateway.admin import require_browser_principal
 from blm_ai_platform.shared.browser_auth import BrowserPrincipal, protect_browser_request, session_cookie_name
 from blm_ai_platform.shared.context import get_request_context
 from blm_ai_platform.shared.errors import AppError
+from blm_ai_platform.shared.authorization import require_capability
 from blm_ai_platform.shared.service_auth import ServiceClaims, issue_service_token, require_service_scope
 
 router = APIRouter(tags=["mcp-entry"])
@@ -32,8 +33,7 @@ async def mcp_target_principal(user_id: int, request: Request,
     if claims.iss != "mcp-gateway" or not 0 < user_id < 2**63:
         raise AppError(403, "mcp_caller_denied", "MCP主体复核请求无效")
     actor = await require_browser_principal(request)
-    if not actor.admin:
-        raise AppError(403, "mcp_admin_required", "仅平台管理员可管理业务数据绑定")
+    require_capability(actor,"business:identity:manage")
     cookie = request.cookies.get(session_cookie_name(request.app.state.settings.environment), "")
     return await request.app.state.internal_client.get_browser_principal(SecretStr(cookie), user_id)
 
@@ -82,6 +82,12 @@ async def forward(resource: str, request: Request, actor: Annotated[BrowserPrinc
                     data = json.loads(result)
                 except (ValueError, RecursionError):
                     raise AppError(502, "mcp_response_invalid", "MCP内部响应格式无效") from None
+                if resource=="servers" and request.method=="POST" and response.status_code==200:
+                    auth_url=str(settings.internal_targets["auth-service"].url).rstrip("/")+"/api/v1/permissions/resources/mcp-server"
+                    registration=await request.app.state.internal_client.client.post(auth_url,
+                        headers={"Cookie":headers["Cookie"],"X-Requested-With":"XMLHttpRequest"},json={"server_id":int(data["id"])},timeout=10)
+                    if registration.status_code!=200:
+                        raise AppError(409,"resource_registration_pending","服务已保存，权限目录登记未成功，请在权限中心补登记该服务ID")
                 return JSONResponse(data, status_code=response.status_code, headers={"Cache-Control": "no-store"})
     except (httpx.RequestError, TimeoutError):
         raise AppError(503, "mcp_service_unavailable", "MCP服务暂不可用；请先核对调用记录，不自动重试") from None
