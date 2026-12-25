@@ -16,6 +16,12 @@ BLM AI Platform 是一款面向企业的统一 AI 中台，融合大模型、业
 | 数据与迁移 | MySQL、Redis、SQLAlchemy、asyncmy、Alembic |
 | 依赖管理 | uv、npm |
 
+## 整体架构
+
+![BLM AI Platform 整体架构图](整体架构图-超清.png)
+
+图中包含后续规划，当前实现范围见核心功能，第二期及后续规划见[第二期技术方案](第二期技术方案.html)。
+
 ## 项目结构
 
 ```text
