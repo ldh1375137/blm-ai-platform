@@ -98,18 +98,21 @@ def find_source(who, request_id):
 async def setup(engine):
     async with AsyncSession(engine) as db, db.begin():
         await db.execute(auth_role.insert().values(id=ROLE_ID,name='权限验收角色 '+RUN,code='verify-'+RUN,status=1,create_user_name='local-permission-verification'))
-        for label in ('member','peer','operator'):
+        for label in ('member','peer','operator','inactive','disabled'):
             password=secrets.token_urlsafe(28)
             username='verify_'+label+'_'+RUN
             ident=await insert_local_account(db,username,'权限验收 '+label,hash_password(password),actor_name='local-permission-verification')
             USERS[label]=str(ident)
-            CREDS[label]=dict(username=username,password=password)
-    print('Created 3 isolated local verification identities',flush=True)
+            if label in ('inactive','disabled'):
+                await db.execute(platform_user.update().where(platform_user.c.id==ident).values(status=2 if label=='inactive' else 0))
+            else:
+                CREDS[label]=dict(username=username,password=password)
+    print('Created 5 isolated local verification identities',flush=True)
 
 
 async def cleanup(engine):
     # 仅停用本次新增身份及其测试资源，保留申请与修改日志
-    ids=[int(USERS[label]) for label in ('member','peer','operator') if label in USERS]
+    ids=[int(USERS[label]) for label in ('member','peer','operator','inactive','disabled') if label in USERS]
     async with engine.begin() as db:
         await db.execute(auth_role.update().where(auth_role.c.id==ROLE_ID,auth_role.c.code=='verify-'+RUN).values(status=0,is_deleted=1))
         for table in (platform_user,local_credential):
@@ -144,7 +147,7 @@ async def cleanup(engine):
 
 async def database_checks(engine):
     async with engine.connect() as db:
-        ids=[int(USERS[label]) for label in ('member','peer','operator')]
+        ids=[int(USERS[label]) for label in ('member','peer','operator','inactive','disabled')]
         parameters=dict(('u'+str(i),v) for i,v in enumerate(ids))
         placeholders=','.join(':'+v for v in parameters)
         attempts=await db.scalar(sa.text('SELECT COUNT(*) FROM fn_model_usage_attempt WHERE user_id IN ('+placeholders+')'),parameters)
@@ -184,6 +187,16 @@ def run_checks():
     check('普通账号无管理员菜单',[v['path'] for v in ordinary if v['path'] in ['/roles','/menus','/client-applications','/connections']]==[])
     users=call('member','GET','/api/v1/users',name='普通账号人员数据范围')
     check('普通账号仅能读取本人',len(users['items'])==1 and users['items'][0]['id']==USERS['member'])
+    actual_users=call('admin','GET','/api/v1/users',name='管理员读取用户管理当前页')
+    binding_path='/api/v1/mcp/business/bindings'
+    actual_bindings=call('admin','GET',binding_path,params=[('user_ids',v['id']) for v in actual_users['items']],name='真实用户页包含未激活人员仍可读取绑定')
+    check('当前页每名用户均返回绑定摘要',{v['user_id'] for v in actual_bindings['items']}=={v['id'] for v in actual_users['items']})
+    fixture_ids=[USERS[label] for label in ('member','peer','operator','inactive','disabled')]
+    mixed=call('admin','GET',binding_path,params=[('user_ids',v) for v in fixture_ids],name='启用未激活停用人员混合批量读取绑定')
+    check('混合状态人员均返回绑定摘要',{v['user_id'] for v in mixed['items']}==set(fixture_ids))
+    call('member','GET',binding_path,403,params={'user_ids':USERS['peer']},name='无绑定管理能力不能读取他人绑定')
+    call('admin','GET',binding_path,403,'binding_user_scope_denied',params={'user_ids':str(2**63-1)},name='不存在人员不能读取绑定')
+    call('admin','GET',binding_path,422,'business_user_id_invalid',params={'user_ids':str(2**63)},name='超出ID范围在绑定读取前拒绝')
     for path in ['/api/v1/system/menus',PREFIX+'/applications',PREFIX+'/connections',PREFIX+'/requests?pending=true',PREFIX+'/logs','/api/v1/skills','/api/v1/admin/model-usage','/api/v1/admin/model-products']:
         call('member','GET',path,403,name='普通账号直连接口拒绝 '+path)
     call('member','GET',PREFIX+'/grants?target_user_id='+USERS['peer'],403,name='不能查看其他员工授权')
@@ -321,6 +334,9 @@ def run_checks():
     rpc_result=call('member','POST','/api/v1/mcp/business/mcp',name='平台授权完整仍需本人业务身份',json=rpc)
     check('未绑定业务账号不返回业务事实',rpc_result.get('result',{}).get('isError') is True)
     # 两位管理员相互独立，受控委派只包含member，不触及现有业务账号
+    grant('operator','business:identity:manage')
+    call('operator','GET',binding_path,params={'user_ids':USERS['operator']},name='有绑定管理能力可读取范围内本人摘要')
+    call('operator','GET',binding_path,403,'binding_user_scope_denied',params={'user_ids':USERS['peer']},name='有管理能力仍不能读取范围外员工绑定')
     for capability in ['admin:approval:decide','permission:grant','access:manage']:
         grant('operator',capability)
     self_request,_=apply('operator','permission',{'permission':'app:read'},name='管理员提交本人权限申请')

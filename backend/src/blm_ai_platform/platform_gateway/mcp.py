@@ -8,7 +8,7 @@ from typing import Annotated
 import httpx
 from fastapi import APIRouter, Depends, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import SecretStr
+from pydantic import BaseModel, Field, SecretStr
 
 from blm_ai_platform.platform_gateway.admin import require_browser_principal
 from blm_ai_platform.shared.browser_auth import BrowserPrincipal, protect_browser_request, session_cookie_name
@@ -18,6 +18,29 @@ from blm_ai_platform.shared.authorization import require_capability
 from blm_ai_platform.shared.service_auth import ServiceClaims, issue_service_token, require_service_scope
 
 router = APIRouter(tags=["mcp-entry"])
+
+
+class BindingUsersInput(BaseModel):
+    """绑定列表当前页的中台用户ID"""
+
+    user_ids: list[Annotated[int, Field(gt=0, le=2**63 - 1)]] = Field(min_length=1, max_length=100)
+
+
+@router.post("/internal/v1/mcp/binding-users/check", status_code=204,
+    summary="仅供MCP绑定列表核对人员可见范围，允许查看未激活或停用人员")
+async def check_binding_users(body: BindingUsersInput, request: Request,
+    claims: Annotated[ServiceClaims, Depends(require_service_scope("mcp:principal:inspect"))]):
+    if claims.iss != "mcp-gateway":
+        raise AppError(403, "mcp_caller_denied", "仅MCP服务可核对绑定列表人员")
+    actor = await require_browser_principal(request)
+    require_capability(actor, "business:identity:manage")
+    cookie = SecretStr(request.cookies.get(session_cookie_name(request.app.state.settings.environment), ""))
+    for offset in range(0, len(body.user_ids), 20):
+        user_ids = body.user_ids[offset:offset + 20]
+        visible = await request.app.state.internal_client.get_usage_user_names(cookie, user_ids)
+        if set(visible) != {str(user_id) for user_id in user_ids}:
+            raise AppError(403, "binding_user_scope_denied", "目标员工不存在或不在可见范围")
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/internal/v1/mcp/principal", summary="仅向MCP服务复核当前浏览器身份，不信任客户端主体字段")

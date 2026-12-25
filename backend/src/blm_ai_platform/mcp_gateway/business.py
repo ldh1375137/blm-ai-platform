@@ -113,9 +113,10 @@ async def account_scope(account_id: PathId, actor: Actor, request: Request):
 async def bindings(actor: Actor, db: Database, request: Request,
     user_ids: Annotated[list[ResourceId], Query(min_length=1, max_length=100)]):
     require_capability(actor,"business:identity:manage")
-    for uid in user_ids:await target_principal(request,int(uid))
     if any(int(value) >= 2**63 for value in user_ids):
         raise AppError(422, "business_user_id_invalid", "中台用户ID超出范围")
+    cookie = request.cookies.get(session_cookie_name(request.app.state.settings.environment), "")
+    await request.app.state.internal_client.check_mcp_binding_users(SecretStr(cookie), [int(value) for value in user_ids])
     _, digest = source_settings(request.app.state.settings)
     rows = (await db.execute(sa.select(business_scope).where(common_filter(business_scope),
         business_scope.c.id.in_([int(value) for value in user_ids])))).mappings().all()

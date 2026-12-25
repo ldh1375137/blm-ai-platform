@@ -230,6 +230,28 @@ class InternalServiceClient:
         except ValidationError:
             raise AppError(502, "invalid_identity_response", "主体复核返回格式异常") from None
 
+    async def check_mcp_binding_users(self, session_cookie: SecretStr, user_ids: list[int]) -> None:
+        """通过平台校验绑定列表人员范围，不签发可执行主体或放宽账号状态要求"""
+        target = "platform-gateway"
+        token = issue_service_token(self.settings, target, frozenset({"mcp:principal:inspect"}))
+        url = str(self.settings.internal_targets[target].url).rstrip("/") + "/internal/v1/mcp/binding-users/check"
+        headers = {"Authorization": f"Bearer {token}",
+                   "Cookie": f"{session_cookie_name(self.settings.environment)}={session_cookie.get_secret_value()}"}
+        context = request_context.get()
+        if context:
+            headers.update({"X-Request-ID": context.request_id, "X-Trace-ID": context.trace_id})
+        try:
+            async with asyncio.timeout(self.settings.internal_timeout_seconds):
+                response = await self.client.post(url, headers=headers, json={"user_ids": user_ids}, follow_redirects=False)
+        except (httpx.RequestError, TimeoutError):
+            raise AppError(503, "identity_service_unavailable", "绑定列表人员范围暂时无法复核") from None
+        if response.status_code == 401:
+            raise AppError(401, "login_required", "当前会话失效，请重新登录")
+        if response.status_code == 403:
+            raise AppError(403, "binding_user_scope_denied", "没有查看目标员工业务绑定的权限")
+        if response.status_code != 204:
+            raise AppError(503, "identity_service_unavailable", "绑定列表人员范围复核失败")
+
     async def business_mcp(self, session_cookie: SecretStr, method: str, params: dict) -> dict:
         """从固定受认证MCP地址发现和执行工具，业务API地址及凭据不进入模型上下文"""
         token = issue_service_token(self.settings, "mcp-gateway", frozenset({"mcp:gateway"}))
