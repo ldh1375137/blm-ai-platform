@@ -18,9 +18,25 @@ BLM AI Platform 是一款面向企业的统一 AI 中台，融合大模型、业
 
 ## 整体架构
 
-![BLM AI Platform 整体架构图（含规划能力）](./architecture.png)
+```mermaid
+flowchart TB
+    entry["使用入口<br/>中台 Web / Chat · 飞书 / 业务应用 · 外部 AI 客户端"]
+    gateway["统一接入网关<br/>身份认证 · 应用鉴权 · 限流 · 协议适配"]
+    apps["业务应用<br/>海外仓退件处理 Agent · 出入库履约与异常分析 Agent<br/>企业知识问答"]
+    core["AI 中台核心能力<br/>Agent / 工作流引擎 · 模型网关 · MCP 工具网关<br/>人工介入与恢复 · 配置与发布 · 数据分析服务"]
+    resources["依赖服务与业务资源<br/>云端 / 内部模型 · 独立 RAG 知识服务 · AMS / WMS / OMS"]
+    infra["基础设施<br/>MySQL · Redis · 对象存储 · 全文索引 / 向量索引"]
+    governance["统一治理（贯穿所有层）<br/>身份与权限 · 业务安全 · 预算与成本 · 质量与运维"]
 
-[查看完整架构图](./architecture.png)
+    entry --> gateway --> apps --> core --> resources --> infra
+
+    classDef layer fill:#f8fafc,stroke:#cbd5e1,color:#1e293b;
+    classDef governance fill:#eff6ff,stroke:#93c5fd,color:#1e293b;
+    class entry,gateway,apps,core,resources,infra layer;
+    class governance governance;
+```
+
+箭头表示层级依赖；统一治理贯穿所有层。RAG 独立建设，实时业务数据通过授权工具获取，业务系统保留最终业务规则。
 
 图中包含后续规划，当前实现范围见核心功能，第二期及后续规划见[第二期技术方案](第二期技术方案.html)。
 
