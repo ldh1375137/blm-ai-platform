@@ -1,6 +1,6 @@
 import { computed, defineComponent, ref, toRefs } from 'vue';
 import { LockKeyhole } from '@lucide/vue';
-import { useRoute, useRouter } from 'vue-router';
+import { useRoute } from 'vue-router';
 import { Redirect } from '../components/redirect';
 import { useAuth } from '../auth';
 import { Brand } from '../components/brand';
@@ -9,18 +9,12 @@ import { FeishuQrLogin } from '../components/feishu-qr-login';
 
 export const LoginPage = defineComponent(() => {
     const { user, loading, signIn: localSignIn } = toRefs(useAuth());
-    const router = useRouter();
     const route = useRoute();
     const pending = ref(false);
     const qrOpen = ref(false);
     const username = ref(import.meta.env.DEV ? import.meta.env.VITE_DEV_LOGIN_USERNAME ?? '' : '');
     const password = ref(import.meta.env.DEV ? import.meta.env.VITE_DEV_LOGIN_PASSWORD ?? '' : '');
     const error = ref<unknown>(null);
-    const destination = computed(() => {
-        const from = router.options.history.state?.from;
-        return typeof from === 'string' && from.startsWith('/') && !from.startsWith('//') && from !== '/login'
-            && router.resolve(from).matched.length ? from : '/';
-    });
     const callbackError = computed(() => {
         const messages: Record<string, string> = {
             feishu_permission_denied: '飞书应用尚未开通通讯录读取权限，请联系管理员开通并发布生效。你仍可使用原有账号密码登录。',
@@ -46,12 +40,12 @@ export const LoginPage = defineComponent(() => {
         finally { password.value = ''; pending.value = false; }
     }
     return () => {
-        if (user.value) return <Redirect to={destination.value} />;
+        if (user.value) return <Redirect to="/" />;
         return <div class="login-page">
             <header class="login-header"><Brand /></header>
             <main class="login-card">
                 <h1>登录 AI 中台</h1><p>使用员工账号或企业飞书身份登录</p>
-                {qrOpen.value ? <FeishuQrLogin returnTo={destination.value} />
+                {qrOpen.value ? <FeishuQrLogin returnTo="/" />
                     : <form onSubmit={event => void submit(event)} class="space-y-4" aria-label="本地账号登录">
                     <Field label="员工账号" name="username" value={username.value} onInput={event => username.value = (event.target as HTMLInputElement).value}
                         autocomplete="username" autocapitalize="none" spellcheck={false} required minlength={3} maxlength={64}

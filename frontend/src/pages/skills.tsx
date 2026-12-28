@@ -23,7 +23,7 @@ const logValue = (field: string, value: unknown): string => {
     return String(value) || '空';
 };
 
-const SkillSection = defineComponent((props: { manage: boolean }) => {
+const SkillSection = defineComponent((props: { manage: boolean; section?:'config'|'release'|'audits' }) => {
     const auth = useAuth();
     const page = ref(1), total = ref(0), name = ref(''), query = ref('');
     const items = ref<SkillSummary[]>([]), available = ref<SkillVersion[]>([]);
@@ -147,7 +147,7 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
     return () => {
         if (props.manage && !can(auth.user,'skill:read')) return <ErrorNotice error="没有Skill查看能力。" />;
         return <>
-            <PageHeader eyebrow="SKILLS" title="Skill管理" action={can(auth.user,'skill:edit')
+            <PageHeader eyebrow="SKILLS" title={{config:'Skill配置',release:'版本与发布',audits:'操作日志'}[props.section||'config']} action={(!props.section||props.section==='config')&&can(auth.user,'skill:edit')
                 ? <Button onClick={() => void open('edit')}><Plus size={14} />创建Skill</Button> : undefined} />
             <ErrorNotice error={error.value} />{notice.value && <p role="status" class="mb-3 text-sm text-brand">{notice.value}</p>}
             <Panel><form class="system-filter-bar" onSubmit={search}>
@@ -164,16 +164,20 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
                     <td>{item.published_version ? `v${item.published_version}` : '未发布'}</td>
                     <td class="table-action"><Badge tone={item.status === 1 ? 'success' : 'neutral'}>{labels[item.status]}</Badge></td>
                     <td class="table-action"><div class="skill-row-actions"><Button variant="ghost" onClick={() => void open('detail',item.id)}>详情</Button>
+                        {(!props.section||props.section==='config')&&<>
                         {can(auth.user,'skill:edit') && <Button variant="ghost" onClick={() => void open('edit', item.id)}>编辑</Button>}
                         <RouterLink to="/permissions" class="ui-button ui-button--ghost">权限</RouterLink>
+                        {can(auth.user,'skill:delete') && <Button variant="ghost" onClick={() => void open('delete', item.id)}>删除</Button>}
+                        </>}
+                        {props.section==='release'&&<>
                         {can(auth.user,'skill:publish') && <Button variant="ghost" onClick={() => void open('publish', item.id)}>发布</Button>}
                         {can(auth.user,'skill:publish') && <Button variant="ghost" disabled={item.status !== 1} onClick={() => void open('disable', item.id)}>停用</Button>}
-                        {can(auth.user,'skill:delete') && <Button variant="ghost" onClick={() => void open('delete', item.id)}>删除</Button>}<Button variant="ghost" onClick={() => void open('versions', item.id)}>版本</Button>
-                        {can(auth.user,'log:metadata:read') && <Button variant="ghost" onClick={() => void open('audits', item.id)}>日志</Button>}</div></td>
+                        <Button variant="ghost" onClick={() => void open('versions', item.id)}>版本</Button></>}
+                        {props.section==='audits'&&can(auth.user,'log:metadata:read') && <Button variant="ghost" onClick={() => void open('audits', item.id)}>日志</Button>}</div></td>
                 </tr>) : available.value.map((item, index) => <tr key={item.id}>
                     <td class="table-index">{(page.value - 1) * 20 + index + 1}</td><td>{item.name}</td><td>{item.code}</td><td>{item.description}</td><td>v{item.version}</td>
                     <td class="table-action"><Button variant="ghost" onClick={() => void open('detail', item.id)}>详情</Button>
-                        <RouterLink class="ui-button ui-button--ghost" to={{ path: '/chat', query: { skill: item.id } }}>开始对话</RouterLink></td>
+                        <RouterLink class="ui-button ui-button--ghost" to={{ path: '/', query: { skill: item.id } }}>前往欢迎页使用</RouterLink></td>
                 </tr>)}</tbody>
             </table></div>{!(props.manage ? items.value.length : available.value.length) && <p role="status" class="p-10 text-center text-sm text-muted">
                 {loading.value ? '正在读取Skill…' : error.value ? '读取失败，请重试' : props.manage ? '暂无匹配Skill，可创建或调整查询条件' : '暂无可用Skill，请联系管理员发布并授权'}</p>}
@@ -226,7 +230,7 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
                     </div>}</div></details>
                     <p class="skill-full-row text-sm text-muted">保存草稿后，发布生效。</p>
                 </fieldset></form> : dialog.value === 'detail' ? selected.value ? contentView(selected.value) : published.value && <>{contentView(published.value)}<p class="mt-3 text-sm">当前发布：v{published.value.version}</p>
-                    <RouterLink class="ui-button ui-button--primary mt-4" to={{ path: '/chat', query: { skill: published.value.id } }}>使用此Skill</RouterLink></>
+                    <RouterLink class="ui-button ui-button--primary mt-4" to={{ path: '/', query: { skill: published.value.id } }}>前往欢迎页使用</RouterLink></>
                 : dialog.value === 'publish' || dialog.value === 'disable' || dialog.value === 'delete' ? <div class="skill-dialog-content">
                     <p class="skill-dialog-name">{selected.value?.name}</p>
                     <p>{dialog.value === 'publish' ? `发布为 v${(selected.value?.published_version ?? 0) + 1}，供具有Skill读取能力的用户使用。` : dialog.value === 'delete' ? '删除后从管理目录移除，不再接受新运行。' : '停用后不再接受新运行。'}</p>
@@ -255,9 +259,9 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
             </Modal>}
         </>;
     };
-}, { name: 'SkillSection', props: ['manage'] });
+}, { name: 'SkillSection', props: ['manage','section'] });
 
-export const SkillsPage = defineComponent(() => {
+export const SkillsPage = defineComponent((props:{section?:'config'|'release'|'audits'}) => {
     const auth = useAuth();
-    return () => <SkillSection key={String(!!can(auth.user,'skill:read'))} manage={!!can(auth.user,'skill:read')} />;
-});
+    return () => <SkillSection key={`${!!can(auth.user,'skill:read')}:${props.section||'config'}`} manage={!!can(auth.user,'skill:read')} section={props.section} />;
+}, {name:'SkillsPage',props:['section']});

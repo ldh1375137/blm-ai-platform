@@ -13,7 +13,7 @@ from blm_ai_platform.auth_service.management import PathId, VersionInput, requir
 from blm_ai_platform.auth_service.models import auth_role, auth_user_role, feishu_identity, local_credential, platform_user
 from blm_ai_platform.auth_service.permissions import audit_change, lock_admin, modification
 from blm_ai_platform.auth_service.routes import CurrentAccount, Database
-from blm_ai_platform.auth_service.system_catalog import ADMIN_ONLY, ICONS, PERMISSIONS, ROUTES
+from blm_ai_platform.auth_service.system_catalog import ADMIN_ONLY, ICONS, PERMISSIONS, ROUTES, WELCOME_ENTRY_MENUS
 from blm_ai_platform.auth_service.system_models import dict_item, dict_type, role_menu, role_permission, system_menu
 from blm_ai_platform.shared.browser_auth import protect_browser_request
 from blm_ai_platform.shared.errors import AppError
@@ -138,11 +138,9 @@ async def navigation(account: CurrentAccount, session: Database):
     by_id = {row["id"]: row for row in rows}
     included = set()
     for row in rows:
-        if row["path"] == "/" and not account.admin:
-            continue
         if row["path"] == "/team-usage" and not (account.admin or 2 in account.role_ids):
             continue
-        if row["kind"] != 2 or (not account.admin and row["id"] not in granted and row["path"]!="/permissions"):
+        if row["kind"] != 2 or (not account.admin and row["id"] not in granted and row["path"] not in ("/permissions", "/")):
             continue
         permission = ROUTES.get(row["path"])
         if permission is None or (permission and not capable(account, permission)):
@@ -154,7 +152,7 @@ async def navigation(account: CurrentAccount, session: Database):
             parent = by_id[parent]["parent_id"]
         if parent == 0:
             included.update(ancestors)
-    return [record(row) for row in rows if row["id"] in included]
+    return [record(row) | {"welcome_entry": row["id"] in WELCOME_ENTRY_MENUS} for row in rows if row["id"] in included]
 
 
 @router.get("/menus", summary="读取全部菜单配置")
@@ -183,11 +181,11 @@ async def save_menu(body, account, session, object_id=None):
         raise AppError(409, "duplicate_menu_path", "此路由已配置菜单，请编辑现有菜单")
     if object_id and body.kind == 2 and any(row["parent_id"] == object_id for row in rows):
         raise AppError(409, "menu_has_children", "有子菜单的目录不能改为页面")
-    protected = {10, 30, 101, 303, 304}
+    protected = {30, 101, 303, 304}
     if object_id in protected:
         old = by_id.get(object_id)
         if old and (body.status != 1 or body.visible != 1 or body.parent_id != old["parent_id"] or body.kind != old["kind"] or body.path != old["path"]):
-            raise AppError(409, "protected_menu", "工作台与角色、菜单管理入口及其目录不能隐藏、停用或更换路由")
+            raise AppError(409, "protected_menu", "欢迎页与角色、菜单管理入口及其目录不能隐藏、停用或更换路由")
     object_id = await write_record(session, system_menu, body, object_id, account, "system:menu:save")
     await session.commit()
     return {"id": str(object_id)}
@@ -249,10 +247,8 @@ async def save_role(body, account, session, object_id=None):
     available = set((await session.scalars(sa.select(system_menu.c.id).where(active(system_menu), system_menu.c.id.in_(menu_ids)))).all())
     if menu_ids != available:
         raise AppError(422, "invalid_menu", "菜单不存在")
-    if object_id != 4 and 101 in menu_ids:
-        raise AppError(422, "administrator_home_only", "工作台菜单仅供平台管理员使用")
-    if (101 if object_id == 4 else 102) not in menu_ids:
-        raise AppError(422, "required_home", "平台管理员须保留工作台，其他角色须保留模型目录菜单")
+    if (object_id == 4 and 101 not in menu_ids) or (object_id != 4 and not menu_ids.intersection({101, 102})):
+        raise AppError(422, "required_home", "须保留欢迎页菜单；其他角色也可沿用内部模型菜单")
     object_id = await write_record(session, auth_role, body, object_id, account, "system:role:save")
     for table, field, values in [(role_permission, "permission", body.permissions), (role_menu, "menu_id", list(menu_ids))]:
         await session.execute(table.update().where(table.c.role_id == object_id, table.c.tenant_id == 0).values(is_deleted=1, **modification(account)))

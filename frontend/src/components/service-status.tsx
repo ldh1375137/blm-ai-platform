@@ -28,7 +28,7 @@ async function probe(path: string, signal: AbortSignal): Promise<Health | null> 
     }
 }
 
-export const ServiceStatus = defineComponent((props: { expanded?: boolean }) => {
+export const ServiceStatus = defineComponent((props: { expanded?: boolean; showDetails?: boolean }) => {
     const states = ref<ServiceState[]>([]);
     const loading = ref(true);
     const checkedAt = ref('');
@@ -65,7 +65,7 @@ export const ServiceStatus = defineComponent((props: { expanded?: boolean }) => 
         return <Panel>
         <div class="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3 sm:px-4">
             <div><h2 class="text-sm font-semibold">基础服务</h2><p class="mt-1 text-xs text-muted">{checkedAt.value ? `最近检查 ${checkedAt.value}` : '正在读取服务状态'}</p></div>
-            <div class="flex items-center gap-2">{!(props.expanded ?? false) && <RouterLink to="/services" class="rounded-md p-2 text-muted hover:bg-surface" aria-label="查看完整服务状态"><ArrowUpRight size={16} aria-hidden="true" /></RouterLink>}</div>
+            <div class="flex items-center gap-2">{!(props.expanded ?? false) && props.showDetails !== false && <RouterLink to="/services" class="rounded-md p-2 text-muted hover:bg-surface" aria-label="查看完整服务状态"><ArrowUpRight size={16} aria-hidden="true" /></RouterLink>}</div>
         </div>
         <div aria-live="polite" aria-busy={loading.value}>
             {services.map(service => {
@@ -89,4 +89,4 @@ export const ServiceStatus = defineComponent((props: { expanded?: boolean }) => 
         </div>
     </Panel>;
     };
-}, { name: 'ServiceStatus', inheritAttrs: false, props: ['expanded'] });
+}, { name: 'ServiceStatus', inheritAttrs: false, props: ['expanded', 'showDetails'] });

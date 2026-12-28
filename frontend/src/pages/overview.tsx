@@ -1,37 +1,43 @@
-import { computed, defineComponent, toRefs } from 'vue';
-import { ArrowRight, ArrowUpRight, BookOpen, Boxes, Fingerprint, Plug, ShieldCheck } from '@lucide/vue';
-import { RouterLink } from 'vue-router';
+import { computed, defineComponent, inject, ref, toRefs } from 'vue';
+import type { Ref } from 'vue';
+import { ArrowRight, ArrowUpRight, BookOpen, Boxes, Fingerprint, Plug, Settings2 } from '@lucide/vue';
+import { RouterLink, useRoute } from 'vue-router';
 import { useAuth } from '../auth';
 import { ServiceStatus } from '../components/service-status';
-import { Badge, PageHeader, Panel } from '../components/ui';
+import { PageHeader, Panel } from '../components/ui';
+import type { SystemMenu } from '../lib/api';
 
 export const OverviewPage = defineComponent(() => {
     const { user } = toRefs(useAuth());
+    const route = useRoute();
+    const navigation = inject<Ref<SystemMenu[]>>('navigation', ref([]));
     const date = computed(() => new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }));
-    const entries = computed(() => [
-        { title: '模型目录', text: '查看模型、申请与授权。', icon: Boxes, path: '/model-catalog', status: '可使用' },
-        { title: 'MCP 管理', text: '管理服务、工具授权与调用。', icon: Plug, path: '/mcp/tools', status: '可使用' },
-        { title: user.value?.admin ? 'Skill管理' : '个人资料', text: user.value?.admin ? '管理Skill、发布版本与角色授权。' : '查看资料、部门与角色。',
-            icon: user.value?.admin ? BookOpen : ShieldCheck, path: user.value?.admin ? '/skills' : '/security', status: '可使用' },
-    ]);
+    const entries = computed(() => navigation.value.filter(item => item.welcome_entry && item.path !== '/chat').sort((a,b)=>b.kind-a.kind));
+    const chat = computed(() => navigation.value.find(item => item.path === '/chat'));
+    const icons = {book:BookOpen,boxes:Boxes,settings:Settings2,plug:Plug};
     return () => {
         return <>
-        <PageHeader eyebrow="WORKSPACE OVERVIEW" title="工作台"
+        <PageHeader eyebrow="WELCOME" title="欢迎页"
             action={<span class="text-xs text-muted">{date.value}</span>} />
         <section class="workspace-welcome">
             <div><h2>欢迎回来，{user.value?.display_name}</h2></div>
-            <RouterLink to="/security" class="ui-button ui-button--secondary">查看个人资料<ArrowUpRight size={14} aria-hidden="true" /></RouterLink>
+            <div class="flex flex-wrap gap-2">
+                {chat.value && <RouterLink to={{path:chat.value.path,query:typeof route.query.skill==='string'?{skill:route.query.skill}:{}}} class="ui-button ui-button--primary">进入 Chat 对话<ArrowRight size={14} aria-hidden="true" /></RouterLink>}
+                <RouterLink to="/security" class="ui-button ui-button--secondary">查看个人资料<ArrowUpRight size={14} aria-hidden="true" /></RouterLink>
+            </div>
         </section>
-        <div class="mb-3 grid gap-3 md:grid-cols-3">
-            {entries.value.map(entry => <RouterLink key={entry.path} to={entry.path} class="workspace-entry">
-                <div class="mb-4 flex items-center justify-between"><entry.icon size={20} strokeWidth={1.6} class="text-brand" aria-hidden="true" />
-                    <Badge tone={entry.status === '可使用' ? 'success' : 'neutral'}>{entry.status}</Badge></div>
-                <div class="flex items-center justify-between"><h2>{entry.title}</h2><ArrowRight size={14} class="text-muted" aria-hidden="true" /></div>
-                <p>{entry.text}</p>
-            </RouterLink>)}
+        <div class="mb-3 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+            {entries.value.map(entry => {
+                const Icon = icons[entry.icon as keyof typeof icons] || Boxes;
+                return <Panel key={entry.id} class="workspace-entry">
+                    <div class="mb-4 flex items-center gap-2"><Icon size={20} strokeWidth={1.6} class="text-brand" aria-hidden="true" /><h2>{entry.name}</h2></div>
+                    {entry.kind===2?<RouterLink to={entry.path} class="ui-button ui-button--secondary">查看模型<ArrowRight size={14} aria-hidden="true" /></RouterLink>
+                    :<div class="flex flex-wrap gap-2">{navigation.value.filter(child=>child.parent_id===entry.id).map(child=><RouterLink key={child.id} to={child.path} class="ui-button ui-button--secondary">{child.name}</RouterLink>)}</div>}
+                </Panel>;
+            })}
         </div>
         <div class="grid items-start gap-3 xl:grid-cols-[1.65fr_1fr]">
-            <ServiceStatus />
+            <ServiceStatus showDetails={navigation.value.some(item=>item.path==='/services')} />
             <Panel class="p-4"><div class="mb-4 flex items-center justify-between"><h2 class="text-sm font-medium">我的工作身份</h2><Fingerprint size={18} class="text-brand" aria-hidden="true" /></div>
                 <div class="flex items-center gap-3"><span class="app-avatar">{user.value?.display_name.slice(0, 1)}</span>
                     <div><p class="text-sm">{user.value?.display_name}</p><p class="mt-1 text-xs text-muted">{user.value?.username}</p></div></div>

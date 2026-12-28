@@ -18,17 +18,18 @@ ROUTES = {
     "/mcp/tools": "", "/mcp/servers": "", "/mcp/audits": "", "/mcp/calls": "",
     "/skills": "", "/skills/manage": "model:manage",
     "/agents": "agent:read",
+    "/agents/tasks": "agent:read", "/agents/releases": "agent:read",
+    "/skills/releases": "skill:read", "/skills/audits": "skill:read",
 }
 ICONS = ["dashboard", "boxes", "users", "building", "shield", "menu", "book", "audit", "activity", "settings", "key", "clipboard", "chart", "plug"]
 DEFAULT_MENUS = [
-    (10, 0, "工作空间", "", "dashboard", 1, 10),
     (20, 0, "资源管理", "", "boxes", 1, 20),
     (50, 0, "用量与成本", "", "chart", 1, 25),
     (30, 0, "系统管理", "", "settings", 1, 30),
     (40, 0, "个人中心", "", "users", 1, 40),
-    (101, 10, "工作台", "/", "dashboard", 2, 10),
-    (105, 10, "Chat 对话", "/chat", "book", 2, 15),
-    (102, 10, "模型目录", "/model-catalog", "boxes", 2, 20),
+    (101, 0, "欢迎页", "/", "dashboard", 2, 1),
+    (105, 0, "Chat 对话", "/chat", "book", 2, 2),
+    (102, 20, "内部模型", "/model-catalog", "boxes", 2, 26),
     (104, 50, "我的用量", "/usage", "activity", 2, 5),
     (201, 20, "模型接入", "/models", "boxes", 2, 10),
     (202, 20, "模型发布", "/model-publishing", "boxes", 2, 20),
@@ -51,8 +52,14 @@ DEFAULT_MENUS = [
     (601, 60, "服务登记", "/mcp/servers", "boxes", 2, 20),
     (602, 60, "管理审计", "/mcp/audits", "audit", 2, 30),
     (603, 60, "调用记录", "/mcp/calls", "clipboard", 2, 40),
-    (106, 10, "Skill管理", "/skills", "book", 2, 25),
-    (107, 10, "Agent管理", "/agents", "boxes", 2, 30),
+    (90, 0, "Skill管理", "", "book", 1, 24),
+    (100, 0, "Agent管理", "", "boxes", 1, 24),
+    (106, 90, "Skill配置", "/skills", "book", 2, 10),
+    (901, 90, "版本与发布", "/skills/releases", "clipboard", 2, 20),
+    (902, 90, "操作日志", "/skills/audits", "audit", 2, 30),
+    (107, 100, "Agent配置", "/agents", "boxes", 2, 10),
+    (1001, 100, "任务管理", "/agents/tasks", "activity", 2, 20),
+    (1002, 100, "评测与发布", "/agents/releases", "clipboard", 2, 30),
     (70, 0, "权限管理", "", "shield", 1, 31),
     (80, 0, "集成管理", "", "plug", 1, 32),
     (310, 70, "权限中心", "/permissions", "shield", 2, 30),
@@ -91,3 +98,6 @@ for tool in json.loads((Path(__file__).resolve().parents[3]/"config/business-too
     PERMISSIONS["tool:"+tool["name"]+":call"] = "调用工具："+tool.get("title",tool["name"])
 for domain in {k.split(":",1)[0] for k in list(PERMISSIONS) if ":" in k}:
     PERMISSIONS[domain+":*"] = domain+"全部能力（不包含对象授权）"
+
+# 欢迎页快捷入口，仍按数据库菜单及当前能力过滤
+WELCOME_ENTRY_MENUS = {30, 60, 80, 90, 100, 102, 105}

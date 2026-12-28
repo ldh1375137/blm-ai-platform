@@ -14,7 +14,7 @@ const user = { id: '101', username: 'vue_fixture', display_name: '测试员工',
     permissions: ['department:read', 'role:assign', 'system:role:manage', 'system:menu:manage', 'system:dict:manage',
         'model:read','model:publish','model:subscription:review','key:manage','budget:manage','cost:read',
         'mcp:edit','mcp:publish','skill:read','skill:edit','skill:publish','log:metadata:read'] };
-const menus = [['1', '/', '工作台'], ['2', '/organization', '部门管理'], ['3', '/roles', '角色管理'], ['4', '/menus', '菜单管理'], ['5', '/accounts', '用户管理']]
+const menus = [['1', '/', '欢迎页'], ['2', '/organization', '部门管理'], ['3', '/roles', '角色管理'], ['4', '/menus', '菜单管理'], ['5', '/accounts', '用户管理']]
     .map(([id, path, name]) => ({ id, parent_id: '0', path, name, kind: 2, icon: 'menu', sort_order: 0, visible: 1, status: 1, version: 1 }));
 const role = { id: 5, name: '测试角色', code: 'fixture', remark: '', status: 0, version: 1,
     builtin: false, permissions: ['department:read'], menu_ids: ['2'] };
@@ -95,14 +95,14 @@ test('Agent formal task closure confirms and blocks while costs remain unknown',
     signedIn=true;
     Object.assign(user,{environment:1,permissions:['agent:read','agent:run'],
         resource_access:['view','run'].map(action=>({resource_type:'agent',resource_id:'9901',action,environment:1}))});
-    menus.push({id:'9900',parent_id:'0',path:'/agents',name:'Agent管理',kind:2,icon:'menu',visible:1,status:1});
+    menus.push({id:'9900',parent_id:'0',path:'/agents/tasks',name:'任务管理',kind:2,icon:'menu',visible:1,status:1});
     agentDraft={id:'9901',name:'正式合成Agent',code:'formal',status:1,published_version_id:'9910'};
     agentFormalRun={id:'9930',version_id:'9910',status:'reconciling',cancel_requested:false,error_code:'agent_operation_unknown',
         created_at:'2026-12-28T06:00:00Z',deadline_at:'2026-12-28T06:10:00Z',input:{request:'合成问题'},steps:[],events:[],
         costs:[{attempt_id:'9931',status:1,currency:1,cost:'0',reserved:'1',tokens:0}]};
     agentCostPending=true;agentRequests.length=0;
     try {
-        await navigate('/agents','Agent管理');await click('任务');
+        await navigate('/agents/tasks','任务管理');await click('任务');
         await waitFor("document.querySelector('dialog')?.innerText.includes('9930')");
         await click('查看进度');await waitFor("document.querySelector('dialog')?.innerText.includes('待核验，保留预占')");
         await click('关闭未知结果任务');
@@ -121,7 +121,7 @@ test('Agent evaluation retry keeps one key and publishing rollback uses selected
     const previous={...user,permissions:[...user.permissions]};
     signedIn=true;Object.assign(user,{environment:1,permissions:['agent:read','agent:edit','agent:publish'],
         resource_access:['view','edit','publish'].map(action=>({resource_type:'agent',resource_id:'9901',action,environment:1}))});
-    menus.push({id:'9900',parent_id:'0',path:'/agents',name:'Agent管理',kind:2,icon:'menu',visible:1,status:1});
+    menus.push({id:'9900',parent_id:'0',path:'/agents/releases',name:'评测与发布',kind:2,icon:'menu',visible:1,status:1});
     agentDraft={id:'9901',name:'发布合成Agent',code:'release',status:0,lock_version:0,published_version_id:'0'};
     agentActions=[{id:'9950',run_id:'9920',status:5,parameters:{label:'合成核验证据'}}];
     agentSuite=undefined;agentEvaluations=[];agentRequests.length=0;agentSubmissionFailed=true;
@@ -130,7 +130,7 @@ test('Agent evaluation retry keeps one key and publishing rollback uses selected
         await click(text);
     }
     try {
-        await navigate('/agents','Agent管理');
+        await navigate('/agents/releases','评测与发布');
         await waitFor("[...document.querySelectorAll('button')].some(v=>v.textContent.trim()==='评测与发布')");
         await click('评测与发布');
         await waitFor("document.querySelector('dialog')?.innerText.includes('当前发布版本：未发布')");
@@ -168,11 +168,11 @@ test('Agent sandbox retries one request, streams progress and confirms cancellat
     Object.assign(user, {environment:1, permissions:[...user.permissions,'agent:read','agent:run'],
         resource_access:[{resource_type:'agent',resource_id:'9901',action:'view',environment:1},
             {resource_type:'agent',resource_id:'9901',action:'run',environment:1}]});
-    menus.push({id:'9900',parent_id:'0',path:'/agents',name:'Agent管理',kind:2,icon:'menu',visible:1,status:1});
+    menus.push({id:'9900',parent_id:'0',path:'/agents/tasks',name:'任务管理',kind:2,icon:'menu',visible:1,status:1});
     agentDraft={id:'9901',name:'沙箱合成Agent',code:'sandbox',status:0,updated_at:'2026-12-28T06:00:00Z'};
     agentSandboxEnabled=true; agentSubmissionFailed=true; agentSandboxRun=undefined; agentRequests.length=0;
     try {
-        await navigate('/agents','Agent管理');
+        await navigate('/agents/tasks','任务管理');
         await waitFor("[...document.querySelectorAll('button')].some(v=>v.textContent.trim()==='沙箱任务')");
         await click('沙箱任务');
         await waitFor("document.querySelector('dialog').innerText.includes('暂无本人任务')");
@@ -211,11 +211,11 @@ test('Agent sandbox view permission does not expose task submission', async () =
     const previous={...user,permissions:[...user.permissions]};
     signedIn=true; user.permissions.push('agent:read');
     user.environment=1; user.resource_access=[{resource_type:'agent',resource_id:'9901',action:'view',environment:1}];
-    menus.push({id:'9900',parent_id:'0',path:'/agents',name:'Agent管理',kind:2,icon:'menu',visible:1,status:1});
+    menus.push({id:'9900',parent_id:'0',path:'/agents/tasks',name:'任务管理',kind:2,icon:'menu',visible:1,status:1});
     agentSandboxEnabled=true; agentSandboxRun=undefined;
     agentDraft={id:'9901',name:'只读合成Agent',code:'readonly',status:0,updated_at:'2026-12-28T06:00:00Z'};
     try {
-        await navigate('/agents','Agent管理');
+        await navigate('/agents/tasks','任务管理');
         await waitFor("[...document.querySelectorAll('button')].some(v=>v.textContent.trim()==='沙箱任务')");
         await click('沙箱任务');
         await waitFor("document.querySelector('dialog').innerText.includes('暂无本人任务')");
@@ -251,6 +251,35 @@ test('Agent M1 creation retries registration without duplicating the draft', asy
         user.permissions = previous;
         menus.splice(menus.findIndex(v=>v.id==='9900'),1);
         agentRegistrationFailed = false;
+    }
+});
+test('Agent menus separate configuration, tasks and release actions', async () => {
+    const previous={...user,permissions:[...user.permissions]}; signedIn=true;
+    Object.assign(user,{permissions:['agent:read','agent:create','agent:edit','agent:publish'],environment:1,
+        resource_access:['view','edit','publish'].map(action=>({resource_type:'agent',resource_id:'9901',action,environment:1}))});
+    menus.push({id:'9900',parent_id:'0',name:'Agent管理',kind:1,icon:'boxes',visible:1,status:1},
+        ...[['9902','/agents','Agent配置'],['9903','/agents/tasks','任务管理'],['9904','/agents/releases','评测与发布']]
+            .map(([id,path,name])=>({id,parent_id:'9900',path,name,kind:2,icon:'menu',visible:1,status:1})));
+    agentDraft={id:'9901',name:'菜单拆分Agent',code:'menu',status:0,updated_at:'2026-12-28T06:00:00Z'};
+    agentSandboxEnabled=true;
+    try {
+        const buttons=()=>evaluate("[...document.querySelectorAll('main button')].map(v=>v.textContent.trim())");
+        await navigate('/agents','Agent配置');await waitFor("document.body.innerText.includes('菜单拆分Agent')");
+        assert.ok((await buttons()).includes('生成候选'));assert.ok((await buttons()).includes('版本'));
+        assert.ok(!(await buttons()).includes('任务'));assert.ok(!(await buttons()).includes('评测与发布'));
+        await evaluate("document.querySelector('.app-menu a[href=\"/agents/tasks\"]').click()");
+        await waitFor("location.pathname==='/agents/tasks' && document.body.innerText.includes('菜单拆分Agent')");
+        assert.ok((await buttons()).includes('沙箱审批'));assert.ok((await buttons()).includes('任务'));
+        assert.ok(!(await buttons()).includes('创建Agent'));assert.ok(!(await buttons()).includes('生成候选'));
+        await navigate('/agents/releases','评测与发布');await waitFor("document.body.innerText.includes('菜单拆分Agent')");
+        assert.ok((await buttons()).includes('评测与发布'));assert.ok(!(await buttons()).includes('沙箱任务'));
+        const loadedAt=await evaluate('performance.timeOrigin');
+        await command('Page.reload');await waitFor(`performance.timeOrigin!==${loadedAt}&&document.querySelector('main h1')?.innerText==='评测与发布'`);
+        assert.deepEqual(runtimeErrors,[]);
+    } finally {
+        for(const key of Object.keys(user))if(!(key in previous))delete user[key];Object.assign(user,previous);
+        for(const id of ['9900','9902','9903','9904'])menus.splice(menus.findIndex(v=>v.id===id),1);
+        agentSandboxEnabled=false;
     }
 });
 let vite, browser, socket, profile, origin;
@@ -627,16 +656,17 @@ test('Failed Feishu authorization allows retry and keeps local password login av
     } finally { authorizeFailed = false; }
 });
 
-test('Vue login preserves the protected destination and mounts dynamic navigation', async () => {
+test('Vue login lands on the fixed welcome page and mounts dynamic navigation', async () => {
     await command('Page.navigate', { url: origin + '/organization' });
     await waitFor("location.pathname === '/login' && document.body.innerText.includes('飞书扫码登录')");
     assert.equal(await evaluate('document.querySelectorAll("input[type=password], input[name=username]").length'), 2);
     qrComplete = true;
     await click('飞书扫码登录');
-    await waitFor("location.pathname === '/organization' && document.body.innerText.includes('测试部门') && !!document.querySelector('.app-menu a[href=\"/roles\"]')");
-    assert.equal(qrReturnTo, '/organization');
+    await waitFor("location.pathname === '/' && document.body.innerText.includes('欢迎回来，测试员工') && !!document.querySelector('.app-menu a[href=\"/roles\"]')");
+    assert.equal(qrReturnTo, '/');
     qrComplete = false;
     assert.equal(await evaluate("document.querySelector('.app-user').textContent.includes('测试员工')"), true);
+    await navigate('/organization', '测试部门');
 });
 
 test('Feishu departments are read only even for a platform administrator', async () => {
@@ -719,22 +749,22 @@ test('Expired session clears protected content and redirects to login', async ()
     assert.equal(await evaluate('!!document.querySelector(".app-sidebar")'), false);
 });
 
-test('Local password login remains available and returns to the protected page', async () => {
+test('Local password login remains available and opens welcome', async () => {
     await evaluate(`const username = document.querySelector('input[name=username]'); username.value = 'local_fixture'; username.dispatchEvent(new Event('input', { bubbles: true })); const password = document.querySelector('input[type=password]'); password.value = 'synthetic-password'; password.dispatchEvent(new Event('input', { bubbles: true }));`);
     await click('账号密码登录');
-    await waitFor(`location.pathname !== '/login' && !!document.querySelector('.app-user')`);
+    await waitFor(`location.pathname === '/' && !!document.querySelector('.app-user')`);
     assert.equal(await evaluate(`document.querySelector('.app-user').textContent.includes('测试员工')`), true);
 });
 
-test('Confirmed inline QR establishes the browser session and restores the protected destination', async () => {
+test('Confirmed inline QR establishes the browser session and opens welcome', async () => {
     signedIn = false;
     await command('Page.navigate', { url: origin + '/organization' });
     await waitFor("location.pathname === '/login' && document.body.innerText.includes('飞书扫码')");
     qrComplete = true;
     try {
         await click('飞书扫码登录');
-        await waitFor("location.pathname === '/organization' && !!document.querySelector('.app-user')");
-        assert.equal(qrReturnTo, '/organization');
+        await waitFor("location.pathname === '/' && !!document.querySelector('.app-user')");
+        assert.equal(qrReturnTo, '/');
     } finally { qrComplete = false; }
 });
 
@@ -814,7 +844,7 @@ test('Employee application success and business errors retain the logged-in sess
     } finally { applicationFailure = false; user.admin = true; user.role_ids = [4]; }
 });
 
-test('Employee home redirects to catalog and team usage selects company or department scope', async () => {
+test('Employee home stays on welcome and team usage selects company or department scope', async () => {
     for (const [admin, roles, endpoint] of [[true, [4], '/api/v1/admin/model-usage'], [false, [2], '/api/v1/department/model-usage']]) {
         user.admin = admin; user.role_ids = roles; user.managed_department_ids = ['10'];
         businessRequests.length = 0;
@@ -823,7 +853,7 @@ test('Employee home redirects to catalog and team usage selects company or depar
         assert.ok(businessRequests.some(item => item.path === endpoint));
     }
     await command('Page.navigate', { url: origin + '/' });
-    await waitFor("location.pathname === '/model-catalog' && document.body.innerText.includes('隔离模型')");
+    await waitFor("location.pathname === '/' && document.body.innerText.includes('欢迎回来，测试员工')");
     user.admin = true; user.role_ids = [4]; user.managed_department_ids = [];
 });
 
@@ -1250,9 +1280,12 @@ test('Skill acceptance: compact edit, permission entry, publish, logs and respon
     signedIn = true; user.admin = true;
     if (!menus.some(item => item.id === '10')) menus.push({ id: '10', parent_id: '0', name: '工作空间', kind: 1, icon: 'menu', visible: 1, status: 1 });
     if (!menus.some(item => item.id === '105')) menus.push({ id: '105', parent_id: '10', path: '/chat', name: 'Chat 对话', kind: 2, icon: 'menu', visible: 1, status: 1 });
-    if (!menus.some(item => item.id === '106')) menus.push({ id: '106', parent_id: '10', path: '/skills', name: 'Skill管理', kind: 2, icon: 'menu', visible: 1, status: 1 });
+    if (!menus.some(item => item.id === '90')) menus.push({ id:'90', parent_id:'0', name:'Skill管理',kind:1,icon:'book',visible:1,status:1 });
+    if (!menus.some(item => item.id === '106')) menus.push({ id: '106', parent_id: '90', path: '/skills', name: 'Skill配置', kind: 2, icon: 'menu', visible: 1, status: 1 });
+    menus.push({id:'901',parent_id:'90',path:'/skills/releases',name:'版本与发布',kind:2,icon:'clipboard',visible:1,status:1},
+        {id:'902',parent_id:'90',path:'/skills/audits',name:'操作日志',kind:2,icon:'audit',visible:1,status:1});
     await navigate('/skills', '创建Skill');
-    assert.equal(await evaluate('document.title'), 'Skill管理 · BLM AI');
+    assert.equal(await evaluate('document.title'), 'Skill配置 · BLM AI');
     await click('创建Skill');
     await waitFor("!!document.querySelector('#skill-form input:not([disabled])')");
     assert.equal(await evaluate("document.querySelector('.skill-advanced').open"), false);
@@ -1264,11 +1297,15 @@ test('Skill acceptance: compact edit, permission entry, publish, logs and respon
     await waitFor("!document.querySelector('dialog[open]') && document.body.innerText.includes('验收查询')");
     assert.deepEqual(skillRequests.find(item => item.method === 'POST' && item.path === '/api/v1/skills').body.tools, []);
     assert.equal(await evaluate("!!document.querySelector('a[href=\"/permissions\"]')"),true);
+    assert.equal(await evaluate("[...document.querySelectorAll('main button')].some(v=>v.textContent.trim()==='发布')"),false);
+    await navigate('/skills/releases','版本与发布');
     await click('发布');
     await waitFor("!!document.querySelector('dialog[open] .skill-dialog-name')");
     assert.equal(await evaluate("document.querySelector('dialog').innerText.includes('继承用户可用工具')"), true);
     await click('确认发布', 'document.querySelector("dialog")');
     await waitFor("!document.querySelector('dialog[open]') && document.body.innerText.includes('已发布')");
+    assert.equal(await evaluate("[...document.querySelectorAll('main button')].some(v=>v.textContent.trim()==='编辑')"),false);
+    await navigate('/skills','Skill配置');
     await click('编辑');
     await waitFor("document.querySelector('#skill-form .ui-input')?.value === '验收查询'");
     await fill('#skill-form .ui-input', '验收查询修改');
@@ -1278,6 +1315,7 @@ test('Skill acceptance: compact edit, permission entry, publish, logs and respon
     await click('保存草稿', 'document.querySelector("dialog")');
     await waitFor("!document.querySelector('dialog[open]')");
     await command('Emulation.clearDeviceMetricsOverride');
+    await navigate('/skills/audits','操作日志');
     await click('日志');
     await waitFor("!!document.querySelector('.skill-log-entry')");
     await evaluate("document.querySelector('.skill-log-entry summary').click()");
@@ -1287,6 +1325,7 @@ test('Skill acceptance: compact edit, permission entry, publish, logs and respon
 });
 
 test('Skill acceptance: tool search and pagination retain selections without submitting the draft', async () => {
+    await navigate('/skills','Skill配置');
     await click('编辑');
     await waitFor("!!document.querySelector('#skill-form input:not([disabled])')");
     await evaluate("document.querySelector('.skill-advanced summary').click(); const select = document.querySelector('#skill-tool-mode'); select.value = 'restricted'; select.dispatchEvent(new Event('change', { bubbles: true }));");
@@ -1414,4 +1453,40 @@ test('Management acceptance: department and menu queries retain parents and rese
     assert.deepEqual(runtimeErrors, []);
     assert.deepEqual(unknownRequests, []);
     directorySynced = false;
+});
+
+test('Welcome keeps six shortcuts and sidebar modules, pins home, and preserves Skill for Chat', async () => {
+    const previousMenus = [...menus], previousAdmin = user.admin;
+    signedIn = true; user.admin = false;
+    menus.splice(0, menus.length, previousMenus.find(item => item.path === '/'),
+        ...[['30','系统管理','settings'],['80','集成管理','plug'],['100','Agent管理','boxes'],['60','MCP 管理','plug'],['90','Skill管理','book']].map(([id,name,icon]) =>
+            ({id,parent_id:'0',path:'',name,icon,kind:1,welcome_entry:true,visible:1,status:1})),
+        ...[['301','30','/accounts','用户管理'],['311','80','/connections','业务连接'],['107','100','/agents','Agent配置'],['1001','100','/agents/tasks','任务管理'],['205','60','/mcp/tools','工具目录'],['106','90','/skills','Skill配置']].map(([id,parent_id,path,name]) =>
+            ({id,parent_id,path,name,kind:2,icon:'menu',visible:1,status:1})),
+        {id:'102',parent_id:'0',path:'/model-catalog',name:'内部模型',kind:2,icon:'boxes',welcome_entry:true,visible:1,status:1},
+        {id:'105',parent_id:'0',path:'/chat',name:'Chat 对话',kind:2,icon:'book',welcome_entry:true,visible:1,status:1});
+    try {
+        await command('Page.navigate', {url:origin+'/?skill=801'});
+        await waitFor("location.pathname==='/'&&document.body.innerText.includes('欢迎回来，测试员工')");
+        assert.equal(await evaluate("document.querySelectorAll('.workspace-entry').length"),6);
+        assert.equal(await evaluate("!!document.querySelector('.app-sidebar a[href=\"/\"],.app-sidebar a[href=\"/chat\"]')"),false);
+        assert.deepEqual(await evaluate("[...document.querySelectorAll('.app-menu-group-title')].map(el=>el.textContent.trim())"),['系统管理','集成管理','Agent管理','MCP 管理','Skill管理']);
+        assert.equal(await evaluate("document.querySelectorAll('.app-tab a[href=\"/\"]').length"),1);
+        assert.equal(await evaluate("document.querySelector('.app-tab a[href=\"/\"]').parentElement.querySelector('button')===null"),true);
+        await evaluate("document.querySelector('.app-tab a[href=\"/\"]').parentElement.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}))");
+        assert.equal(await evaluate("[...document.querySelectorAll('.app-tab-actions-panel button')].find(el=>el.textContent.includes('关闭当前')).disabled"),true);
+        assert.equal(await evaluate("!!document.querySelector('.workspace-entry a[href=\"/agents/tasks\"]')"),true);
+        assert.equal(await evaluate("!!document.querySelector('.workspace-entry a[href=\"/accounts\"]')"),true);
+        assert.equal(await evaluate("!!document.querySelector('.workspace-entry a[href=\"/connections\"]')"),true);
+        await evaluate("document.querySelector('.workspace-welcome a[href^=\"/chat\"]').click()");
+        await waitFor("location.pathname==='/chat'&&new URLSearchParams(location.search).get('skill')==='801'");
+        menus.splice(menus.findIndex(item=>item.id==='30'),1);
+        menus.splice(menus.findIndex(item=>item.id==='301'),1);
+        await navigate('/', '欢迎回来，测试员工');
+        assert.equal(await evaluate("document.querySelectorAll('.workspace-entry').length"),5);
+        assert.equal(await evaluate("!!document.querySelector('.workspace-entry a[href=\"/accounts\"]')"),false);
+        await navigate('/accounts', '当前角色未配置此页面菜单');
+        assert.deepEqual(runtimeErrors, []);
+        assert.deepEqual(unknownRequests, []);
+    } finally { menus.splice(0,menus.length,...previousMenus); user.admin=previousAdmin; }
 });

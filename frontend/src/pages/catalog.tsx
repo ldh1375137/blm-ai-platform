@@ -23,7 +23,7 @@ export const CatalogPage = defineComponent((props: { kind: 'models' | 'tools' })
             <Icon.value size={32} strokeWidth={1.5} aria-hidden="true" />
             <h2>{models.value ? '模型使用入口待开放' : '工具与技能暂未开放'}</h2>
             <p>{models.value ? '模型功能暂未开放。' : '工具与技能功能暂未开放。'}</p>
-            <RouterLink to="/" class="ui-button ui-button--secondary mt-4"><ArrowLeft size={14} aria-hidden="true" />返回工作台</RouterLink>
+            <RouterLink to="/" class="ui-button ui-button--secondary mt-4"><ArrowLeft size={14} aria-hidden="true" />返回欢迎页</RouterLink>
         </div>
             <div class="grid border-t border-line bg-surface/50 md:grid-cols-3">{details.value.map(item => <div key={item.title} class="border-b border-line p-4 last:border-0 md:border-r md:border-b-0"><item.icon size={20} strokeWidth={1.5} class="mb-4 text-muted" aria-hidden="true" /><h3 class="text-sm font-medium">{item.title}</h3><p class="mt-2 text-xs leading-6 text-muted">{item.text}</p></div>)}</div>
         </Panel>

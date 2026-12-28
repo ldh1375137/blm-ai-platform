@@ -460,7 +460,7 @@ export function errorMessage(error: unknown): string {
 
 export interface SystemMenu {
     id: string; parent_id: string; name: string; path: string; icon: string;
-    kind: 1 | 2; sort_order: number; visible: number; status: number; version: number;
+    kind: 1 | 2; sort_order: number; visible: number; status: number; version: number; welcome_entry?: boolean;
 }
 export interface SystemRole {
     id: number; name: string; code: string; remark: string; status: number; version: number;

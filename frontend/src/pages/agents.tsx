@@ -33,7 +33,7 @@ const limitFields = [
     ['node_timeout_seconds','节点时限（秒）',3600], ['approval_ttl_seconds','审批有效期（秒）',86400],
 ] as const;
 
-export const AgentsPage = defineComponent(() => {
+export const AgentsPage = defineComponent((props:{section?:'config'|'tasks'|'release'}) => {
     const auth = useAuth(), page = ref(1), total = ref(0), name = ref(''), query = ref('');
     const items = ref<Agent[]>([]), loading = ref(false), busy = ref(false), dialogLoading = ref(false);
     const error = shallowRef<unknown>(null), modalError = shallowRef<unknown>(null), notice = ref('');
@@ -137,10 +137,10 @@ export const AgentsPage = defineComponent(() => {
     function toggle(values:string[],value:string,checked:boolean){return checked?[...values,value]:values.filter(item=>item!==value);}
 
     return () => <>
-        <PageHeader eyebrow="AGENTS" title="Agent管理" action={can(auth.user,'agent:create')?<>
+        <PageHeader eyebrow="AGENTS" title={{config:'Agent配置',tasks:'任务管理',release:'评测与发布'}[props.section||'config']} action={(!props.section||props.section==='config')&&can(auth.user,'agent:create')?<>
             <Button onClick={()=>void open('create')}>创建Agent</Button>
             <Button variant="secondary" onClick={()=>void open('register')}>补登记</Button></>:undefined}/>
-        <p class="mb-3 text-sm text-muted">维护Agent草稿、评测及发布版本，查看任务进度与模型成本。正式执行只允许受控只读工具。</p>
+        <p class="mb-3 text-sm text-muted">{{config:'维护Agent草稿、候选版本与操作日志。',tasks:'查看任务进度与成本，处理沙箱演练和审批。正式执行只允许受控只读工具。',release:'维护评测用例、执行候选评测，管理发布、回滚与停用。'}[props.section||'config']}</p>
         <ErrorNotice error={error.value}/>{notice.value&&<p role="status" class="mb-3 text-sm text-brand">{notice.value}</p>}
         {!can(auth.user,'agent:read')?<ErrorNotice error="没有Agent查看能力。"/>:<Panel>
             <form class="system-filter-bar" onSubmit={event=>{event.preventDefault();if(page.value===1&&query.value===name.value.trim())void load();else{page.value=1;query.value=name.value.trim();}}}>
@@ -153,15 +153,19 @@ export const AgentsPage = defineComponent(() => {
                     <td class="table-status"><Badge>{['草稿','已发布','已停用'][item.status]??'未知'}</Badge></td>
                     <td class="table-action"><div class="inline-flex gap-1">
                         <Button variant="ghost" onClick={()=>void open('detail',item)}>详情</Button>
+                        {(!props.section||props.section==='config')&&<>
                         {can(auth.user,'agent:edit')&&canResource(auth.user,'agent',item.id,'edit')&&<>
                             <Button variant="ghost" onClick={()=>void open('edit',item)}>编辑</Button>
                             <Button variant="ghost" onClick={()=>void open('candidate',item)}>生成候选</Button></>}
                         <Button variant="ghost" onClick={()=>void open('versions',item)}>版本</Button>
                         <Button variant="ghost" onClick={()=>void open('audits',item)}>日志</Button>
+                        </>}
+                        {props.section==='tasks'&&<>
                         {sandboxEnabled.value&&<Button variant="ghost" onClick={()=>void open('tasks',item)}>沙箱任务</Button>}
                         <Button variant="ghost" onClick={()=>void open('runs',item)}>任务</Button>
-                        {(can(auth.user,'agent:edit')||can(auth.user,'agent:publish'))&&<Button variant="ghost" onClick={()=>void open('release',item)}>评测与发布</Button>}
                         {sandboxEnabled.value&&<Button variant="ghost" onClick={()=>void open('approval',item)}>沙箱审批</Button>}
+                        </>}
+                        {props.section==='release'&&(can(auth.user,'agent:edit')||can(auth.user,'agent:publish'))&&<Button variant="ghost" onClick={()=>void open('release',item)}>评测与发布</Button>}
                     </div></td>
                 </tr>)}</tbody></table></div>
             {!items.value.length&&<p role="status" class="p-6 text-center text-sm text-muted">{loading.value?'正在读取…':error.value?'读取失败，请重试':'暂无可见Agent。新建后可通过补登记恢复未完成的权限登记。'}</p>}
@@ -222,4 +226,4 @@ export const AgentsPage = defineComponent(() => {
             </div>:null}
         </Modal>}
     </>;
-});
+}, {name:'AgentsPage',props:['section']});

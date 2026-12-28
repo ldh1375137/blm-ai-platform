@@ -101,11 +101,12 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         engine = create_mysql_engine(cls.root_settings.model_copy(update={"database": "mysql"}))
         try:
             async with engine.begin() as connection:
-                for name in ("20261220_0003_identity_grants.sql", "20261221_0007_system_grants.sql", "20261221_0008_feishu_grants.sql", "20261222_0011_department_membership_grants.sql"):
+                for name in ("20261223_0020_current_service_grants.sql", "20261225_0025_permission_grants.sql", "20261225_0026_permission_grants.sql"):
                     source = (Path(__file__).resolve().parents[1] / "sql" / name).read_text(encoding="utf-8")
                     for line in source.splitlines():
-                        if line.startswith("GRANT "):
+                        if line.startswith("GRANT ") and "'blmai_auth'@'localhost'" in line:
                             sql = line.replace("blm_ai_platform.", f"`{cls.database}`.")
+                            sql = sql.replace("`blm_ai_platform`.", f"`{cls.database}`.")
                             sql = sql.replace("'blmai_auth'@'localhost'", f"'{cls.runtime_user}'@'localhost'")
                             await connection.execute(sa.text(sql.rstrip(";")))
                 for table in (platform_user, local_credential):
@@ -222,13 +223,13 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
     async def test_employee_navigation_excludes_admin_pages(self):
         rows = self.accept(await self.request("GET", "/system/navigation", "employee"))
         paths = {row["path"] for row in rows}
-        self.assertNotIn("/", paths)
+        self.assertIn("/", paths)
         self.assertIn("/model-catalog", paths)
         self.assertNotIn("/models", paths)
         self.assertNotIn("/menus", paths)
         admin_paths = {row["path"] for row in self.accept(await self.request("GET", "/system/navigation"))}
         self.assertIn("/", admin_paths)
-        self.assertNotIn("/api-keys", admin_paths)
+        self.assertIn("/api-keys", admin_paths)
 
     async def test_new_menu_visibility_enforces_roles_even_with_extra_grants(self):
         async with self.root_engine.begin() as connection:
@@ -249,6 +250,86 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         await self.login("employee")
         rows = self.accept(await self.request("GET", "/system/navigation", "employee"))
         self.assertIn("/team-usage", {row["path"] for row in rows})
+
+    async def test_welcome_navigation_preserves_grants_and_marks_only_authorized_entries(self):
+        source = (Path(__file__).resolve().parents[1] / "sql" / "20261228_welcome_navigation.sql").read_text(encoding="utf-8")
+        statements = [value.strip() for value in '\n'.join(line for line in source.splitlines()
+            if not line.startswith('--')).split(';') if value.strip() not in ('', 'START TRANSACTION', 'COMMIT')]
+        async with self.root_engine.begin() as connection:
+            grants = [dict(row) for row in (await connection.execute(sa.select(role_menu))).mappings()]
+            for _ in range(2):
+                for statement in statements:
+                    await connection.execute(sa.text(statement))
+            self.assertEqual(grants, [dict(row) for row in (await connection.execute(sa.select(role_menu))).mappings()])
+            await connection.execute(role_menu.update().where(role_menu.c.role_id == 1,
+                role_menu.c.menu_id.in_([101, 105])).values(is_deleted=1))
+        rows = self.accept(await self.request("GET", "/system/navigation", "employee"))
+        home = next(row for row in rows if row['path'] == '/')
+        self.assertEqual((home['name'], home['parent_id'], home['welcome_entry']), ('欢迎页', '0', False))
+        self.assertNotIn('10', {row['id'] for row in rows})
+        self.assertTrue(all(not row['welcome_entry'] or row['id'] in {'30', '102'} for row in rows))
+        self.assertNotIn('/chat', {row['path'] for row in rows})
+        async with self.root_engine.begin() as connection:
+            await connection.execute(role_menu.update().where(role_menu.c.role_id == 1,
+                role_menu.c.menu_id == 105).values(is_deleted=0))
+        rows = self.accept(await self.request("GET", "/system/navigation", "employee"))
+        self.assertTrue(next(row['welcome_entry'] for row in rows if row['path'] == '/chat'))
+        self.accept(await self.request("GET", "/system/menus", "employee"), 403)
+        admin_rows = self.accept(await self.request("GET", "/system/navigation"))
+        self.assertTrue(all(row['welcome_entry'] == (int(row['id']) in {30, 60, 80, 90, 100, 102, 105}) for row in admin_rows))
+        async with self.root_engine.begin() as connection:
+            await connection.execute(system_menu.update().where(system_menu.c.id == 105).values(visible=0))
+        rows = self.accept(await self.request("GET", "/system/navigation", "employee"))
+        self.assertNotIn('/chat', {row['path'] for row in rows})
+
+    async def test_employee_role_can_use_welcome_without_admin_capabilities(self):
+        body = self.role_body() | {"menu_ids": [101], "permissions": []}
+        role = self.accept(await self.request("POST", "/system/roles", body=body), 201)['id']
+        async with self.root_engine.begin() as connection:
+            await connection.execute(auth_user_role.update().where(auth_user_role.c.user_id == self.employee).values(role_id=role))
+        await self.login("employee")
+        rows = self.accept(await self.request("GET", "/system/navigation", "employee"))
+        self.assertIn('/', {row['path'] for row in rows})
+        self.accept(await self.request("GET", "/system/menus", "employee"), 403)
+
+    async def test_skill_agent_menu_split_preserves_grants_and_requires_current_capabilities(self):
+        source = (Path(__file__).resolve().parents[1] / 'sql' / '20261228_skill_agent_menu_groups.sql').read_text(encoding='utf-8')
+        statements = [value.strip() for value in '\n'.join(line for line in source.splitlines()
+            if not line.startswith('--')).split(';') if value.strip() not in ('', 'START TRANSACTION', 'COMMIT')]
+        async with self.root_engine.begin() as connection:
+            for menu_id, path in ((106, '/skills'), (107, '/agents')):
+                values = dict(parent_id=10, name='原有入口', path=path, icon='book', kind=2, sort_order=25, status=1, visible=1)
+                if await connection.scalar(sa.select(system_menu.c.id).where(system_menu.c.id == menu_id)):
+                    await connection.execute(system_menu.update().where(system_menu.c.id == menu_id).values(**values))
+                else:
+                    await connection.execute(system_menu.insert().values(id=menu_id, **values))
+                if not await connection.scalar(sa.select(role_menu.c.id).where(role_menu.c.role_id == 1, role_menu.c.menu_id == menu_id)):
+                    await connection.execute(role_menu.insert().values(id=9100000+menu_id, role_id=1, menu_id=menu_id))
+            for statement in statements:
+                await connection.execute(sa.text(statement))
+            count = await connection.scalar(sa.select(sa.func.count()).select_from(role_menu))
+            for statement in statements:
+                await connection.execute(sa.text(statement))
+            self.assertEqual(await connection.scalar(sa.select(sa.func.count()).select_from(role_menu)), count)
+        paths = {row['path'] for row in self.accept(await self.request('GET', '/system/navigation', 'employee'))}
+        self.assertFalse({'/skills', '/agents', '/agents/tasks', '/agents/releases'} & paths)
+        async with self.root_engine.begin() as connection:
+            for index, permission in enumerate(('skill:read', 'agent:read')):
+                await connection.execute(role_permission.insert().values(id=9200000+index, role_id=1, permission=permission))
+        await self.login('employee')
+        rows = self.accept(await self.request('GET', '/system/navigation', 'employee'))
+        by_id = {int(row['id']): row for row in rows}
+        for parent, children in ((90, (106, 901, 902)), (100, (107, 1001, 1002))):
+            self.assertEqual(int(by_id[parent]['parent_id']), 0)
+            self.assertTrue(all(int(by_id[child]['parent_id']) == parent for child in children))
+        self.accept(await self.request('GET', '/system/menus', 'employee'), 403)
+        async with self.root_engine.begin() as connection:
+            await connection.execute(role_menu.update().where(role_menu.c.role_id == 1, role_menu.c.menu_id == 1002).values(is_deleted=1))
+            await connection.execute(system_menu.update().where(system_menu.c.id == 90).values(status=0))
+        paths = {row['path'] for row in self.accept(await self.request('GET', '/system/navigation', 'employee'))}
+        self.assertIn('/agents/tasks', paths)
+        self.assertNotIn('/agents/releases', paths)
+        self.assertFalse({'/skills', '/skills/releases', '/skills/audits'} & paths)
 
     async def test_internal_employee_key_owners_requires_admin_session_and_service_scope(self):
         secret = SecretStr(secrets.token_urlsafe(32))
@@ -275,7 +356,7 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         self.assertEqual(person["permissions"], ["system:dict:manage"])
         self.accept(await self.request("GET", "/me", "employee", headers={"Cookie": "blm_session=" + old}), 401)
         paths = {row["path"] for row in self.accept(await self.request("GET", "/system/navigation", "employee"))}
-        self.assertEqual(paths, {"", "/model-catalog"})
+        self.assertEqual(paths, {"", "/", "/model-catalog"})
         self.accept(await self.request("GET", "/system/dictionary-types", "employee"))
         self.accept(await self.request("GET", "/system/roles", "employee"), 403)
 
