@@ -101,7 +101,10 @@ export const AgentsPage = defineComponent(() => {
     async function register(id:string) {
         await permissionSave('resources/agent',{agent_id:id});
         const principal=await api.me();
-        if(alive)auth.user=principal;
+        if(alive){
+            if(auth.user?.id===principal.id)Object.assign(auth.user,principal);
+            else auth.user=principal;
+        }
     }
     function create(event:SubmitEvent) {
         event.preventDefault();const form=new FormData(event.currentTarget as HTMLFormElement);
@@ -138,7 +141,7 @@ export const AgentsPage = defineComponent(() => {
         <ErrorNotice error={error.value}/>{notice.value&&<p role="status" class="mb-3 text-sm text-brand">{notice.value}</p>}
         {!can(auth.user,'agent:read')?<ErrorNotice error="没有Agent查看能力。"/>:<Panel>
             <form class="system-filter-bar" onSubmit={event=>{event.preventDefault();if(page.value===1&&query.value===name.value.trim())void load();else{page.value=1;query.value=name.value.trim();}}}>
-                <label>Agent名称<input class="ui-input" value={name.value} maxlength={100} onInput={event=>name.value=event.currentTarget.value}/></label>
+                <label>Agent名称<input class="ui-input" value={name.value} maxlength={100} onInput={event=>name.value=(event.currentTarget as HTMLInputElement).value}/></label>
                 <Button type="submit" variant="secondary" disabled={loading.value}>查询</Button>
             </form>
             <div class="table-scroll"><table class="ui-table"><thead><tr><th>序号</th><th>名称</th><th>编码</th><th>用途</th><th>更新时间</th><th>状态</th><th>操作</th></tr></thead>
@@ -169,23 +172,23 @@ export const AgentsPage = defineComponent(() => {
                 <fieldset disabled={busy.value} class="space-y-4">
                     <Field label="名称" required maxlength={100} defaultValue={selected.value.name} onInput={event=>selected.value!.name=(event.target as HTMLInputElement).value}/>
                     <Field label="用途说明" maxlength={2000} defaultValue={selected.value.description} onInput={event=>selected.value!.description=(event.target as HTMLInputElement).value}/>
-                    <label class="block">任务说明<textarea class="ui-textarea mt-1" rows={6} maxlength={8000} value={selected.value.draft.instructions} onInput={event=>selected.value!.draft!.instructions=event.currentTarget.value}/></label>
-                    <label class="block">模型<select class="ui-select mt-1" value={selected.value.draft.model_product_id} onChange={event=>selected.value!.draft!.model_product_id=event.currentTarget.value}>
+                    <label class="block">任务说明<textarea class="ui-textarea mt-1" rows={6} maxlength={8000} value={selected.value.draft.instructions} onInput={event=>selected.value!.draft!.instructions=(event.currentTarget as HTMLTextAreaElement).value}/></label>
+                    <label class="block">模型<select class="ui-select mt-1" value={selected.value.draft.model_product_id} onChange={event=>selected.value!.draft!.model_product_id=(event.currentTarget as HTMLSelectElement).value}>
                         <option value="0">暂不选择</option>{options.value.models.map(model=><option key={model.id} value={model.id}>{model.name}</option>)}
                         {selected.value.draft.model_product_id!=='0'&&!options.value.models.some(model=>model.id===selected.value!.draft!.model_product_id)&&<option value={selected.value.draft.model_product_id}>原模型已不可用，请重新选择</option>}
                     </select></label>
                     <fieldset class="space-y-2"><legend>引用Skill（只列当前发布版本）</legend>
-                        {options.value.skills.map(skill=><label key={skill.id} class="block"><input type="checkbox" checked={selected.value!.draft!.skill_version_ids.includes(skill.id)} onChange={event=>selected.value!.draft!.skill_version_ids=toggle(selected.value!.draft!.skill_version_ids,skill.id,event.currentTarget.checked)}/> {skill.name} · v{skill.version}</label>)}
+                        {options.value.skills.map(skill=><label key={skill.id} class="block"><input type="checkbox" checked={selected.value!.draft!.skill_version_ids.includes(skill.id)} onChange={event=>selected.value!.draft!.skill_version_ids=toggle(selected.value!.draft!.skill_version_ids,skill.id,(event.currentTarget as HTMLInputElement).checked)}/> {skill.name} · v{skill.version}</label>)}
                         {selected.value.draft.skill_version_ids.filter(id=>!options.value.skills.some(skill=>skill.id===id)).map(id=><label key={id} class="block"><input type="checkbox" checked onChange={()=>selected.value!.draft!.skill_version_ids=selected.value!.draft!.skill_version_ids.filter(value=>value!==id)}/> 不可用版本 {id}（请取消）</label>)}
                     </fieldset>
                     <fieldset class="space-y-2"><legend>允许的只读工具（空列表表示不调用工具）</legend>
-                        {options.value.tools.map(tool=><label key={tool.name} class="block"><input type="checkbox" checked={selected.value!.draft!.tools.includes(tool.name)} onChange={event=>selected.value!.draft!.tools=toggle(selected.value!.draft!.tools,tool.name,event.currentTarget.checked)}/> {tool.title}</label>)}
+                        {options.value.tools.map(tool=><label key={tool.name} class="block"><input type="checkbox" checked={selected.value!.draft!.tools.includes(tool.name)} onChange={event=>selected.value!.draft!.tools=toggle(selected.value!.draft!.tools,tool.name,(event.currentTarget as HTMLInputElement).checked)}/> {tool.title}</label>)}
                         {selected.value.draft.tools.filter(name=>!options.value.tools.some(tool=>tool.name===name)).map(name=><label key={name} class="block"><input type="checkbox" checked onChange={()=>selected.value!.draft!.tools=selected.value!.draft!.tools.filter(value=>value!==name)}/> 不可用工具 {name}（请取消）</label>)}
                     </fieldset>
                     <div class="grid gap-3 sm:grid-cols-2">{limitFields.map(([key,label,max])=><Field key={key} label={label} type="number" min={key==='max_tool_calls'?0:1} max={max} step={1} defaultValue={selected.value!.draft!.limits[key]??''}
                         onInput={event=>{const value=(event.target as HTMLInputElement).value;Object.assign(selected.value!.draft!.limits,{[key]:value===''?null:Number(value)});}}/>)}
                         <Field label="任务金额上限" inputmode="decimal" defaultValue={selected.value.draft.limits.max_cost??''} onInput={event=>selected.value!.draft!.limits.max_cost=(event.target as HTMLInputElement).value||null}/>
-                        <label>币种<select class="ui-select mt-1" value={selected.value.draft.limits.currency} onChange={event=>selected.value!.draft!.limits.currency=Number(event.currentTarget.value) as 1|2}><option value="1">CNY</option><option value="2">USD</option></select></label>
+                        <label>币种<select class="ui-select mt-1" value={selected.value.draft.limits.currency} onChange={event=>selected.value!.draft!.limits.currency=Number((event.currentTarget as HTMLSelectElement).value) as 1|2}><option value="1">CNY</option><option value="2">USD</option></select></label>
                     </div><p class="text-sm text-muted">草稿可暂缺配置；生成候选前须补齐说明、模型及全部限额。引用配置不授予运行或业务权限。</p>
                     <Button type="submit" busy={busy.value}>保存草稿</Button>
                 </fieldset>

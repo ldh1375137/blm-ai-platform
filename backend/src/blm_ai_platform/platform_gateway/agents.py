@@ -172,7 +172,7 @@ async def artifact(db, actor, request, row):
             .select_from(skill_version.join(skill, skill.c.id == skill_version.c.skill_id)).where(
                 common_filter(skill), common_filter(skill_version), skill.c.status == 1,
                 skill.c.published_version_id == skill_version.c.id,
-                skill_version.c.id.in_([int(value) for value in draft.skill_version_ids])).with_for_update())).mappings().all()
+                skill_version.c.id.in_([int(value) for value in draft.skill_version_ids])).with_for_update(read=True))).mappings().all()
         if len(versions) != len(draft.skill_version_ids):
             raise AppError(409, "agent_skill_unavailable", "引用的Skill已停用或发布版本已变化")
         skills = [row["snapshot"] for row in sorted(versions, key=lambda item: item["id"])]

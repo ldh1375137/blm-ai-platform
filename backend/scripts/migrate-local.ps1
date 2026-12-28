@@ -1,5 +1,6 @@
 ﻿param(
-    [string]$CredentialDirectory = (Join-Path $env:USERPROFILE '.config\blm-ai-platform\local')
+    [string]$CredentialDirectory = (Join-Path $env:USERPROFILE '.config\blm-ai-platform\local'),
+    [ValidatePattern('^(head|[0-9]{8}_[0-9]{4})$')][string]$Revision = 'head'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -11,7 +12,7 @@ try {
     [Environment]::SetEnvironmentVariable('BLM_MIGRATION_MYSQL', $config, 'Process')
     Push-Location -LiteralPath $backendDirectory
     try {
-        & (Join-Path $backendDirectory '.venv\Scripts\python.exe') -X utf8 -B -m alembic upgrade head
+        & (Join-Path $backendDirectory '.venv\Scripts\python.exe') -X utf8 -B -m alembic upgrade $Revision
         if ($LASTEXITCODE -ne 0) { throw '迁移未成功，请检查数据库配置和迁移日志' }
     } finally {
         Pop-Location

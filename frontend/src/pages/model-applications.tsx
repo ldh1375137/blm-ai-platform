@@ -6,7 +6,7 @@ import { useAuth } from '../auth';
 import { AccessPagination, AccessStatus, accessStatusNames, endOfDay, inputDate, RouteDetails, shanghaiTime } from '../components/model-access';
 import { Button, ErrorNotice, Field, PageHeader, Panel, Modal, SelectValue } from '../components/ui';
 import { formatMoney } from '../lib/money';
-import { api } from '../lib/api';
+import { api, can } from '../lib/api';
 import { requestKey as newRequestKey } from '../lib/request-key';
 import type { ApplicationStatus, ModelApplication, ModelGrant, Paged } from '../lib/api';
 

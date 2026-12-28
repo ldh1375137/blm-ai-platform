@@ -48,6 +48,9 @@ after(async () => {
 });
 
 for (const path of [
+    '/api/v1/agents?page=1',
+    '/api/v1/agents/options',
+    '/api/v1/agents/123/versions',
     '/v1/models',
     '/v1/chat/completions',
     '/v1/responses',

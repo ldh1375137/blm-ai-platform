@@ -21,7 +21,13 @@
 
 启用前需按授权完成：备份中台库、核对 InnoDB/utf8mb4 默认配置及菜单 ID 107 和 `/agents` 无冲突，执行 [0029 增量迁移](alembic/versions/20261228_0029_agent_definitions.py)，再执行 [最小授权 SQL](sql/20261228_0029_agent_grants.sql)。迁移的 MySQL DDL 不能整体事务回滚；部分失败先核对结构，禁止直接重跑覆盖。目标 schema 为 `20261228_0029`；Agent关闭时旧功能仍兼容 `20261225_0028`，开启后拒绝未迁移的库。启用须协调代码、迁移、授权和重启，不能仅开启开关。
 
-平台与认证服务开关分别为 `BLM_PLATFORM_GATEWAY_AGENT_DEFINITIONS_ENABLED`、`BLM_AUTH_SERVICE_AGENT_DEFINITIONS_ENABLED`，默认均为 false。完成验证后分别显式开启，并在菜单管理启用菜单、配置角色菜单及所需能力；菜单迁移默认停用且不自动分配。现有角色或管理员身份不绕过对象授权。创建与权限登记跨服务分步提交，登记中断通过 `/agents` 页面“补登记”核对；不重复创建。回退时关闭开关和菜单并保留定义、候选及审计，不自动降库或删表。
+平台与认证服务开关分别为 `BLM_PLATFORM_GATEWAY_AGENT_DEFINITIONS_ENABLED`、`BLM_AUTH_SERVICE_AGENT_DEFINITIONS_ENABLED`，默认均为 false。本机 `start-local.ps1` 读取凭据目录的 `features.config.json` 中布尔字段 `agent_definitions_enabled`，缺省关闭；配置不含凭据。完成验证后显式开启，并在菜单管理启用菜单、配置角色菜单及所需能力；菜单迁移默认停用且不自动分配。现有角色或管理员身份不绕过对象授权。创建与权限登记跨服务分步提交，登记中断通过 `/agents` 页面“补登记”核对；不重复创建。回退时关闭开关和菜单并保留定义、候选及审计，不自动降库或删表。
+
+## Agent 调度持久层
+
+[0030迁移](alembic/versions/20261228_0030_agent_dispatch.py) 新增任务、运行事件和 outbox 三张表。[内部沙箱存储](src/blm_ai_platform/workers/agent_store.py) 将任务、初始事件与调度消息同事务提交；同发起人幂等键不可更换版本或输入。认领使用行锁与 `SKIP LOCKED`，接管递增 fencing token；续租与终态提交核对持有者、令牌、有效期和截止时间，状态与事件同事务提交。outbox 有界认领、超期重投、确认令牌及超限待人工核对状态；投递只负责通知，不替代任务租约。
+
+该层没有公开任务API、独立worker进程、LangGraph检查点、审批闭环或真实模型/工具执行；只接受内部沙箱任务，正式模式不会被认领。截止任务和取消请求目前仅阻断执行，自动收敛状态的维护任务待接入。0030只在隔离库验证；本机中台可继续运行0029上的M1。仅部署M1时用 `migrate-local.ps1 -Revision 20261228_0029`；默认 `head` 包含0030。M2启用前还须准备独立worker账号、核对[增量授权](sql/20261228_0030_agent_grants.sql)及完成剩余运行链路，不能仅执行迁移即视为M2上线。
 
 ## Chat调用链路（2026-12-24，本机已执行0023迁移）
 

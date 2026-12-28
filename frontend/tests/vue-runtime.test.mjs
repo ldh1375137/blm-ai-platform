@@ -54,6 +54,36 @@ const businessRequests = [];
 const fixtureKey = { id: '700', public_id: 'a'.repeat(32), status: 'active', valid_until: '2027-01-01T00:00:00Z', scope: 'models:invoke', retrievable: true };
 const unknownRequests = [];
 const runtimeErrors = [];
+let agentDraft, agentRegistrationFailed = false;
+const agentRequests = [];
+
+test('Agent M1 creation retries registration without duplicating the draft', async () => {
+    const previous = [...user.permissions];
+    signedIn = true;
+    user.permissions.push('agent:read', 'agent:create');
+    menus.push({id:'9900',parent_id:'0',path:'/agents',name:'Agent管理',kind:2,icon:'menu',visible:1,status:1});
+    agentDraft = undefined; agentRequests.length = 0; agentRegistrationFailed = true;
+    try {
+        await navigate('/agents', 'Agent管理');
+        await click('创建Agent');
+        await fill('dialog input[name=code]', 'browser-agent');
+        await fill('dialog input[name=name]', '浏览器合成Agent');
+        await click('创建并登记', 'document.querySelector("dialog")');
+        await waitFor("document.querySelector('dialog').innerText.includes('登记暂不可用')");
+        assert.equal(agentRequests.filter(v=>v.path==='/api/v1/agents'&&v.method==='POST').length, 1);
+        agentRegistrationFailed = false;
+        await click('重试登记', 'document.querySelector("dialog")');
+        await waitFor("!document.querySelector('dialog') && document.body.innerText.includes('Agent已创建并登记')");
+        assert.equal(agentRequests.filter(v=>v.path==='/api/v1/agents'&&v.method==='POST').length, 1);
+        assert.equal(agentRequests.filter(v=>v.path==='/api/v1/permissions/resources/agent').length, 2);
+        assert.equal(await evaluate("!!document.querySelector('tbody') && ![...document.querySelectorAll('tbody button')].some(v=>v.textContent.includes('编辑'))"), true);
+        assert.deepEqual(runtimeErrors, []);
+    } finally {
+        user.permissions = previous;
+        menus.splice(menus.findIndex(v=>v.id==='9900'),1);
+        agentRegistrationFailed = false;
+    }
+});
 let vite, browser, socket, profile, origin;
 let sequence = 0;
 const pending = new Map();
@@ -111,7 +141,20 @@ before(async () => {
                 let status = 200, data;
                 if (/model-|virtual-key/.test(path)) businessRequests.push({ path, method: request.method, search: new URL(request.url, 'http://fixture').search, body });
                 if (path.startsWith('/api/v1/chat/')) chatRequests.push({ path, method: request.method, body });
-                if (path === '/api/v1/me') { status = signedIn ? 200 : 401; data = signedIn ? user : { error: { code: 'login_required', message: '请登录' } }; }
+                if (path.startsWith('/api/v1/agents')) {
+                    agentRequests.push({path, method: request.method, body});
+                    if (path === '/api/v1/agents' && request.method === 'POST') {
+                        status = 201; agentDraft = {id:'9901', ...body, status:0, lock_version:0, updated_at:'2026-12-28T06:00:00Z'};
+                        data = {id:'9901', lock_version:0, registration_required:true};
+                    } else if (path === '/api/v1/agents') data = {items:agentDraft ? [agentDraft] : [], total:agentDraft ? 1 : 0};
+                    else { status = 404; data = {error:{code:'fixture_missing',message:'未配置'}}; }
+                }
+                else if (path === '/api/v1/permissions/resources/agent') {
+                    agentRequests.push({path, method: request.method, body});
+                    status = agentRegistrationFailed ? 503 : 200;
+                    data = agentRegistrationFailed ? {error:{code:'registration_unavailable',message:'登记暂不可用'}} : {id:'9902',replayed:false};
+                }
+                else if (path === '/api/v1/me') { status = signedIn ? 200 : 401; data = signedIn ? user : { error: { code: 'login_required', message: '请登录' } }; }
                 else if (path === '/api/v1/auth/local/login') { signedIn = true; data = user; }
                 else if (path === '/api/v1/me/profile') data = { ...user, status: 1, login_methods: ['账号密码', '企业飞书'],
                     departments: [{ id: '10', name: '测试部门', primary: true, status: 1 }], roles: [{ id: 1, name: '测试角色' }] };

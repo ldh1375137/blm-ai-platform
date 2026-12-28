@@ -23,7 +23,7 @@ from blm_ai_platform.shared.authorization import capable, require_capability, re
 from blm_ai_platform.shared.browser_auth import protect_browser_request
 from blm_ai_platform.shared.errors import AppError
 from blm_ai_platform.shared.context import request_context
-from blm_ai_platform.shared.db.schema import EXPECTED_SCHEMA_REVISION
+from blm_ai_platform.shared.db.schema import schema_revision_supported
 
 router = APIRouter(prefix="/api/v1/permissions", tags=["permission-governance"], dependencies=[Depends(protect_browser_request)])
 ACTIONS = {
@@ -548,7 +548,8 @@ class AgentRegistration(BaseModel):
 async def register_agent(body: AgentRegistration, actor: CurrentAccount, db: Database, request: Request):
     if not request.app.state.settings.agent_definitions_enabled:
         raise AppError(404, "agent_definitions_disabled", "Agent定义管理尚未启用")
-    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) != EXPECTED_SCHEMA_REVISION:
+    if not schema_revision_supported(await db.scalar(sa.text("SELECT version_num FROM alembic_version")),
+        agent_definitions_enabled=True):
         raise AppError(503, "agent_migration_required", "启用Agent定义管理前须完成0029迁移")
     if int(body.agent_id) >= 2**63:
         raise AppError(422, "agent_id_invalid", "AgentID超出范围")
@@ -580,9 +581,12 @@ async def register_agent(body: AgentRegistration, actor: CurrentAccount, db: Dat
             environment=actor.environment, action=action) for action in ACTIONS["agent"]]
         await db.execute(delegation.update().where(delegation.c.id == root["id"]).values(resources=scopes))
         for action in ("manage_access", "view", "edit", "publish"):
-            await db.execute(resource_access.insert().values(id=secrets.randbelow(2**63 - 1) + 1, subject_type=1,
+            statement = insert(resource_access).values(id=secrets.randbelow(2**63 - 1) + 1, subject_type=1,
                 subject_id=root["admin_user_id"], resource_type="agent", resource_id=source["id"], environment=actor.environment,
-                action=action, valid_until=root["valid_until"], status=1, reason="root-resource-management", **author(actor)))
+                action=action, valid_until=root["valid_until"], status=1, reason="root-resource-management", **author(actor))
+            # 创建者可能同时持有一个或多个根委派，合并有效期而不重复插入对象动作。
+            await db.execute(statement.on_duplicate_key_update(
+                valid_until=sa.func.greatest(resource_access.c.valid_until, root["valid_until"])))
     await log(db, actor, "resource:register", source["id"], dict(resource_type="agent"))
     await db.commit()
     return dict(id=str(ident), replayed=False)

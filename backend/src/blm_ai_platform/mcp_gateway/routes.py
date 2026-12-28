@@ -22,7 +22,7 @@ from blm_ai_platform.mcp_gateway.transport import connection, digest, discover, 
 from blm_ai_platform.shared.browser_auth import BrowserPrincipal, session_cookie_name
 from blm_ai_platform.shared.context import get_request_context
 from blm_ai_platform.shared.db.dependencies import get_db_session
-from blm_ai_platform.shared.db.schema import EXPECTED_SCHEMA_REVISION
+from blm_ai_platform.shared.db.schema import schema_revision_supported
 from blm_ai_platform.shared.errors import AppError
 from blm_ai_platform.shared.authorization import capable, require_capability, resource_allowed, require_resource,log_users
 from blm_ai_platform.shared.service_auth import ServiceClaims, require_service_scope
@@ -41,7 +41,7 @@ async def principal(request: Request, claims: Annotated[ServiceClaims, Depends(r
 
 async def database(session: Annotated[AsyncSession, Depends(get_db_session)]):
     revision = await session.scalar(sa.text("SELECT version_num FROM alembic_version"))
-    if revision != EXPECTED_SCHEMA_REVISION:
+    if not schema_revision_supported(revision, agent_definitions_enabled=True):
         raise AppError(503, "mcp_migration_required", "MCP数据库迁移尚未执行")
     try:
         yield session

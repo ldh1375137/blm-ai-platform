@@ -528,6 +528,14 @@ class EntryTests(IsolatedAsyncioTestCase):
         self.assertEqual(caught.exception.code, "mcp_migration_required")
         db.execute.assert_not_awaited()
 
+    async def test_schema_revision_guard_accepts_m1_and_m2_without_forcing_m2_deployment(self):
+        for revision in ("20261228_0029", "20261228_0030"):
+            db = db_fixture()
+            db.scalar.return_value = revision
+            dependency = routes.database(db)
+            self.assertIs(await anext(dependency), db)
+            await dependency.aclose()
+
     async def test_employee_call_history_is_own_only_and_management_audit_denied(self):
         db = db_fixture()
         db.execute.return_value.mappings.return_value.all.return_value = []

@@ -49,7 +49,7 @@ export const ApplicationKeysPage = defineComponent(() => {
         }catch(failure){modalError.value=failure;}finally{busy.value=false;}
     }
     return ()=><>
-        <PageHeader title="应用Key" description="每个应用可签发多个Key；仍实时检查持有人的模型授权、应用状态与预算。"
+        <PageHeader eyebrow="ACCESS" title="应用Key" description="每个应用可签发多个Key；仍实时检查持有人的模型授权、应用状态与预算。"
             action={<div class="flex gap-2"><RouterLink to="/client-applications" class="ui-button ui-button--secondary">返回应用</RouterLink><Button onClick={()=>open('issue')}>签发Key</Button></div>}/>
         <ErrorNotice error={error.value}/>{notice.value&&<p role="status" class="mb-3 text-sm">{notice.value}</p>}
         <Panel><div class="table-scroll"><table class="ui-table min-w-[800px]"><thead><tr>{['序号','公开标识','持有人','允许模型 / 访问组','有效期','状态','操作'].map(v=><th key={v}>{v}</th>)}</tr></thead><tbody>
