@@ -1,4 +1,4 @@
-"""M2首段：仅沙箱调度持久层。无图执行器、模型调用或外部业务操作。"""
+"""沙箱任务的持久调度、租约与终态收尾，不执行模型或外部业务操作"""
 
 from dataclasses import dataclass
 from datetime import timedelta
@@ -39,8 +39,9 @@ class RunStore:
     def __init__(self, session_factory):
         self.sessions = session_factory
 
-    async def submit_sandbox(self, *, agent_id, version_id, initiator_user_id, request_key, request):
-        """仅内部沙箱入口；正式入口仍须另行接入对象授权、发布门禁和预算。"""
+    async def submit_sandbox(self, *, agent_id, version_id, initiator_user_id, request_key, request,
+        department_id=0):
+        """入口负责主体与对象授权；固定沙箱不调用模型或业务工具"""
         if (any(type(value) is not int or not 0 < value < 2**63 for value in (agent_id, version_id, initiator_user_id))
             or not isinstance(request_key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", request_key)
             or not isinstance(request, str) or not request.strip() or len(request) > 8000):
@@ -66,11 +67,12 @@ class RunStore:
             ident = identifier()
             values = dict(id=ident, agent_id=agent_id, agent_version_id=version_id,
                 artifact_hash=version["artifact_hash"], initiator_user_id=initiator_user_id,
-                source="sandbox", run_mode=2, request_key=request_key, input=dict(request=request),
+                department_id=department_id, source="sandbox", run_mode=2,
+                request_key=request_key, input=dict(request=request),
                 status=1, deadline_at=now + timedelta(seconds=limits.run_timeout_seconds),
                 create_user_id=initiator_user_id, create_user_name="sandbox")
             statement = insert(agent_run).values(**values)
-            await db.execute(statement.on_duplicate_key_update(id=agent_run.c.id))
+            await db.execute(statement.on_duplicate_key_update(lock_version=agent_run.c.lock_version))
             row = (await db.execute(sa.select(agent_run).where(agent_run.c.tenant_id == 0,
                 agent_run.c.initiator_user_id == initiator_user_id, agent_run.c.request_key == request_key)
                 .with_for_update())).mappings().one()
@@ -170,3 +172,23 @@ class RunStore:
                 agent_outbox.c.status == 1, agent_outbox.c.lock_version == token,
                 agent_outbox.c.next_attempt_at > now).values(status=2))
             return result.rowcount == 1
+
+    async def reconcile(self, *, batch_size=100):
+        """有界收尾已取消或超时的沙箱任务，状态和事件同事务提交"""
+        if type(batch_size) is not int or not 1 <= batch_size <= 100:
+            raise AppError(422, "agent_batch_invalid", "收尾批次无效")
+        async with self.sessions.begin() as db:
+            await require_schema(db)
+            now = await clock(db)
+            rows = (await db.execute(sa.select(agent_run).where(agent_run.c.tenant_id == 0,
+                agent_run.c.is_deleted == 0, agent_run.c.run_mode == 2, agent_run.c.status.in_([1, 2]),
+                sa.or_(agent_run.c.cancel_requested == 1, agent_run.c.deadline_at <= now))
+                .order_by(agent_run.c.id).limit(batch_size).with_for_update(skip_locked=True))).mappings().all()
+            for row in rows:
+                cancelled = bool(row["cancel_requested"])
+                code = "agent_run_cancelled" if cancelled else "agent_run_timeout"
+                await db.execute(agent_run.update().where(agent_run.c.id == row["id"]).values(
+                    status=5 if cancelled else 4, error_code=code, lease_owner="", lease_until=now,
+                    fence_token=row["fence_token"] + 1))
+                await self._event(db, row, "run.cancelled" if cancelled else "run.failed", dict(error_code=code))
+            return len(rows)

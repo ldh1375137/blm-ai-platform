@@ -142,6 +142,7 @@ async def main():
             if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) != "20261228_0031":
                 raise AppError(503, "agent_checkpoint_migration_required", "检查点需先完成0031迁移")
         while not stop.is_set():
+            await store.reconcile()
             lease = await store.claim(owner, lease_seconds=args.lease_seconds)
             if lease:
                 try:
@@ -151,7 +152,9 @@ async def main():
                     print(json.dumps(dict(event="sandbox.failed", run_id=str(lease.run_id),
                         code=error.code if isinstance(error, AppError) else "agent_sandbox_execution_failed")), flush=True)
                     if args.once:
+                        await store.reconcile()
                         return 1
+                await store.reconcile()
             if args.once:
                 return 0
             with suppress(TimeoutError):

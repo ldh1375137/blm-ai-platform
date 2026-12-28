@@ -13,6 +13,7 @@ from blm_ai_platform.platform_gateway.chat import router as chat_router
 from blm_ai_platform.platform_gateway.mcp import router as mcp_router
 from blm_ai_platform.platform_gateway.skills import router as skills_router
 from blm_ai_platform.platform_gateway.agents import router as agents_router
+from blm_ai_platform.platform_gateway.agent_runs import router as agent_runs_router
 from blm_ai_platform.shared.app_factory import create_service_app
 
 app = create_service_app(
@@ -49,4 +50,5 @@ app.include_router(chat_router)
 app.include_router(mcp_router)
 app.include_router(skills_router)
 app.include_router(agents_router)
+app.include_router(agent_runs_router)
 app.include_router(router)

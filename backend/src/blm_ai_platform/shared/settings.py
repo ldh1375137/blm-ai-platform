@@ -86,6 +86,7 @@ class ServiceSettings(BaseSettings):
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     docs_enabled: bool = True
     agent_definitions_enabled: bool = False
+    agent_sandbox_enabled: bool = False
     internal_timeout_seconds: float = Field(default=3.0, gt=0, le=30)
     internal_token_ttl_seconds: int = Field(default=60, ge=1, le=300)
     trusted_callers: dict[ServiceName, ServiceCredential] = Field(default_factory=dict, repr=False)

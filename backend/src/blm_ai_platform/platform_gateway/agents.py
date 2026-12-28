@@ -64,7 +64,7 @@ def summary(row):
 
 
 @router.get("", summary="按对象查看授权过滤后分页列出Agent")
-async def listing(actor: Employee, db: Database, page: Page = 1, page_size: PageSize = 20,
+async def listing(actor: Employee, db: Database, request: Request, page: Page = 1, page_size: PageSize = 20,
     name: Annotated[str, Query(max_length=100)] = "", status: Annotated[int | None, Query(ge=0, le=2)] = None):
     require_capability(actor, "agent:read")
     conditions = [common_filter(agent), agent.c.id.in_(visible_ids(actor))]
@@ -75,7 +75,8 @@ async def listing(actor: Employee, db: Database, page: Page = 1, page_size: Page
     total = await db.scalar(sa.select(sa.func.count()).select_from(agent).where(*conditions))
     rows = (await db.execute(sa.select(agent).where(*conditions).order_by(agent.c.id.desc())
         .offset((page - 1) * page_size).limit(page_size))).mappings().all()
-    return dict(items=[summary(row) for row in rows], total=total, page=page, page_size=page_size)
+    return dict(items=[summary(row) for row in rows], total=total, page=page, page_size=page_size,
+        sandbox_enabled=request.app.state.settings.agent_sandbox_enabled)
 
 
 @router.get("/registration-options", summary="创建者读取本人创建记录的登记凭据，不返回草稿或版本")

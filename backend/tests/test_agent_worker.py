@@ -259,3 +259,51 @@ raise SystemExit(asyncio.run(worker.main()))
         self.assertEqual(process.returncode, 1, out.decode())
         self.assertEqual(await self.scalar(sa.select(agent_run.c.status)), 1)
         self.assertEqual(await self.scalar(sa.select(agent_run.c.fence_token)), 0)
+
+    async def http_sandbox(self):
+        from blm_ai_platform.platform_gateway import agent_runs
+        self.app.include_router(agent_runs.router)
+        self.app.state.settings.agent_sandbox_enabled = True
+        async with self.root_engine.begin() as db:
+            row = (await db.execute(sa.select(agent_run))).mappings().one()
+            await db.execute(sa.text(f"GRANT SELECT ON `{self.database}`.`od_agent_step` TO '{self.runtime_user}'@'localhost'"))
+        self.identity.people[201].resource_access.append(dict(resource_type="agent",
+            resource_id=str(row["agent_id"]), action="run", environment=1))
+        return f"/agents/{row['agent_id']}/sandbox-runs", str(row["agent_version_id"])
+
+    async def test_http_submission_worker_and_terminal_stream_form_one_loop(self):
+        base, version = await self.http_sandbox()
+        async with self.root_engine.begin() as db:
+            for table in (agent_outbox, agent_event, agent_run):
+                await db.execute(table.delete())
+        created = self.accept(await self.request("POST", base, 201,
+            dict(version_id=version, request_key="http-worker", request="HTTP合成输入")), 201)
+        process = await self.start_process()
+        out, err = await asyncio.wait_for(process.communicate(), timeout=30)
+        self.assertEqual(process.returncode, 0, (out.decode(), err.decode()))
+        result = self.accept(await self.request("GET", f"{base}/{created['id']}", 201))
+        self.assertEqual(result["status"], "succeeded")
+        self.assertEqual([item["node"] for item in result["steps"]], ["facts", "summary"])
+        self.assertEqual(result["steps"][1]["output"], dict(result=dict(sandbox=True, input_length=8)))
+        streamed = await self.request("GET", f"{base}/{created['id']}/events", 201)
+        self.assertIn('"status": "succeeded"', streamed.text)
+        self.assertEqual(streamed.text.count("event: run.snapshot"), 1)
+
+    async def test_worker_maintenance_closes_cancelled_and_expired_queued_tasks(self):
+        base, version = await self.http_sandbox()
+        self.accept(await self.request("POST", f"{base}/{self.run_id}/cancel", 201, {}))
+        process = await self.start_process()
+        out, err = await asyncio.wait_for(process.communicate(), timeout=30)
+        self.assertEqual(process.returncode, 0, (out.decode(), err.decode()))
+        self.assertEqual(self.accept(await self.request("GET", f"{base}/{self.run_id}", 201))["status"], "cancelled")
+        created = self.accept(await self.request("POST", base, 201,
+            dict(version_id=version, request_key="expired-worker", request="合成超时")), 201)
+        await self.modify(agent_run.update().where(agent_run.c.id == int(created["id"])).values(
+            deadline_at=sa.text("'1970-01-01 00:00:00'")))
+        process = await self.start_process()
+        out, err = await asyncio.wait_for(process.communicate(), timeout=30)
+        self.assertEqual(process.returncode, 0, (out.decode(), err.decode()))
+        result = self.accept(await self.request("GET", f"{base}/{created['id']}", 201))
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(result["error_code"], "agent_run_timeout")
+        self.assertEqual(await self.scalar(sa.select(sa.func.count()).select_from(step)), 0)

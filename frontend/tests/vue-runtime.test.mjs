@@ -56,6 +56,71 @@ const unknownRequests = [];
 const runtimeErrors = [];
 let agentDraft, agentRegistrationFailed = false;
 const agentRequests = [];
+let agentSandboxEnabled = false, agentSubmissionFailed = false, agentSandboxRun;
+
+test('Agent sandbox retries one request, streams progress and confirms cancellation', async () => {
+    const previous = {...user, permissions:[...user.permissions]};
+    signedIn = true;
+    Object.assign(user, {environment:1, permissions:[...user.permissions,'agent:read','agent:run'],
+        resource_access:[{resource_type:'agent',resource_id:'9901',action:'view',environment:1},
+            {resource_type:'agent',resource_id:'9901',action:'run',environment:1}]});
+    menus.push({id:'9900',parent_id:'0',path:'/agents',name:'Agent管理',kind:2,icon:'menu',visible:1,status:1});
+    agentDraft={id:'9901',name:'沙箱合成Agent',code:'sandbox',status:0,updated_at:'2026-12-28T06:00:00Z'};
+    agentSandboxEnabled=true; agentSubmissionFailed=true; agentSandboxRun=undefined; agentRequests.length=0;
+    try {
+        await navigate('/agents','Agent管理');
+        await waitFor("[...document.querySelectorAll('button')].some(v=>v.textContent.trim()==='沙箱任务')");
+        await click('沙箱任务');
+        await waitFor("document.querySelector('dialog').innerText.includes('暂无本人任务')");
+        await click('创建沙箱任务');
+        await waitFor("document.querySelector('dialog select')?.value === '9910'");
+        await fill('dialog textarea','浏览器合成沙箱输入');
+        await click('提交沙箱任务');
+        await waitFor("document.querySelector('dialog').innerText.includes('提交响应暂不可用')");
+        assert.equal(await evaluate("document.querySelector('dialog textarea').matches(':disabled')"),true);
+        agentSubmissionFailed=false;
+        await click('重试提交');
+        await waitFor("document.querySelector('dialog').innerText.includes('状态已保存')");
+        const posts=agentRequests.filter(v=>v.path.endsWith('/sandbox-runs')&&v.method==='POST');
+        assert.equal(posts.length,2); assert.deepEqual(posts[0].body,posts[1].body);
+        await click('刷新任务');
+        await waitFor("document.querySelector('dialog').innerText.includes('状态：执行中')");
+        assert.equal(agentRequests.filter(v=>v.path.endsWith('/sandbox-runs')&&v.method==='POST').length,2);
+        await click('取消任务');
+        assert.equal(agentRequests.filter(v=>v.path.endsWith('/cancel')).length,0);
+        await click('确认取消');
+        await waitFor("document.querySelector('dialog').innerText.includes('状态：已取消')");
+        assert.equal(agentRequests.filter(v=>v.path.endsWith('/cancel')).length,1);
+        await click('关闭','document.querySelector("dialog footer")');
+        await click('沙箱任务');
+        await waitFor("document.querySelector('dialog').innerText.includes('已取消')");
+        assert.equal(agentRequests.filter(v=>v.path.endsWith('/sandbox-runs')&&v.method==='POST').length,2);
+        assert.deepEqual(runtimeErrors,[]);
+    } finally {
+        for(const key of Object.keys(user)) if(!(key in previous))delete user[key];
+        Object.assign(user,previous); menus.splice(menus.findIndex(v=>v.id==='9900'),1);
+        agentSandboxEnabled=false; agentSubmissionFailed=false;
+    }
+});
+
+test('Agent sandbox view permission does not expose task submission', async () => {
+    const previous={...user,permissions:[...user.permissions]};
+    signedIn=true; user.permissions.push('agent:read');
+    user.environment=1; user.resource_access=[{resource_type:'agent',resource_id:'9901',action:'view',environment:1}];
+    menus.push({id:'9900',parent_id:'0',path:'/agents',name:'Agent管理',kind:2,icon:'menu',visible:1,status:1});
+    agentSandboxEnabled=true; agentSandboxRun=undefined;
+    agentDraft={id:'9901',name:'只读合成Agent',code:'readonly',status:0,updated_at:'2026-12-28T06:00:00Z'};
+    try {
+        await navigate('/agents','Agent管理');
+        await waitFor("[...document.querySelectorAll('button')].some(v=>v.textContent.trim()==='沙箱任务')");
+        await click('沙箱任务');
+        await waitFor("document.querySelector('dialog').innerText.includes('暂无本人任务')");
+        assert.equal(await evaluate("[...document.querySelectorAll('dialog button')].some(v=>v.textContent.includes('创建沙箱任务'))"),false);
+    } finally {
+        for(const key of Object.keys(user)) if(!(key in previous))delete user[key];
+        Object.assign(user,previous); menus.splice(menus.findIndex(v=>v.id==='9900'),1); agentSandboxEnabled=false;
+    }
+});
 
 test('Agent M1 creation retries registration without duplicating the draft', async () => {
     const previous = [...user.permissions];
@@ -146,7 +211,25 @@ before(async () => {
                     if (path === '/api/v1/agents' && request.method === 'POST') {
                         status = 201; agentDraft = {id:'9901', ...body, status:0, lock_version:0, updated_at:'2026-12-28T06:00:00Z'};
                         data = {id:'9901', lock_version:0, registration_required:true};
-                    } else if (path === '/api/v1/agents') data = {items:agentDraft ? [agentDraft] : [], total:agentDraft ? 1 : 0};
+                    } else if (path === '/api/v1/agents') data = {items:agentDraft ? [agentDraft] : [], total:agentDraft ? 1 : 0,sandbox_enabled:agentSandboxEnabled};
+                    else if(path==='/api/v1/agents/9901/versions') data={items:[{id:'9910',version_no:1}],total:1};
+                    else if(path==='/api/v1/agents/9901/sandbox-runs') {
+                        if(request.method==='POST') {
+                            agentSandboxRun??={id:'9920',version_id:body.version_id,status:'running',cancel_requested:false,
+                                error_code:'',created_at:'2026-12-28T06:00:00Z',deadline_at:'2026-12-28T07:00:00Z',
+                                input:{request:body.request},steps:[],events:[{sequence:1,type:'checkpoint.saved',payload:{},created_at:'2026-12-28T06:00:00Z'}]};
+                            status=agentSubmissionFailed?503:201;
+                            data=agentSubmissionFailed?{error:{code:'synthetic_response_lost',message:'提交响应暂不可用'}}:{id:agentSandboxRun.id};
+                        }else data={items:agentSandboxRun?[agentSandboxRun]:[],total:agentSandboxRun?1:0};
+                    }
+                    else if(path==='/api/v1/agents/9901/sandbox-runs/9920/events') {
+                        response.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store'});
+                        response.end(`event: run.snapshot\ndata: ${JSON.stringify(agentSandboxRun)}\n\n`);return;
+                    }
+                    else if(path==='/api/v1/agents/9901/sandbox-runs/9920/cancel') {
+                        agentSandboxRun={...agentSandboxRun,status:'cancelled',cancel_requested:true};data=agentSandboxRun;
+                    }
+                    else if(path==='/api/v1/agents/9901/sandbox-runs/9920') data=agentSandboxRun;
                     else { status = 404; data = {error:{code:'fixture_missing',message:'未配置'}}; }
                 }
                 else if (path === '/api/v1/permissions/resources/agent') {

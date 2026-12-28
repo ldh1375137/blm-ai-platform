@@ -6,11 +6,17 @@
 $ErrorActionPreference = 'Stop'
 $featureFile = Join-Path $CredentialDirectory 'features.config.json'
 $agentDefinitionsEnabled = $false
+$agentSandboxEnabled = $false
 if (Test-Path -LiteralPath $featureFile) {
     $features = Get-Content -LiteralPath $featureFile -Raw | ConvertFrom-Json
     if ($features.agent_definitions_enabled -isnot [bool]) { throw '本机功能配置 agent_definitions_enabled 必须为布尔值' }
     $agentDefinitionsEnabled = $features.agent_definitions_enabled
+    if ($null -ne $features.agent_sandbox_enabled) {
+        if ($features.agent_sandbox_enabled -isnot [bool]) { throw '本机功能配置 agent_sandbox_enabled 必须为布尔值' }
+        $agentSandboxEnabled = $features.agent_sandbox_enabled
+    }
 }
+if ($agentSandboxEnabled -and -not $agentDefinitionsEnabled) { throw '沙箱任务须先启用Agent定义管理' }
 $backendDirectory = Split-Path $PSScriptRoot -Parent
 $pythonExecutable = Join-Path $backendDirectory '.venv\Scripts\python.exe'
 $serviceDefinitions = @(
@@ -65,6 +71,9 @@ foreach ($service in $serviceDefinitions) {
     $variables[$prefix + 'ENVIRONMENT'] = 'local'
     $variables[$prefix + 'STORAGE_REQUIRED'] = 'true'
     $variables[$prefix + 'AGENT_DEFINITIONS_ENABLED'] = $agentDefinitionsEnabled.ToString().ToLowerInvariant()
+    if ($service.Name -eq 'platform-gateway') {
+        $variables[$prefix + 'AGENT_SANDBOX_ENABLED'] = $agentSandboxEnabled.ToString().ToLowerInvariant()
+    }
     $variables[$prefix + 'MYSQL'] = @{ host = '127.0.0.1'; port = 3306; database = 'blm_ai_platform'; username = $mysqlCredential.UserName; password = $mysqlCredential.GetNetworkCredential().Password; server_public_key_file = $publicKeyFile } | ConvertTo-Json -Compress
     $variables[$prefix + 'REDIS'] = @{ host = '127.0.0.1'; port = 6379; database = 0; username = $redisCredential.UserName; password = $redisCredential.GetNetworkCredential().Password } | ConvertTo-Json -Compress
     $variables[$prefix + 'TRUSTED_CALLERS'] = $callers | ConvertTo-Json -Depth 4 -Compress

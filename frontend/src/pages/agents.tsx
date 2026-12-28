@@ -3,6 +3,7 @@ import { useAuth } from '../auth';
 import { AccessPagination, shanghaiTime } from '../components/model-access';
 import { Badge, Button, ErrorNotice, Field, Modal, PageHeader, Panel } from '../components/ui';
 import { agentRead, agentSave, api, can, canResource, permissionSave } from '../lib/api';
+import { AgentRuns } from './agent-runs';
 
 interface Limits {
     max_model_calls:number; max_tool_calls:number; parallel_reads:number; parallel_writes:1;
@@ -22,9 +23,9 @@ interface Audit { id:string;action:string;actor:string;created_at:string;request
 interface Options {
     models:{id:string;name:string}[]; skills:{id:string;name:string;version:number}[]; tools:{name:string;title:string}[];
 }
-interface Page<T> {items:T[];total:number}
-type Dialog = 'create'|'edit'|'detail'|'candidate'|'versions'|'audits'|'register'|null;
-const titles = {create:'创建Agent',edit:'编辑草稿',detail:'草稿详情',candidate:'生成候选版本',versions:'候选版本',audits:'操作日志',register:'补登记Agent'};
+interface Page<T> {items:T[];total:number;sandbox_enabled?:boolean}
+type Dialog = 'create'|'edit'|'detail'|'candidate'|'versions'|'audits'|'register'|'tasks'|null;
+const titles = {create:'创建Agent',edit:'编辑草稿',detail:'草稿详情',candidate:'生成候选版本',versions:'候选版本',audits:'操作日志',register:'补登记Agent',tasks:'沙箱任务'};
 const limitFields = [
     ['max_model_calls','模型调用上限',8], ['max_tool_calls','工具调用上限',20], ['parallel_reads','并行只读节点上限',2],
     ['max_tokens','任务token上限',1000000], ['run_timeout_seconds','任务总时限（秒）',86400],
@@ -39,6 +40,7 @@ export const AgentsPage = defineComponent(() => {
     const options = ref<Options>({models:[],skills:[],tools:[]});
     const historyPage = ref(1), historyTotal = ref(0), versions = ref<Version[]>([]), audits = ref<Audit[]>([]);
     const registrations = ref<{id:string;name:string;code:string}[]>([]), snapshot = ref<unknown>(null);
+    const sandboxEnabled = ref(false);
     let controller:AbortController|undefined, dialogController:AbortController|undefined, mutationController:AbortController|undefined;
     let alive = true;
     onBeforeUnmount(() => {alive=false;controller?.abort();dialogController?.abort();mutationController?.abort();});
@@ -49,7 +51,7 @@ export const AgentsPage = defineComponent(() => {
         loading.value=true;error.value=null;items.value=[];
         try {
             const result = await agentRead<Page<Agent>>(`?page=${page.value}&name=${encodeURIComponent(query.value)}`,current.signal);
-            if (!current.signal.aborted) {items.value=result.items;total.value=result.total;}
+            if (!current.signal.aborted) {items.value=result.items;total.value=result.total;sandboxEnabled.value=!!result.sandbox_enabled;}
         } catch (failure) {if(!current.signal.aborted) error.value=failure;}
         finally {if(!current.signal.aborted) loading.value=false;}
     }
@@ -80,7 +82,7 @@ export const AgentsPage = defineComponent(() => {
         dialogLoading.value=false;
         historyPage.value=1;historyTotal.value=0;
         if(mode==='versions'||mode==='audits'||mode==='register'){await history();return;}
-        if(!item)return;
+        if(!item||mode==='tasks')return;
         dialogLoading.value=true;
         try {
             const [detail,choices]=await Promise.all([agentRead<Agent>(`/${item.id}`,current.signal),
@@ -137,7 +139,7 @@ export const AgentsPage = defineComponent(() => {
         <PageHeader eyebrow="AGENTS" title="Agent管理" action={can(auth.user,'agent:create')?<>
             <Button onClick={()=>void open('create')}>创建Agent</Button>
             <Button variant="secondary" onClick={()=>void open('register')}>补登记</Button></>:undefined}/>
-        <p class="mb-3 text-sm text-muted">维护只读Agent草稿与候选版本。发布、评测和任务运行将在后续阶段开放。</p>
+        <p class="mb-3 text-sm text-muted">维护只读Agent草稿与候选版本。{sandboxEnabled.value?'可通过沙箱任务查看执行过程与恢复结果。':'正式发布、评测和运行将在后续阶段开放。'}</p>
         <ErrorNotice error={error.value}/>{notice.value&&<p role="status" class="mb-3 text-sm text-brand">{notice.value}</p>}
         {!can(auth.user,'agent:read')?<ErrorNotice error="没有Agent查看能力。"/>:<Panel>
             <form class="system-filter-bar" onSubmit={event=>{event.preventDefault();if(page.value===1&&query.value===name.value.trim())void load();else{page.value=1;query.value=name.value.trim();}}}>
@@ -155,13 +157,14 @@ export const AgentsPage = defineComponent(() => {
                             <Button variant="ghost" onClick={()=>void open('candidate',item)}>生成候选</Button></>}
                         <Button variant="ghost" onClick={()=>void open('versions',item)}>版本</Button>
                         <Button variant="ghost" onClick={()=>void open('audits',item)}>日志</Button>
+                        {sandboxEnabled.value&&<Button variant="ghost" onClick={()=>void open('tasks',item)}>沙箱任务</Button>}
                     </div></td>
                 </tr>)}</tbody></table></div>
             {!items.value.length&&<p role="status" class="p-6 text-center text-sm text-muted">{loading.value?'正在读取…':error.value?'读取失败，请重试':'暂无可见Agent。新建后可通过补登记恢复未完成的权限登记。'}</p>}
             <AccessPagination page={page.value} total={total.value} loading={loading.value} onPage={value=>page.value=value}/>
         </Panel>}
         {dialog.value&&<Modal title={titles[dialog.value]} busy={busy.value} error={modalError.value} onClose={close}>
-            {dialogLoading.value?<p role="status">正在读取…</p>:dialog.value==='create'?<form class="space-y-4" onSubmit={create}>
+            {dialog.value==='tasks'&&selected.value?<AgentRuns agentId={selected.value.id} onBusy={value=>busy.value=value}/>:dialogLoading.value?<p role="status">正在读取…</p>:dialog.value==='create'?<form class="space-y-4" onSubmit={create}>
                 <fieldset disabled={busy.value||!!createdId.value} class="space-y-4">
                     <Field label="编码" name="code" required pattern="[a-z][a-z0-9-]{0,99}" maxlength={100}/>
                     <Field label="名称" name="name" required maxlength={100}/><Field label="用途说明" name="description" maxlength={2000}/>
