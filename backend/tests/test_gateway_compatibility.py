@@ -358,6 +358,8 @@ class CompatibleReservationTests(IsolatedAsyncioTestCase):
                                   scalar=AsyncMock(side_effect=[None, None, 0]), commit=AsyncMock())
         self.request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=SimpleNamespace(
             model_credentials_master_key=SecretStr("fixture")))))
+        self.request.app.state.internal_client = SimpleNamespace(
+            get_key_principal=AsyncMock(return_value=self.actor))
         self.body = ResponsesInput(model="logical", input="question", prompt_cache_key="private cache")
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)

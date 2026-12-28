@@ -91,11 +91,11 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         self.install_database(revisions=["previous-version"])
         self.assertEqual((await self.storage.check_readiness())["schema"], "version_mismatch")
 
-    async def test_m1_schema_remains_ready_with_definitions_enabled_before_m2_deployment(self):
+    async def test_older_agent_schema_requires_migration_for_current_models(self):
         self.storage.settings.agent_definitions_enabled = True
         self.install_database(revisions=["20261228_0029"])
         self.install_redis()
-        self.assertEqual(await self.storage.check_readiness(), {"mysql": "ok", "schema": "ok", "redis": "ok"})
+        self.assertEqual(await self.storage.check_readiness(), {"mysql": "ok", "schema": "version_mismatch", "redis": "ok"})
 
     async def test_newer_schema_is_not_ready(self):
         self.install_database(revisions=["next-version"])

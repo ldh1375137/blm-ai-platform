@@ -31,16 +31,19 @@ async def clock(db):
 
 
 async def require_schema(db):
-    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {"20261228_0030", "20261228_0031"}:
+    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {"20261228_0030", "20261228_0031", "20261228_0032"}:
         raise AppError(503, "agent_runtime_migration_required", "Agent调度需先完成0030迁移")
 
 
 class RunStore:
-    def __init__(self, session_factory):
+    def __init__(self, session_factory, *, run_mode=2):
         self.sessions = session_factory
+        if run_mode not in {1, 2, 3}:
+            raise ValueError("不支持的任务模式")
+        self.run_mode = run_mode
 
     async def submit_sandbox(self, *, agent_id, version_id, initiator_user_id, request_key, request,
-        department_id=0):
+        department_id=0, _formal=False, _evaluation=False, trace_id="", request_id="", conversation_id=0):
         """入口负责主体与对象授权；固定沙箱不调用模型或业务工具"""
         if (any(type(value) is not int or not 0 < value < 2**63 for value in (agent_id, version_id, initiator_user_id))
             or not isinstance(request_key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", request_key)
@@ -48,13 +51,15 @@ class RunStore:
             raise AppError(422, "agent_run_input_invalid", "任务标识、幂等键或输入无效")
         async with self.sessions.begin() as db:
             await require_schema(db)
-            definition = (await db.execute(sa.select(agent.c.id).where(agent.c.id == agent_id,
+            definition = (await db.execute(sa.select(agent).where(agent.c.id == agent_id,
                 agent.c.tenant_id == 0, agent.c.is_deleted == 0).with_for_update())).first()
             version = (await db.execute(sa.select(agent_version).where(agent_version.c.id == version_id,
                 agent_version.c.agent_id == agent_id, agent_version.c.tenant_id == 0,
                 agent_version.c.is_deleted == 0))).mappings().one_or_none()
             if not definition or not version or version["schema_version"] != 1:
                 raise AppError(409, "agent_version_unavailable", "候选版本不存在或结构版本不支持")
+            if _formal and (definition._mapping["status"] != 1 or definition._mapping["published_version_id"] != version_id):
+                raise AppError(409, "agent_not_published", "正式任务只能使用当前已发布版本")
             artifact = version["artifact"]
             if (not artifact or canonical_hash(artifact) != version["artifact_hash"]
                 or artifact.get("graph", {}).get("template") != "readonly-tools-v1"
@@ -67,10 +72,14 @@ class RunStore:
             ident = identifier()
             values = dict(id=ident, agent_id=agent_id, agent_version_id=version_id,
                 artifact_hash=version["artifact_hash"], initiator_user_id=initiator_user_id,
-                department_id=department_id, source="sandbox", run_mode=2,
+                department_id=department_id, source="evaluation" if _evaluation else "chat" if conversation_id else "web" if _formal else "sandbox",
+                run_mode=3 if _evaluation else 1 if _formal else 2,
                 request_key=request_key, input=dict(request=request),
                 status=1, deadline_at=now + timedelta(seconds=limits.run_timeout_seconds),
                 create_user_id=initiator_user_id, create_user_name="sandbox")
+            if _formal or _evaluation:
+                values.update(trace_id=trace_id or secrets.token_hex(16), request_id=request_id or secrets.token_hex(16), conversation_id=conversation_id,
+                    budget_subject_id=initiator_user_id)
             statement = insert(agent_run).values(**values)
             await db.execute(statement.on_duplicate_key_update(lock_version=agent_run.c.lock_version))
             row = (await db.execute(sa.select(agent_run).where(agent_run.c.tenant_id == 0,
@@ -100,7 +109,7 @@ class RunStore:
             await require_schema(db)
             now = await clock(db)
             row = (await db.execute(sa.select(agent_run).where(agent_run.c.tenant_id == 0,
-                agent_run.c.is_deleted == 0, agent_run.c.run_mode == 2, agent_run.c.cancel_requested == 0,
+                agent_run.c.is_deleted == 0, agent_run.c.run_mode == self.run_mode, agent_run.c.cancel_requested == 0,
                 agent_run.c.deadline_at > now, sa.or_(agent_run.c.status == 1,
                     sa.and_(agent_run.c.status == 2, agent_run.c.lease_until <= now)))
                 .order_by(agent_run.c.id).limit(1).with_for_update(skip_locked=True))).mappings().one_or_none()
@@ -117,7 +126,7 @@ class RunStore:
         row = (await db.execute(sa.select(agent_run).where(agent_run.c.id == lease.run_id,
             agent_run.c.tenant_id == 0, agent_run.c.is_deleted == 0).with_for_update())).mappings().one_or_none()
         now = await clock(db)
-        if (not row or row["status"] != 2 or row["run_mode"] != 2 or row["cancel_requested"]
+        if (not row or row["status"] != 2 or row["run_mode"] != self.run_mode or row["cancel_requested"]
             or row["lease_owner"] != lease.owner or row["fence_token"] != lease.fence_token
             or row["lease_until"] <= now or row["deadline_at"] <= now):
             raise AppError(409, "agent_lease_lost", "任务租约已失效，旧执行者不得提交")
@@ -136,9 +145,10 @@ class RunStore:
             raise AppError(422, "agent_error_invalid", "仅允许受控错误码")
         async with self.sessions.begin() as db:
             row, now = await self._owned(db, lease)
+            unknown = error_code in {"agent_operation_unknown", "agent_service_unavailable"}
             await db.execute(agent_run.update().where(agent_run.c.id == lease.run_id).values(
-                status=4 if error_code else 3, error_code=error_code, lease_owner="", lease_until=now))
-            await self._event(db, row, "run.failed" if error_code else "run.completed", dict(error_code=error_code))
+                status=8 if unknown else 4 if error_code else 3, error_code=error_code, lease_owner="", lease_until=now))
+            await self._event(db, row, "run.reconciling" if unknown else "run.failed" if error_code else "run.completed", dict(error_code=error_code))
 
     async def claim_outbox(self, *, batch_size=20, retry_seconds=30, max_attempts=20):
         if any(type(v) is not int or not 1 <= v <= upper for v, upper in
@@ -181,7 +191,7 @@ class RunStore:
             await require_schema(db)
             now = await clock(db)
             rows = (await db.execute(sa.select(agent_run).where(agent_run.c.tenant_id == 0,
-                agent_run.c.is_deleted == 0, agent_run.c.run_mode == 2, agent_run.c.status.in_([1, 2]),
+                agent_run.c.is_deleted == 0, agent_run.c.run_mode == self.run_mode, agent_run.c.status.in_([1, 2]),
                 sa.or_(agent_run.c.cancel_requested == 1, agent_run.c.deadline_at <= now))
                 .order_by(agent_run.c.id).limit(batch_size).with_for_update(skip_locked=True))).mappings().all()
             for row in rows:

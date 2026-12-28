@@ -26,6 +26,9 @@ agent_run = sa.Table("od_agent_run", metadata, identity(),
     column("deadline_at", sa.DateTime, "任务截止UTC", sa.text("'1970-01-01 00:00:00'")),
     column("event_sequence", sa.BigInteger, "最后事件序号"),
     column("error_code", sa.String(300), "错误码", ""),
+    column("trace_id", sa.String(300), "追踪ID", ""),
+    column("request_id", sa.String(300), "请求ID", ""),
+    column("conversation_id", sa.BigInteger, "来源会话ID"),
     *audit_columns(), comment="Agent任务表")
 sa.Index("uq_agent_run_request", agent_run.c.tenant_id, agent_run.c.initiator_user_id,
     agent_run.c.request_key, unique=True, mysql_length={"request_key": 64})

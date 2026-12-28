@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-type ServiceName = Literal["platform-gateway", "auth-service", "mcp-gateway", "maintenance-worker"]
+type ServiceName = Literal["platform-gateway", "auth-service", "mcp-gateway", "maintenance-worker", "agent-worker"]
 
 
 class ServiceCredential(BaseModel):
@@ -87,6 +87,7 @@ class ServiceSettings(BaseSettings):
     docs_enabled: bool = True
     agent_definitions_enabled: bool = False
     agent_sandbox_enabled: bool = False
+    agent_runtime_enabled: bool = False
     internal_timeout_seconds: float = Field(default=3.0, gt=0, le=30)
     internal_token_ttl_seconds: int = Field(default=60, ge=1, le=300)
     trusted_callers: dict[ServiceName, ServiceCredential] = Field(default_factory=dict, repr=False)

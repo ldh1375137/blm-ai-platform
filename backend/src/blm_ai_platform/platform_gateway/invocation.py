@@ -557,7 +557,7 @@ async def key_policy(session,actor,key,model):
 
 
 async def reserve(session, actor, key, body, request_key, request, *, fallback=False,
-                  root_attempt_id=None, fallback_reason="", expected_route_id=None):
+                  root_attempt_id=None, fallback_reason="", expected_route_id=None, agent_context=None):
     actor=await request.app.state.internal_client.get_key_principal(int(actor.id))
     product = (await session.execute(sa.select(model_product).where(
         common_filter(model_product), model_product.c.code == body.model,
@@ -656,6 +656,11 @@ async def reserve(session, actor, key, body, request_key, request, *, fallback=F
     multiplier = exchange_multiplier(policy, price["currency"])
     source_amount = automatic_reservation(messages, body.max_tokens, price)
     amount = converted_amount(source_amount, multiplier)
+    if agent_context is not None:
+        from blm_ai_platform.platform_gateway.agent_policy import reserve_task_budget
+        input_bound = len(json.dumps(messages, ensure_ascii=False).encode()) + 64 * len(messages) + 256
+        token_bound = input_bound + body.max_tokens
+        await reserve_task_budget(session, actor, agent_context, route, amount, grant["currency"], token_bound)
     if key is not None:
         if key_limit["currency"]!=grant["currency"]:raise AppError(403,"key_currency_mismatch","Key预算币种不一致")
         scopes.append((6,key["budget_subject_id"] or key["id"],0));limits.append(key_limit["monthly_limit"])
@@ -694,7 +699,7 @@ async def reserve(session, actor, key, body, request_key, request, *, fallback=F
         exchange=dict(source_currency=price["currency"], currency=grant["currency"], multiplier=str(multiplier),
             usd_cny=str(policy["usd_cny"]), version=policy["lock_version"], source=policy["source"],
             rate_date=policy["rate_date"], fetched_at=policy["fetched_at"]))
-    snapshot["token_bound"] = token_bound if key is not None else 0
+    snapshot["token_bound"] = token_bound if key is not None or agent_context is not None else 0
     snapshot["routing"] = dict(requested_model=body.model, route_version=route["version"],
         actual_deployment=dict(resource_id=str(route["resource_id"]), provider_id=str(route["provider_id"]),
             provider_version=provider["lock_version"], provider=route["provider_code"], model=route["model_code"]),
@@ -708,6 +713,13 @@ async def reserve(session, actor, key, body, request_key, request, *, fallback=F
         request_id=get_request_context(request).request_id, currency=grant["currency"], period_start=period,
         reserved_amount=amount, source_currency=price["currency"], source_reserved_amount=source_amount,
         price_snapshot=snapshot, bucket_ids=bucket_ids, **author(actor)))
+    if agent_context is not None:
+        from blm_ai_platform.platform_gateway.agent_delivery_models import operation
+        linked = await session.execute(operation.update().where(operation.c.id == agent_context["operation_id"],
+            operation.c.run_id == agent_context["run_id"], operation.c.status == 1,
+            operation.c.attempt_id == 0).values(attempt_id=attempt_id))
+        if linked.rowcount != 1:
+            raise AppError(409, "agent_operation_changed", "模型步骤凭据已变化")
     await session.commit()
     return attempt_id, connection, route, snapshot
 

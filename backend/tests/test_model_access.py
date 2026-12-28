@@ -138,6 +138,7 @@ class FixtureIdentityClient:
 @unittest.skipUnless(os.environ.get("BLM_ACCESS_TEST_MYSQL"), "需显式提供隔离测试MySQL管理配置")
 class AccessMySQLFixture(unittest.IsolatedAsyncioTestCase):
     migration_target = "head"
+    fixture_permissions = {}
 
     @classmethod
     def setUpClass(cls):
@@ -255,7 +256,8 @@ class AccessMySQLFixture(unittest.IsolatedAsyncioTestCase):
         self.cookies = {}
         for user_id, role in ((101, 4), (102, 4), (201, 1), (202, 1), (203, 2), (204, 3), (205, 5)):
             person = BrowserPrincipal(id=str(user_id), username=f"fixture_{user_id}", display_name=f"测试员工{user_id}",
-                                      admin=role == 4, department_id="10", role_ids=[role], permissions=[])
+                                      admin=role == 4, department_id="10", role_ids=[role],
+                                      permissions=self.fixture_permissions.get(role, []))
             token = secrets.token_urlsafe(32)
             self.identity.people[user_id] = person
             self.identity.tokens[token] = person

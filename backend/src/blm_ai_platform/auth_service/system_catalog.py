@@ -75,7 +75,7 @@ PERMISSIONS.update({
     "log:metadata:read": "查看运行元数据", "log:content:read": "查看运行正文", "log:export": "导出日志",
     "trace:config": "维护追踪配置",
 })
-for domain, actions in {"agent": ["create","read","edit","run","publish"],
+for domain, actions in {"agent": ["create","read","edit","run","publish","approve"],
     "flow": ["create","read","edit","run","publish","resume","cancel"],
     "kb": ["create","read","edit","upload","download"]}.items():
     PERMISSIONS.update({domain+":"+action: domain+" / "+action for action in actions})

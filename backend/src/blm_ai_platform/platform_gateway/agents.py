@@ -10,12 +10,12 @@ from fastapi import APIRouter, Depends, Query, Request
 from blm_ai_platform.platform_gateway.access import (
     Database, Employee, Page, PathId, author, common_filter, iso_date, modification, available_route,
 )
-from blm_ai_platform.platform_gateway.access_models import model_product
+from blm_ai_platform.platform_gateway.access_models import grant_budget, model_grant, model_product
 from blm_ai_platform.platform_gateway.agent_models import agent, agent_audit, agent_version
 from blm_ai_platform.platform_gateway.agent_schemas import AgentCandidate, AgentCreate, AgentDraft, AgentEdit
 from blm_ai_platform.platform_gateway.invocation import identifier
 from blm_ai_platform.platform_gateway.skill_models import skill, skill_version
-from blm_ai_platform.shared.authorization import capable, require_capability, require_resource, resource_allowed
+from blm_ai_platform.shared.authorization import capable, require_capability, require_resource
 from blm_ai_platform.shared.browser_auth import protect_browser_request
 from blm_ai_platform.shared.context import get_request_context
 from blm_ai_platform.shared.errors import AppError
@@ -103,8 +103,9 @@ async def options(actor: Employee, db: Database, request: Request):
                 skill_version.c.skill_id == skill.c.id))).mappings().all()
     from blm_ai_platform.mcp_gateway.business_api import api_tools
     tools = [tool for tool in api_tools(request.app.state.settings) if capable(actor, "tool:" + tool.name + ":call")]
+    model_ids = await reference_model_ids(db, actor)
     return dict(models=[dict(id=str(row["id"]), name=row["name"]) for row in models
-        if resource_allowed(actor, "model", row["id"], "invoke")],
+        if str(row["id"]) in model_ids],
         skills=[dict(id=str(row["id"]), name=row["name"], version=row["version"]) for row in skills],
         tools=[dict(name=tool.name, title=tool.title or tool.name) for tool in tools])
 
@@ -153,7 +154,8 @@ async def artifact(db, actor, request, row):
     if not draft.instructions.strip() or draft.model_product_id == "0" or any(
         limits[key] is None for key in ("max_tokens", "max_cost", "run_timeout_seconds", "node_timeout_seconds", "approval_ttl_seconds")):
         raise AppError(422, "agent_candidate_incomplete", "请填写任务说明、模型以及token、金额、任务/节点时限和审批有效期")
-    require_resource(actor, "model", draft.model_product_id, "invoke")
+    if draft.model_product_id not in await reference_model_ids(db, actor):
+        raise AppError(403, "resource_access_denied", "模型缺少当前发布版本的有效订阅或显式对象授权")
     product = (await db.execute(sa.select(model_product).where(common_filter(model_product),
         model_product.c.id == int(draft.model_product_id)).with_for_update())).mappings().one_or_none()
     if product is None:
@@ -268,3 +270,17 @@ async def audits(agent_id: PathId, actor: Employee, db: Database, page: Page = 1
         version_id=str(row["version_id"]), request_id=row["request_id"], before=row["before_summary"],
         after=row["after_summary"], created_at=iso_date(row["create_date"])) for row in rows],
         total=total, page=page, page_size=20)
+
+
+async def reference_model_ids(db, actor):
+    # 引用资格复用已批准订阅；只接受当前发布路由，不将旧路由订阅升级为新版本资格
+    subscribed = await db.scalars(sa.select(model_grant.c.product_id).select_from(model_grant
+        .join(grant_budget, grant_budget.c.grant_id == model_grant.c.id)
+        .join(model_product, model_product.c.id == model_grant.c.product_id)).where(
+            common_filter(model_grant), common_filter(grant_budget), common_filter(model_product),
+            model_grant.c.user_id == int(actor.id), model_grant.c.status == 1, model_product.c.status == 1,
+            model_grant.c.valid_from <= sa.func.utc_timestamp(), model_grant.c.valid_until > sa.func.utc_timestamp(),
+            model_grant.c.route_id == model_product.c.published_route_id))
+    explicit = {item["resource_id"] for item in actor.resource_access if item["resource_type"] == "model"
+        and item["action"] == "invoke" and item["environment"] == actor.environment}
+    return explicit | {str(value) for value in subscribed}

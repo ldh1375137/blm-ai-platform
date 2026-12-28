@@ -19,6 +19,7 @@ class BusinessApiTests(IsolatedAsyncioTestCase):
     def setUp(self):
         self.settings = SimpleNamespace(business_api_tools_file="", business_api_allowed_origins=[
             "https://ams-test.uparcel.cn", "https://wms-test.uparcel.cn", "https://oms-test.uparcel.cn"])
+        self.settings.environment = "local"
         self.tools = {tool.name: tool for tool in api_tools(self.settings)}
         self.scope = dict(binding={"id": "301"}, source_changed=False)
         self.user = dict(id="301", status=0)
@@ -148,7 +149,9 @@ class BusinessApiTests(IsolatedAsyncioTestCase):
                     "wms_query_stock_movements", "wms_query_exceptions", "wms_query_work_orders"}),
                 ("oms", {"oms_query_products", "oms_inbound_progress", "oms_outbound_progress", "oms_query_stock"})):
             result = await business.business_rpc(business.BusinessRpcInput(jsonrpc="2.0", id=1, method="tools/list"),
-                None, None, request, system)
+                BrowserPrincipal(id="201", username="fixture", display_name="fixture", admin=False, permissions=["tool:*", "credential:use"],
+                    resource_access=[dict(resource_type="connector", resource_id=str(value), action="use_credential", environment=1) for value in (1,2,3)]),
+                None, request, system)
             self.assertEqual({tool["name"] for tool in result["result"]["tools"]}, names)
 
     async def test_mcp_cross_system_call_cannot_reach_binding_or_business_api(self):
@@ -161,7 +164,9 @@ class BusinessApiTests(IsolatedAsyncioTestCase):
 
     async def test_mcp_business_error_is_audited_without_raw_arguments_or_credentials(self):
         request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=self.settings)))
-        actor = BrowserPrincipal(id="201", username="fixture", display_name="fixture", admin=True)
+        actor = BrowserPrincipal(id="201", username="fixture", display_name="fixture", admin=True,
+            permissions=["tool:outbound_progress:call", "credential:use"], resource_access=[
+                dict(resource_type="connector", resource_id="2", action="use_credential", environment=1)])
         db = SimpleNamespace(commit=AsyncMock())
         with patch.object(business, "effective_scope", new=AsyncMock(return_value=self.scope)), \
                 patch.object(business, "authorized_token", new=AsyncMock(side_effect=AppError(

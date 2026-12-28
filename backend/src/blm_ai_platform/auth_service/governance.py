@@ -28,7 +28,7 @@ from blm_ai_platform.shared.db.schema import schema_revision_supported
 router = APIRouter(prefix="/api/v1/permissions", tags=["permission-governance"], dependencies=[Depends(protect_browser_request)])
 ACTIONS = {
     "model":{"invoke"},
-    "agent": {"view","edit","run","publish","manage_access"},
+    "agent": {"view","edit","run","publish","approve","manage_access"},
     "flow": {"view","edit","run","publish","resume","cancel","manage_access"},
     "kb": {"view","search","edit","upload","download","manage_access"},
     "app": {"view","edit","key_manage","manage_access"},

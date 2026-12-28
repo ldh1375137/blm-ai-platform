@@ -91,13 +91,13 @@ async def invoke(store, lease):
             raise AppError(409, "agent_sandbox_incomplete", "沙箱图尚未形成完整结果")
 
 
-async def execute(store, lease, *, lease_seconds=30):
+async def execute(store, lease, *, lease_seconds=30, runner=invoke):
     async def heartbeat():
         while True:
             await asyncio.sleep(lease_seconds / 3)
             await store.renew(lease, lease_seconds=lease_seconds)
 
-    work = asyncio.create_task(invoke(store, lease))
+    work = asyncio.create_task(runner(store, lease))
     renewal = asyncio.create_task(heartbeat())
     try:
         done, _ = await asyncio.wait({work, renewal}, return_when=asyncio.FIRST_COMPLETED)
@@ -139,7 +139,7 @@ async def main():
     try:
         # 在认领前核对新结构，避免旧库任务被错误标记为执行失败。
         async with store.sessions() as db:
-            if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) != "20261228_0031":
+            if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {"20261228_0031", "20261228_0032"}:
                 raise AppError(503, "agent_checkpoint_migration_required", "检查点需先完成0031迁移")
         while not stop.is_set():
             await store.reconcile()

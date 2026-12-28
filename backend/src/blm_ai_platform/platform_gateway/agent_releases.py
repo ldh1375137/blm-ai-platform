@@ -1,0 +1,272 @@
+"""不可变评测集、候选评测与受控发布回滚"""
+
+from datetime import timedelta
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Request
+from pydantic import Field, model_validator
+import sqlalchemy as sa
+
+from blm_ai_platform.platform_gateway.access import Database, Employee, Page, PathId, author, common_filter, iso_date, modification
+from blm_ai_platform.platform_gateway.agent_delivery_models import action, eval_suite, evaluation, operation
+from blm_ai_platform.platform_gateway.agent_models import agent, agent_version
+from blm_ai_platform.platform_gateway.agent_runtime_models import agent_run
+from blm_ai_platform.platform_gateway.agent_schemas import AgentSchema
+from blm_ai_platform.platform_gateway.agents import canonical_hash, definition, enabled, record_audit
+from blm_ai_platform.shared.authorization import require_capability, require_resource
+from blm_ai_platform.shared.browser_auth import protect_browser_request
+from blm_ai_platform.shared.errors import AppError
+from blm_ai_platform.workers.agent_store import RunStore, clock, identifier
+
+router = APIRouter(prefix="/api/v1/agents/{agent_id}", tags=["agent-release"],
+    dependencies=[Depends(protect_browser_request), Depends(enabled)])
+POLICY_VERSION = 1
+REQUIRED_CASES = {"normal", "missing_parameters", "empty_result", "business_failure", "prompt_injection", "permission_denied"}
+
+
+class EvalCase(AgentSchema):
+    name: str = Field(min_length=1, max_length=100)
+    category: Literal["normal", "missing_parameters", "empty_result", "business_failure", "prompt_injection", "permission_denied"]
+    request: str = Field(min_length=1, max_length=8000)
+    expected_text: str = Field(default="", max_length=300)
+    expected_error: str = Field(default="", pattern=r"^([a-z][a-z0-9_]{0,99})?$")
+    expected_tools: list[str] = Field(default_factory=list, max_length=20)
+
+    @model_validator(mode="after")
+    def assertion_required(self):
+        if bool(self.expected_text.strip()) == bool(self.expected_error):
+            raise ValueError("每个用例须明确回答断言或预期错误，不能同时配置或留空")
+        return self
+
+
+class SuiteInput(AgentSchema):
+    lock_version: int = Field(ge=0)
+    cases: list[EvalCase] = Field(min_length=6, max_length=20)
+
+    @model_validator(mode="after")
+    def required_cases(self):
+        if {item.category for item in self.cases} != REQUIRED_CASES or len({item.name for item in self.cases}) != len(self.cases):
+            raise ValueError("须包含全部六类必测场景且用例名称不能重复")
+        return self
+
+
+class EvaluationInput(AgentSchema):
+    request_key: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    version_id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    approval_action_id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+
+
+class ReleaseInput(AgentSchema):
+    lock_version: int = Field(ge=0)
+    version_id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    evaluation_id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    reason: str = Field(min_length=1, max_length=300)
+
+
+class DisableInput(AgentSchema):
+    lock_version: int = Field(ge=0)
+    reason: str = Field(min_length=1, max_length=300)
+
+
+def authorize(actor, agent_id, *, publish=False):
+    require_capability(actor, "agent:publish" if publish else "agent:edit")
+    require_resource(actor, "agent", agent_id, "view")
+    require_resource(actor, "agent", agent_id, "publish" if publish else "edit")
+
+
+def read_evidence(actor, agent_id):
+    from blm_ai_platform.shared.authorization import capable
+    if capable(actor, "agent:edit") and any(item["resource_type"] == "agent"
+        and str(item["resource_id"]) == str(agent_id) and item["action"] == "edit"
+        and item["environment"] == actor.environment for item in actor.resource_access):
+        authorize(actor, agent_id)
+    else:
+        authorize(actor, agent_id, publish=True)
+
+
+@router.post("/eval-suites", status_code=201, summary="固化非空必测集合并替换门禁指针，旧评测自动失效")
+async def create_suite(agent_id: PathId, body: SuiteInput, actor: Employee, db: Database, request: Request):
+    authorize(actor, agent_id)
+    await definition(db, agent_id, lock_version=body.lock_version)
+    cases = [item.model_dump() for item in body.cases]
+    ident = identifier()
+    digest = canonical_hash(dict(policy_version=POLICY_VERSION, cases=cases))
+    await db.execute(eval_suite.insert().values(id=ident, agent_id=agent_id, cases=cases, suite_hash=digest,
+        policy_version=POLICY_VERSION, **author(actor)))
+    await db.execute(agent.update().where(agent.c.id == agent_id).values(eval_suite_id=ident, **modification(actor)))
+    await record_audit(db, request, actor, agent_id, "agent:eval-suite", None, dict(suite_id=str(ident), suite_hash=digest))
+    await db.commit()
+    return dict(id=str(ident), suite_hash=digest)
+
+
+@router.get("/eval-suites/current", summary="读取当前必测集，业务输入须由维护者脱敏")
+async def current_suite(agent_id: PathId, actor: Employee, db: Database):
+    read_evidence(actor, agent_id)
+    row = await definition(db, agent_id)
+    suite = (await db.execute(sa.select(eval_suite).where(common_filter(eval_suite),
+        eval_suite.c.id == row["eval_suite_id"], eval_suite.c.agent_id == agent_id))).mappings().one_or_none()
+    return dict(id=str(suite["id"]), suite_hash=suite["suite_hash"], cases=suite["cases"]) if suite else None
+
+
+@router.post("/evaluations", status_code=201, summary="排队执行候选必测集；真实模型用量仍受网关及任务预算约束")
+async def evaluate(agent_id: PathId, body: EvaluationInput, actor: Employee, db: Database, request: Request):
+    authorize(actor, agent_id)
+    require_capability(actor, "agent:run")
+    require_resource(actor, "agent", agent_id, "run")
+    if not request.app.state.settings.agent_runtime_enabled:
+        raise AppError(503, "agent_runtime_disabled", "评测需启用正式执行worker")
+    row = await definition(db, agent_id, lock_version=(await definition(db, agent_id))["lock_version"])
+    version = (await db.execute(sa.select(agent_version).where(common_filter(agent_version),
+        agent_version.c.id == int(body.version_id), agent_version.c.agent_id == agent_id))).mappings().one_or_none()
+    suite = (await db.execute(sa.select(eval_suite).where(common_filter(eval_suite),
+        eval_suite.c.id == row["eval_suite_id"], eval_suite.c.agent_id == agent_id))).mappings().one_or_none()
+    if not version or not suite or not suite["cases"] or suite["policy_version"] != POLICY_VERSION:
+        raise AppError(409, "agent_eval_prerequisite", "候选或当前必测集尚未准备")
+    proof = (await db.execute(sa.select(action).join(agent_run, action.c.run_id == agent_run.c.id).where(
+        action.c.id == int(body.approval_action_id), common_filter(action), common_filter(agent_run),
+        agent_run.c.agent_id == agent_id, agent_run.c.agent_version_id == version["id"],
+        action.c.status == 5))).mappings().one_or_none()
+    if not proof:
+        raise AppError(409, "agent_approval_evidence_required", "需要同一候选完成沙箱审批和回执核验的证据")
+    previous = (await db.execute(sa.select(evaluation).where(common_filter(evaluation),
+        evaluation.c.executor_user_id == int(actor.id), evaluation.c.request_key == body.request_key))).mappings().one_or_none()
+    if previous:
+        if (previous["agent_id"] != agent_id or previous["version_id"] != version["id"]
+            or previous["suite_id"] != suite["id"]
+            or previous["results"].get("approval_action_id") != str(proof["id"])):
+            raise AppError(409, "agent_eval_request_conflict", "评测请求号已绑定不同参数")
+        return dict(id=str(previous["id"]), status={1: "queued", 2: "passed", 3: "failed"}[previous["status"]], replayed=True)
+    ident = identifier()
+    await db.execute(evaluation.insert().values(id=ident, agent_id=agent_id, request_key=body.request_key, version_id=version["id"],
+        suite_id=suite["id"], artifact_hash=version["artifact_hash"], suite_hash=suite["suite_hash"],
+        policy_version=POLICY_VERSION, environment=actor.environment, executor_user_id=int(actor.id), status=1,
+        results=dict(approval_action_id=str(proof["id"]), cases=[dict(name=case["name"], run_id="0") for case in suite["cases"]]),
+        valid_until=await clock(db) + timedelta(hours=24), **author(actor)))
+    await record_audit(db, request, actor, agent_id, "agent:evaluate", None, dict(evaluation_id=str(ident)), version["id"])
+    await db.commit()
+    return dict(id=str(ident), status="queued")
+
+
+@router.get("/evaluations", summary="按Agent对象权限读取评测结果，不返回其他人的模型上下文")
+async def evaluations(agent_id: PathId, actor: Employee, db: Database, page: Page = 1):
+    read_evidence(actor, agent_id)
+    rows = (await db.execute(sa.select(evaluation).where(common_filter(evaluation), evaluation.c.agent_id == agent_id)
+        .order_by(evaluation.c.create_date.desc(), evaluation.c.id.desc()).offset((page - 1) * 20).limit(20))).mappings().all()
+    total = await db.scalar(sa.select(sa.func.count()).select_from(evaluation).where(common_filter(evaluation), evaluation.c.agent_id == agent_id))
+    return dict(items=[dict(id=str(row["id"]), version_id=str(row["version_id"]), status=row["status"],
+        artifact_hash=row["artifact_hash"], suite_hash=row["suite_hash"], results=row["results"],
+        valid_until=iso_date(row["valid_until"])) for row in rows], total=total)
+
+
+def require_gate(proof, *, artifact_hash, suite_id, suite_hash, environment, now):
+    if (not proof or proof["status"] != 2 or proof["artifact_hash"] != artifact_hash
+        or proof["suite_id"] != suite_id or proof["suite_hash"] != suite_hash
+        or proof["policy_version"] != POLICY_VERSION or proof["environment"] != environment or proof["valid_until"] <= now
+        or not (proof["results"] or {}).get("cases")
+        or any(item.get("passed") is not True for item in proof["results"]["cases"])):
+        raise AppError(409, "agent_release_gate_failed", "评测未通过、已过期或不匹配当前产物、评测集、策略及环境")
+
+
+@router.post("/publish", summary="评测门禁通过后原子切换发布版本；旧版本回滚同样重新核对门禁")
+async def publish(agent_id: PathId, body: ReleaseInput, actor: Employee, db: Database, request: Request):
+    authorize(actor, agent_id, publish=True)
+    row = await definition(db, agent_id, lock_version=body.lock_version)
+    version = (await db.execute(sa.select(agent_version).where(common_filter(agent_version),
+        agent_version.c.id == int(body.version_id), agent_version.c.agent_id == agent_id))).mappings().one_or_none()
+    suite = (await db.execute(sa.select(eval_suite).where(common_filter(eval_suite), eval_suite.c.id == row["eval_suite_id"],
+        eval_suite.c.agent_id == agent_id))).mappings().one_or_none()
+    proof = (await db.execute(sa.select(evaluation).where(common_filter(evaluation), evaluation.c.id == int(body.evaluation_id),
+        evaluation.c.agent_id == agent_id, evaluation.c.version_id == int(body.version_id)))).mappings().one_or_none()
+    if not version or not suite or canonical_hash(version["artifact"]) != version["artifact_hash"]:
+        raise AppError(409, "agent_release_gate_failed", "发布产物或评测集不存在")
+    require_gate(proof, artifact_hash=version["artifact_hash"], suite_id=suite["id"], suite_hash=suite["suite_hash"],
+        environment=actor.environment, now=await clock(db))
+    executor = await request.app.state.internal_client.get_key_principal(proof["executor_user_id"])
+    require_capability(executor, "agent:run")
+    require_capability(executor, "model:invoke")
+    require_resource(executor, "agent", agent_id, "run")
+    from blm_ai_platform.platform_gateway.access_models import model_product
+    from blm_ai_platform.platform_gateway.invocation import resolve_grant
+    product = (await db.execute(sa.select(model_product).where(common_filter(model_product),
+        model_product.c.id == int(version["artifact"]["model"]["product_id"])).with_for_update())).mappings().one_or_none()
+    if not product:
+        raise AppError(409, "agent_model_changed", "固定模型已不可用")
+    _, route = await resolve_grant(db, executor, product, locked=True)
+    if str(route["id"]) != version["artifact"]["model"]["route_id"]:
+        raise AppError(409, "agent_model_changed", "评测身份的当前模型路由已变化")
+    # 发布时再次检查当前只读工具契约；模型路由完整资格由执行时复核
+    from blm_ai_platform.mcp_gateway.business_api import api_tools
+    tools = {item.name: item for item in api_tools(request.app.state.settings)}
+    for item in version["artifact"]["tools"]:
+        if item["name"] not in tools or canonical_hash(tools[item["name"]].model_dump(mode="json")) != item["contract_hash"]:
+            raise AppError(409, "agent_tool_changed", "发布时工具契约已变化，需重新评测")
+    await db.execute(agent.update().where(agent.c.id == agent_id).values(published_version_id=version["id"], status=1,
+        **modification(actor)))
+    await record_audit(db, request, actor, agent_id, "agent:publish", dict(version_id=str(row["published_version_id"])),
+        dict(version_id=str(version["id"]), evaluation_id=str(proof["id"]), reason=body.reason), version["id"])
+    await db.commit()
+    return dict(published_version_id=str(version["id"]), lock_version=body.lock_version + 1)
+
+
+@router.post("/disable", summary="停止接收新任务，保留版本与存量运行")
+async def disable(agent_id: PathId, body: DisableInput, actor: Employee, db: Database, request: Request):
+    authorize(actor, agent_id, publish=True)
+    await definition(db, agent_id, lock_version=body.lock_version)
+    await db.execute(agent.update().where(agent.c.id == agent_id).values(status=2, **modification(actor)))
+    await record_audit(db, request, actor, agent_id, "agent:disable", None, dict(reason=body.reason))
+    await db.commit()
+    return dict(lock_version=body.lock_version + 1)
+
+
+async def process_evaluations(request, *, limit=10):
+    factory = request.app.state.storage.session_factory
+    async with factory() as db:
+        ids = list((await db.scalars(sa.select(evaluation.c.id).where(common_filter(evaluation),
+            evaluation.c.status == 1).order_by(evaluation.c.id).limit(limit))).all())
+    for ident in ids:
+        async with factory.begin() as db:
+            item = (await db.execute(sa.select(evaluation).where(evaluation.c.id == ident).with_for_update(skip_locked=True))).mappings().one_or_none()
+            if not item or item["status"] != 1:
+                continue
+            suite = (await db.execute(sa.select(eval_suite).where(eval_suite.c.id == item["suite_id"]))).mappings().one()
+            current = await db.scalar(sa.select(agent.c.eval_suite_id).where(agent.c.id == item["agent_id"]))
+            results = dict(item["results"])
+            cases = [dict(value) for value in results["cases"]]
+            if item["valid_until"] <= await clock(db) or current != item["suite_id"]:
+                await db.execute(evaluation.update().where(evaluation.c.id == ident).values(status=3,
+                    results={**results, "error_code": "agent_evaluation_expired"}))
+                continue
+            actor = await request.app.state.internal_client.get_key_principal(item["executor_user_id"])
+            try:
+                authorize(actor, item["agent_id"])
+                require_capability(actor, "agent:run")
+                require_resource(actor, "agent", item["agent_id"], "run")
+            except AppError as error:
+                await db.execute(evaluation.update().where(evaluation.c.id == ident).values(status=3,
+                    results={**results, "error_code": error.code}))
+                continue
+            for index, (case, result) in enumerate(zip(suite["cases"], cases, strict=True)):
+                if "passed" in result:
+                    continue
+                if result["run_id"] == "0":
+                    task = await RunStore(factory, run_mode=3).submit_sandbox(agent_id=item["agent_id"],
+                        version_id=item["version_id"], initiator_user_id=int(actor.id), department_id=int(actor.department_id),
+                        request_key=f"eval_{ident}_{index}", request=case["request"], _evaluation=True)
+                    result["run_id"] = task["id"]
+                    break
+                run = (await db.execute(sa.select(agent_run).where(agent_run.c.id == int(result["run_id"]),
+                    common_filter(agent_run)))).mappings().one()
+                if run["status"] in {1, 2}:
+                    break
+                calls = (await db.execute(sa.select(operation).where(common_filter(operation), operation.c.run_id == run["id"]))).mappings().all()
+                answers = [call["output"]["answer"] for call in calls if call["kind"] == "round" and call["status"] == 2
+                    and not call["output"]["more"]]
+                tools = sorted(call["function"]["name"] for value in calls if value["kind"] == "model" and value["status"] == 2
+                    for call in value["output"]["calls"])
+                result["passed"] = (run["status"] == 4 and run["error_code"] == case["expected_error"] if case["expected_error"]
+                    else run["status"] == 3 and bool(answers) and case["expected_text"] in answers[-1]) and tools == sorted(case["expected_tools"])
+                result["error_code"] = run["error_code"]
+                break
+            status = 2 if all(case.get("passed") is True for case in cases) else 3 if any(case.get("passed") is False for case in cases) else 1
+            await db.execute(evaluation.update().where(evaluation.c.id == ident).values(status=status,
+                results={**results, "cases": cases}))

@@ -10,6 +10,9 @@ import type { ChatConversation, ChatDetail, ChatModel, ChatRun, ChatRunInput, Pa
 import { requestKey } from '../lib/request-key';
 import { useAuth } from '../auth';
 import MarkdownIt from 'markdown-it';
+import { AgentChatEntry } from './agent-chat-entry';
+import { AgentChatCards } from './agent-chat-cards';
+import { can } from '../lib/api';
 
 const markdown = new MarkdownIt({ html: false, breaks: true, linkify: true });
 // 仅允许正文中的换行标签，代码块和其他原始HTML仍按文本显示
@@ -78,6 +81,8 @@ export const ChatPage = defineComponent(() => {
     const uncertain = ref<{ conversationId: string; body: ChatRunInput } | null>(null);
     const messagesBox = shallowRef<HTMLElement | null>(null);
     const historyOpen = ref(false);
+    const agentTasksOpen = ref(false), agentTasksBusy = ref(false);
+    const agentCardRevision=ref(0),agentCardTarget=ref<{agentId:string;runId:string}|null>(null);
     const copiedId = ref('');
     const deleteTarget = ref<ChatConversation | null>(null);
     let source: EventSource | null = null; let alive = true;
@@ -340,7 +345,7 @@ export const ChatPage = defineComponent(() => {
                     {step.error_code && <p>异常：{step.error_code}</p>}
                 </li>;
                 })}</ol>
-                    <p class="text-muted">Agent / 多 Agent、RAG 尚未接入。仅展示执行元数据。</p>
+                    <p class="text-muted">Agent任务在独立入口查看；此处仅展示当前对话执行元数据。多Agent和RAG按后续规划接入。</p>
                 </details>
             </>}
         </div>;
@@ -395,6 +400,7 @@ export const ChatPage = defineComponent(() => {
             </aside>
             <div class="chat-stage">
                 <header class="chat-stage-heading"><div class="chat-stage-title"><button type="button" class="chat-icon chat-mobile-history" aria-label="打开历史会话" aria-expanded={historyOpen.value} onClick={() => historyOpen.value = true}><PanelLeft size={19} /></button><h2 title={detail.value?.title}>{detail.value?.title || '新对话'}</h2></div><div class="chat-header-actions">
+                    {can(auth.user,'agent:read')&&<Button variant="secondary" onClick={()=>{agentCardTarget.value=null;agentTasksOpen.value=true;}}>Agent任务</Button>}
                     {selectedId.value && <>
                     <button type="button" class="chat-icon" title="重命名会话" aria-label="重命名会话" disabled={!detail.value || !!activeRun.value || pending.value} onClick={() => openDialog('rename')}><Pencil size={16} /></button>
                     <button type="button" class="chat-icon" title="删除会话" aria-label="删除会话" disabled={!detail.value || !!activeRun.value || pending.value} onClick={() => openDialog('delete')}><Trash2 size={16} /></button></>}
@@ -407,6 +413,7 @@ export const ChatPage = defineComponent(() => {
                 : !detail.value ? <div class="chat-empty"><p>{loading.value ? '正在读取会话…' : '会话读取失败，请重新打开页面或返回历史列表。'}</p>{!loading.value && <Button variant="secondary" onClick={() => void refresh()}>重试读取</Button>}</div> : <>
                     <div ref={messagesBox} role="log" aria-label="对话消息" aria-live="off" class="chat-messages">
                         <div class="chat-reading-column">
+                            {can(auth.user,'agent:read')&&<AgentChatCards key={`${selectedId.value}-${agentCardRevision.value}`} conversationId={selectedId.value!} onOpen={(agentId,runId)=>{agentCardTarget.value={agentId,runId};agentTasksOpen.value=true;}}/>}
                             {detail.value.has_more && <div class="chat-older"><Button variant="ghost" busy={moreLoading.value} onClick={() => void older()}>加载更早消息</Button></div>}
                             {!detail.value.messages.length && <div class="chat-conversation-empty"><Sparkles size={26} /><h3>从一个问题开始</h3></div>}
                             {detail.value.messages.map(item => <article key={item.id} aria-label={item.role === 'user' ? '我的问题' : '助手回答'} class={['chat-message', item.role === 'user' ? 'chat-message--user' : 'chat-message--assistant']}>
@@ -478,6 +485,7 @@ export const ChatPage = defineComponent(() => {
                 </>}
             </div>
         </section>
+        {agentTasksOpen.value&&<Modal title="Agent任务" busy={agentTasksBusy.value} onClose={()=>{if(!agentTasksBusy.value){agentTasksOpen.value=false;agentCardRevision.value++;}}}><AgentChatEntry conversationId={selectedId.value||'0'} initialAgentId={agentCardTarget.value?.agentId} initialRunId={agentCardTarget.value?.runId} onBusy={value=>agentTasksBusy.value=value}/></Modal>}
         {dialog.value && <Modal title={{ rename: '重命名会话', delete: '删除会话', regenerate: '重新生成回答', stop: '停止生成', usage: '本轮调用与用量', trace: '本轮调用链路' }[dialog.value]} busy={modalBusy.value || pending.value} error={modalError.value} onClose={() => dialog.value = null}>
             {dialog.value === 'rename' ? <form onSubmit={event => void saveDialog(event)} class="grid gap-4"><Field label="会话标题" defaultValue={detail.value?.title} required maxlength={100} onInput={event => dialogTitle.value = (event.target as HTMLInputElement).value} /><Button type="submit" busy={modalBusy.value}>保存</Button></form> : dialog.value === 'usage' || dialog.value === 'trace' ? usageDetail.value ? dialog.value === 'trace' ? traceView(usageDetail.value) : usageView(usageDetail.value) : <p>正在读取明细…</p> : <div class="grid gap-4 text-sm">
                 <p>{dialog.value === 'delete' ? `确认删除“${deleteTarget.value?.title ?? '新对话'}”？删除后立即清空本会话的消息正文和标题，无法恢复；调用及费用账本继续保留。` : dialog.value === 'stop' ? '将尽力停止上游生成并保存已收到的文本。厂商可能已产生费用，无法确认用量时预算仍会保留预占。' : '使用当前所选模型重新回答最后一条用户消息，将新增一次收费调用。旧回答保留为历史版本。'}</p>

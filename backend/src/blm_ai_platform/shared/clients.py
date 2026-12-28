@@ -36,6 +36,33 @@ class InternalServiceClient:
         self.settings = settings
         self.client = client
 
+    async def agent_request(self, target, path, scope, body, *, timeout=35):
+        token = issue_service_token(self.settings, target, frozenset({scope}))
+        headers = {"Authorization": f"Bearer {token}"}
+        context = request_context.get()
+        if context:
+            headers.update({"X-Request-ID": context.request_id, "X-Trace-ID": context.trace_id})
+        url = str(self.settings.internal_targets[target].url).rstrip("/") + path
+        try:
+            response = await self.client.post(url, headers=headers, json=body, timeout=timeout, follow_redirects=False)
+        except (httpx.RequestError, TimeoutError):
+            raise AppError(503, "agent_service_unavailable", "Agent内部执行服务暂不可用，已登记的调用不盲目重试") from None
+        if response.status_code != 200:
+            try:
+                code = response.json()["error"]["code"]
+            except (ValueError, KeyError, TypeError):
+                code = "agent_service_rejected"
+            raise AppError(response.status_code if 400 <= response.status_code < 600 else 502,
+                code, "Agent执行边界拒绝请求，请查看任务状态与核验记录")
+        return response.json()
+
+    async def agent_tool(self, body):
+        return await self.agent_request("mcp-gateway", "/internal/v1/mcp/business/agent-tool", "agent:tools", body)
+
+    async def agent_principal(self, body):
+        value = await self.agent_request("platform-gateway", "/internal/v1/agents/principal", "agent:principal:inspect", body)
+        return BrowserPrincipal.model_validate(value)
+
     async def get_service_info(self, target: ServiceName) -> ServiceInfo:
         """内部诊断有总超时，不自动重试或跟随重定向"""
         token = issue_service_token(self.settings, target, frozenset({"service:inspect"}))

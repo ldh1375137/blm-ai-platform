@@ -7,6 +7,7 @@ import secrets
 from types import SimpleNamespace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
@@ -27,7 +28,9 @@ from blm_ai_platform.platform_gateway.invocation_models import (
 from blm_ai_platform.platform_gateway.invocation_schemas import CompletionInput, KeyInput, PriceInput
 from blm_ai_platform.platform_gateway.model_client import ModelClient
 from blm_ai_platform.platform_gateway.models import model_credential, model_resource
+from blm_ai_platform.auth_service.governance_models import key_budget
 from blm_ai_platform.shared.errors import AppError
+from blm_ai_platform.shared.db.connection import create_mysql_engine
 from blm_ai_platform.shared.app_factory import create_service_app
 from blm_ai_platform.shared.clients import InternalServiceClient
 from blm_ai_platform.shared.db.dependencies import get_db_session
@@ -106,7 +109,9 @@ class KeyPrincipalTests(IsolatedAsyncioTestCase):
 
         self.app.dependency_overrides[get_db_session] = session
         self.account = SimpleNamespace(id=201, username="fixture", display_name="fixture employee", admin=False,
-            department_id=10, role_ids=[1], permissions=[], managed_department_ids=[], status=1, credential_status=1)
+            department_id=10, role_ids=[1], permissions=[], managed_department_ids=[], status=1, credential_status=1,
+            user_type=1, environment=1, resource_access=[], log_access=[], permission_sources=[],
+            management_user_ids=[], management_department_ids=[])
         loader = patch.object(auth_internal, "load_account", new=AsyncMock(return_value=self.account))
         loader.start()
         self.addCleanup(loader.stop)
@@ -140,8 +145,27 @@ class KeyPrincipalTests(IsolatedAsyncioTestCase):
 
 
 class InvocationMySQLTests(AccessMySQLFixture):
+    fixture_permissions = {4: ["model:read", "model:edit", "model:publish", "model:subscription:review",
+        "budget:manage", "key:manage", "cost:read"], 1: ["model:read", "model:invoke", "key:manage"]}
+
+    @classmethod
+    async def create_runtime_user(cls):
+        await super().create_runtime_user()
+        engine = create_mysql_engine(cls.root_settings.model_copy(update={"database": cls.database}))
+        try:
+            async with engine.begin() as db:
+                for name in ("20261225_0025_permission_grants.sql", "20261225_0026_permission_grants.sql"):
+                    for line in (Path(__file__).resolve().parents[1] / "sql" / name).read_text(encoding="utf-8").splitlines():
+                        if line.startswith("GRANT ") and "'blmai_platform'@'localhost'" in line:
+                            await db.execute(sa.text(line.rstrip(";").replace("`blm_ai_platform`", f"`{cls.database}`")
+                                .replace("'blmai_platform'", f"'{cls.runtime_user}'")))
+        finally:
+            await engine.dispose()
+
     async def asyncSetUp(self):
         await super().asyncSetUp()
+        for uid in (101, 102):
+            self.identity.people[uid].log_access = [dict(data_kind="cost", users=["*"], departments=["10", "20"])]
         async with self.root_engine.begin() as connection:
             for table in reversed(metadata.sorted_tables):
                 await connection.execute(table.delete())
@@ -230,24 +254,24 @@ class InvocationMySQLTests(AccessMySQLFixture):
         self.assertEqual(len(await self.rows(key_command)), 1)
         self.assertIn("no-store", (await self.request("GET", "/virtual-key")).headers["cache-control"])
 
-    async def test_reveal_requires_proof_and_returns_only_current_encrypted_key(self):
+    async def test_reveal_is_retired_even_with_valid_proof(self):
         self.identity.consume_key_reveal = AsyncMock()
         response = await self.request("POST", "/virtual-key/reveal", body={"proof": "a" * 43})
-        self.assertEqual(self.accept(response)["secret"], self.secret)
-        self.assertEqual(response.headers["cache-control"], "no-store")
-        self.identity.consume_key_reveal.assert_awaited_once()
+        self.assertEqual(self.accept(response, 410)["error"]["code"], "key_reveal_retired")
+        self.assertNotIn(self.secret, response.text)
+        self.identity.consume_key_reveal.assert_not_awaited()
         self.assertNotIn(self.secret, str(await self.rows(key_command)))
         self.identity.consume_key_reveal.side_effect = AppError(403, "key_reveal_verification_required", "fixture")
-        self.accept(await self.request("POST", "/virtual-key/reveal", body={"proof": "a" * 43}), 403)
+        self.accept(await self.request("POST", "/virtual-key/reveal", body={"proof": "a" * 43}), 410)
 
     async def test_reveal_rejects_old_hash_only_and_revoked_keys(self):
         self.identity.consume_key_reveal = AsyncMock()
         await self.modify(virtual_key.update().values(secret_ciphertext=None))
         response = await self.request("POST", "/virtual-key/reveal", body={"proof": "a" * 43})
-        self.assertEqual(self.accept(response, 409)["error"]["code"], "key_rotation_required")
+        self.assertEqual(self.accept(response, 410)["error"]["code"], "key_reveal_retired")
         self.accept(await self.request("POST", "/virtual-key/revoke", body={"version": 1}))
         response = await self.request("POST", "/virtual-key/reveal", body={"proof": "b" * 43})
-        self.assertEqual(self.accept(response, 409)["error"]["code"], "key_unavailable")
+        self.assertEqual(self.accept(response, 410)["error"]["code"], "key_reveal_retired")
         self.assertTrue(all(row["secret_ciphertext"] is None for row in await self.rows(virtual_key)))
 
     async def test_employee_key_filters_owner_last_call_and_stale_revocation(self):
@@ -273,7 +297,8 @@ class InvocationMySQLTests(AccessMySQLFixture):
         self.accept(await self.invoke())
         self.accept(await self.request("GET", "/department/model-usage", 201), 403)
         self.accept(await self.request("GET", "/department/model-usage", 203), 403)
-        self.identity.people[203] = self.identity.people[203].model_copy(update={"managed_department_ids": ["10"]})
+        self.identity.people[203] = self.identity.people[203].model_copy(update={"managed_department_ids": ["10"],
+            "permissions": ["cost:read"], "log_access": [dict(data_kind="cost", users=[], departments=["10"])]})
         self.identity.tokens[self.cookies[203]] = self.identity.people[203]
         self.assertEqual(self.accept(await self.request("GET", "/department/model-usage", 203))["total"], 1)
         await self.modify(usage_attempt.update().values(department_id=20))
@@ -333,7 +358,8 @@ class InvocationMySQLTests(AccessMySQLFixture):
                 request_key=str(uuid4()), currency=1, source_currency=1, status=2, cost_amount=Decimal("1"), create_date=created))
         self.accept(await self.request("GET", "/department/model-usage/trend?days=7", 201), 403)
         self.accept(await self.request("GET", "/department/model-usage/trend?days=7", 203), 403)
-        self.identity.people[203] = self.identity.people[203].model_copy(update={"managed_department_ids": ["10"]})
+        self.identity.people[203] = self.identity.people[203].model_copy(update={"managed_department_ids": ["10"],
+            "permissions": ["cost:read"], "log_access": [dict(data_kind="cost", users=[], departments=["10"])]})
         self.identity.tokens[self.cookies[203]] = self.identity.people[203]
         data = self.accept(await self.request("GET", "/department/model-usage/trend?days=7&currency=CNY", 203))
         self.assertEqual([point["calls"] for point in data["points"][-2:]], [1, 1])
@@ -410,12 +436,13 @@ class InvocationMySQLTests(AccessMySQLFixture):
             await self.modify(restore)
         self.assertFalse(self.calls)
 
-    async def test_success_settles_same_cost_in_four_layers_once(self):
+    async def test_success_settles_same_cost_in_five_layers_once(self):
         result = self.accept(await self.invoke())
         self.assertEqual(result["model"], "fixture-chat")
         self.assertEqual(result["usage"], self.vendor_usage)
         buckets = await self.rows(quota_bucket)
-        self.assertEqual(len(buckets), 4)
+        self.assertEqual(len(buckets), 5)
+        self.assertEqual({row["scope"] for row in buckets}, {1, 2, 3, 4, 6})
         self.assertEqual({row["used_amount"] for row in buckets}, {Decimal("0.000240")})
         self.assertEqual({row["reserved_amount"] for row in buckets}, {Decimal("0")})
         usage = (await self.rows(usage_attempt))[0]
@@ -566,6 +593,7 @@ class InvocationMySQLTests(AccessMySQLFixture):
             max_output_tokens=16, status=1, source="fixture", version=1)), 403)
 
     async def test_noninteger_vendor_token_counts_are_not_silently_coerced(self):
+        await self.modify(key_budget.update().values(max_concurrency=3))
         for value, total in ((True, 11), ("100", 110), (100.0, 110)):
             with self.subTest(kind=type(value).__name__):
                 self.vendor_usage.update(prompt_tokens=value, total_tokens=total)
@@ -579,7 +607,7 @@ class InvocationMySQLTests(AccessMySQLFixture):
         self.accept(await self.approve(renewed))
         self.assertEqual(await self.rows(quota_bucket), before)
         self.accept(await self.invoke())
-        self.assertEqual(len(await self.rows(quota_bucket)), 4)
+        self.assertEqual(len(await self.rows(quota_bucket)), 5)
         self.assertEqual({row["used_amount"] for row in await self.rows(quota_bucket)}, {Decimal("0.000480")})
 
     async def test_new_month_does_not_overwrite_old_month_buckets(self):
@@ -587,11 +615,12 @@ class InvocationMySQLTests(AccessMySQLFixture):
         await self.modify(quota_bucket.update().values(period_start=datetime(2000, 1, 1)))
         self.accept(await self.invoke())
         rows = await self.rows(quota_bucket)
-        self.assertEqual(len(rows), 8)
+        self.assertEqual(len(rows), 10)
         self.assertEqual(len({row["period_start"] for row in rows}), 2)
         self.assertEqual({row["used_amount"] for row in rows}, {Decimal("0.000240")})
 
     async def test_primary_http_failure_falls_back_with_independent_mysql_ledgers(self):
+        await self.modify(key_budget.update().values(max_concurrency=2))
         price = dict(currency="CNY", input_per_million="2", output_per_million="4",
             max_output_tokens=16, source="synthetic fallback rate")
         self.product = self.accept(await self.request("POST", "/admin/model-products/publish", 101, dict(

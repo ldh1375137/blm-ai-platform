@@ -28,7 +28,8 @@ async def sandbox_enabled(request: Request):
 
 router = APIRouter(prefix="/api/v1/agents/{agent_id}/sandbox-runs", tags=["agent-sandbox"],
     dependencies=[Depends(protect_browser_request), Depends(enabled), Depends(sandbox_enabled)])
-STATES = {1: "queued", 2: "running", 3: "succeeded", 4: "failed", 5: "cancelled"}
+STATES = {1: "queued", 2: "running", 3: "succeeded", 4: "failed", 5: "cancelled",
+    6: "waiting_approval", 7: "waiting_external", 8: "reconciling"}
 
 
 class SandboxInput(AgentSchema):
@@ -49,7 +50,7 @@ async def access(db, actor, agent_id, *, run=False):
     if run:
         require_capability(actor, "agent:run")
         require_resource(actor, "agent", agent_id, "run")
-    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) != "20261228_0031":
+    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {"20261228_0031", "20261228_0032"}:
         raise AppError(503, "agent_checkpoint_migration_required", "Agent沙箱任务需完成0031迁移及独立授权")
     await definition(db, agent_id)
 
@@ -94,7 +95,7 @@ async def submit(agent_id: PathId, body: SandboxInput, actor: Employee, db: Data
 
 @router.get("", summary="只列本人且有Agent查看权限的沙箱任务")
 async def listing(agent_id: PathId, actor: Employee, db: Database, page: Page = 1,
-    status: Annotated[int | None, Query(ge=1, le=5)] = None):
+    status: Annotated[int | None, Query(ge=1, le=8)] = None):
     await access(db, actor, agent_id)
     conditions = [owned(actor, agent_id)]
     if status is not None:
@@ -119,7 +120,7 @@ async def cancel(agent_id: PathId, run_id: PathId, actor: Employee, db: Database
         .with_for_update())).mappings().one_or_none()
     if row is None:
         raise AppError(404, "agent_run_missing", "沙箱任务不存在或不可见")
-    if row["status"] in {1, 2} and not row["cancel_requested"]:
+    if row["status"] in {1, 2, 6, 7} and not row["cancel_requested"]:
         await db.execute(agent_run.update().where(agent_run.c.id == run_id).values(
             cancel_requested=1, **modification(actor)))
         await RunStore(request.app.state.storage.session_factory)._event(db, row, "run.cancel_requested", {})
@@ -156,7 +157,7 @@ async def events(agent_id: PathId, run_id: PathId, actor: Employee, db: Database
                 previous = value
             else:
                 yield ": heartbeat\n\n"
-            if value["status"] not in {"queued", "running"}:
+            if value["status"] not in {"queued", "running", "waiting_approval", "waiting_external"}:
                 return
             await asyncio.sleep(2)
 

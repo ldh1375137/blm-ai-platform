@@ -7,6 +7,7 @@ $ErrorActionPreference = 'Stop'
 $featureFile = Join-Path $CredentialDirectory 'features.config.json'
 $agentDefinitionsEnabled = $false
 $agentSandboxEnabled = $false
+$agentRuntimeEnabled = $false
 if (Test-Path -LiteralPath $featureFile) {
     $features = Get-Content -LiteralPath $featureFile -Raw | ConvertFrom-Json
     if ($features.agent_definitions_enabled -isnot [bool]) { throw '本机功能配置 agent_definitions_enabled 必须为布尔值' }
@@ -15,8 +16,13 @@ if (Test-Path -LiteralPath $featureFile) {
         if ($features.agent_sandbox_enabled -isnot [bool]) { throw '本机功能配置 agent_sandbox_enabled 必须为布尔值' }
         $agentSandboxEnabled = $features.agent_sandbox_enabled
     }
+    if ($null -ne $features.agent_runtime_enabled) {
+        if ($features.agent_runtime_enabled -isnot [bool]) { throw '本机功能配置 agent_runtime_enabled 必须为布尔值' }
+        $agentRuntimeEnabled = $features.agent_runtime_enabled
+    }
 }
 if ($agentSandboxEnabled -and -not $agentDefinitionsEnabled) { throw '沙箱任务须先启用Agent定义管理' }
+if ($agentRuntimeEnabled -and -not $agentDefinitionsEnabled) { throw '正式任务须先启用Agent定义管理' }
 $backendDirectory = Split-Path $PSScriptRoot -Parent
 $pythonExecutable = Join-Path $backendDirectory '.venv\Scripts\python.exe'
 $serviceDefinitions = @(
@@ -24,8 +30,11 @@ $serviceDefinitions = @(
     @{ Name = 'auth-service'; Module = 'auth_service'; Port = 9001; Account = 'blmai_auth' },
     @{ Name = 'mcp-gateway'; Module = 'mcp_gateway'; Port = 9002; Account = 'blmai_mcp' }
 )
+if ($agentRuntimeEnabled) {
+    $serviceDefinitions += @{ Name = 'agent-worker'; Module = 'workers.agent_runtime'; Port = 0; Account = 'blmai_agent_worker' }
+}
 foreach ($service in $serviceDefinitions) {
-    if (Get-NetTCPConnection -LocalPort $service.Port -State Listen -ErrorAction SilentlyContinue) {
+    if ($service.Port -and (Get-NetTCPConnection -LocalPort $service.Port -State Listen -ErrorAction SilentlyContinue)) {
         throw ('端口已被占用，请先停止对应服务：' + $service.Port)
     }
 }
@@ -56,21 +65,36 @@ foreach ($service in $serviceDefinitions) {
     $targets = @{}
     foreach ($peer in $serviceDefinitions) {
         if ($peer.Name -ne $service.Name) {
+            if ($peer.Name -eq 'agent-worker') {
+                if ($service.Name -eq 'platform-gateway') { $callers[$peer.Name] = @{ secret = $serviceSecrets['agent-worker>platform-gateway']; scopes = @('agent:execute') } }
+                continue
+            }
+            if ($service.Name -eq 'agent-worker') {
+                if ($peer.Name -eq 'platform-gateway') { $targets[$peer.Name] = @{ url = ('http://127.0.0.1:' + $peer.Port); secret = $serviceSecrets['agent-worker>platform-gateway']; scopes = @('agent:execute') } }
+                continue
+            }
             $callerScopes = @('service:inspect')
             $targetScopes = @('service:inspect')
             if ($service.Name -eq 'auth-service' -and $peer.Name -eq 'platform-gateway') { $callerScopes += 'auth:session:inspect', 'auth:principal:inspect' }
             if ($service.Name -eq 'platform-gateway' -and $peer.Name -eq 'auth-service') { $targetScopes += 'auth:session:inspect', 'auth:principal:inspect' }
             if ($service.Name -eq 'platform-gateway' -and $peer.Name -eq 'mcp-gateway') { $targetScopes += 'mcp:gateway'; $callerScopes += 'mcp:principal:inspect' }
             if ($service.Name -eq 'mcp-gateway' -and $peer.Name -eq 'platform-gateway') { $callerScopes += 'mcp:gateway'; $targetScopes += 'mcp:principal:inspect' }
+            if ($service.Name -eq 'platform-gateway' -and $peer.Name -eq 'mcp-gateway') { $targetScopes += 'agent:tools'; $callerScopes += 'agent:principal:inspect' }
+            if ($service.Name -eq 'mcp-gateway' -and $peer.Name -eq 'platform-gateway') { $callerScopes += 'agent:tools'; $targetScopes += 'agent:principal:inspect' }
             $callers[$peer.Name] = @{ secret = $serviceSecrets[$peer.Name + '>' + $service.Name]; scopes = $callerScopes }
             $targets[$peer.Name] = @{ url = ('http://127.0.0.1:' + $peer.Port); secret = $serviceSecrets[$service.Name + '>' + $peer.Name]; scopes = $targetScopes }
         }
+    }
+    if ($service.Name -eq 'agent-worker') {
+        $callers = @{}
+        foreach ($peerName in @($targets.Keys)) { if ($peerName -ne 'platform-gateway') { $targets.Remove($peerName) } }
     }
     $prefix = 'BLM_' + $service.Name.ToUpper().Replace('-', '_') + '_'
     $variables = @{}
     $variables[$prefix + 'ENVIRONMENT'] = 'local'
     $variables[$prefix + 'STORAGE_REQUIRED'] = 'true'
     $variables[$prefix + 'AGENT_DEFINITIONS_ENABLED'] = $agentDefinitionsEnabled.ToString().ToLowerInvariant()
+    $variables[$prefix + 'AGENT_RUNTIME_ENABLED'] = $agentRuntimeEnabled.ToString().ToLowerInvariant()
     if ($service.Name -eq 'platform-gateway') {
         $variables[$prefix + 'AGENT_SANDBOX_ENABLED'] = $agentSandboxEnabled.ToString().ToLowerInvariant()
     }
@@ -126,7 +150,8 @@ try {
             }
             $stdout = Join-Path $runDirectory ($service.Name + '.stdout.log')
             $stderr = Join-Path $runDirectory ($service.Name + '.stderr.log')
-            $process = Start-Process -FilePath $pythonExecutable -ArgumentList @('-X', 'utf8', '-m', 'uvicorn', ('blm_ai_platform.' + $service.Module + '.app:app'), '--host', '127.0.0.1', '--port', [string]$service.Port, '--no-access-log') -WorkingDirectory $backendDirectory -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
+            $arguments = if ($service.Name -eq 'agent-worker') { @('-X', 'utf8', '-B', '-m', 'blm_ai_platform.workers.agent_runtime') } else { @('-X', 'utf8', '-m', 'uvicorn', ('blm_ai_platform.' + $service.Module + '.app:app'), '--host', '127.0.0.1', '--port', [string]$service.Port, '--no-access-log') }
+            $process = Start-Process -FilePath $pythonExecutable -ArgumentList $arguments -WorkingDirectory $backendDirectory -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
             $startedServices += [pscustomobject]@{ Service = $service.Name; Port = $service.Port; ProcessId = $process.Id; Stdout = $stdout; Stderr = $stderr }
         } finally {
             foreach ($name in $previousVariables.Keys) {

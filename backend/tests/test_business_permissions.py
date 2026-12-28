@@ -15,7 +15,8 @@ DIGEST = "a" * 64
 
 
 def actor(admin=False):
-    return BrowserPrincipal(id="201", username="fixture", display_name="合成用户", admin=admin)
+    return BrowserPrincipal(id="201", username="fixture", display_name="合成用户", admin=admin,
+        permissions=["business:identity:manage"] if admin else [])
 
 
 def database(row=None):
@@ -108,7 +109,7 @@ class BindingTests(IsolatedAsyncioTestCase):
         for operation in operations:
             with self.assertRaises(AppError) as caught:
                 await operation
-            self.assertEqual(caught.exception.code, "mcp_admin_required")
+            self.assertEqual(caught.exception.code, "permission_denied")
         db.execute.assert_not_awaited()
 
     async def test_save_rejects_changed_source_before_database_write(self):

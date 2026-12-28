@@ -4,6 +4,7 @@ import { AccessPagination, shanghaiTime } from '../components/model-access';
 import { Badge, Button, ErrorNotice, Field, Modal, PageHeader, Panel } from '../components/ui';
 import { agentRead, agentSave, api, can, canResource, permissionSave } from '../lib/api';
 import { AgentRuns } from './agent-runs';
+import { AgentGovernance } from './agent-governance';
 
 interface Limits {
     max_model_calls:number; max_tool_calls:number; parallel_reads:number; parallel_writes:1;
@@ -24,8 +25,8 @@ interface Options {
     models:{id:string;name:string}[]; skills:{id:string;name:string;version:number}[]; tools:{name:string;title:string}[];
 }
 interface Page<T> {items:T[];total:number;sandbox_enabled?:boolean}
-type Dialog = 'create'|'edit'|'detail'|'candidate'|'versions'|'audits'|'register'|'tasks'|null;
-const titles = {create:'创建Agent',edit:'编辑草稿',detail:'草稿详情',candidate:'生成候选版本',versions:'候选版本',audits:'操作日志',register:'补登记Agent',tasks:'沙箱任务'};
+type Dialog = 'create'|'edit'|'detail'|'candidate'|'versions'|'audits'|'register'|'tasks'|'runs'|'release'|'approval'|null;
+const titles = {create:'创建Agent',edit:'编辑草稿',detail:'草稿详情',candidate:'生成候选版本',versions:'候选版本',audits:'操作日志',register:'补登记Agent',tasks:'沙箱任务',runs:'Agent任务',release:'评测与发布',approval:'沙箱审批'};
 const limitFields = [
     ['max_model_calls','模型调用上限',8], ['max_tool_calls','工具调用上限',20], ['parallel_reads','并行只读节点上限',2],
     ['max_tokens','任务token上限',1000000], ['run_timeout_seconds','任务总时限（秒）',86400],
@@ -82,7 +83,7 @@ export const AgentsPage = defineComponent(() => {
         dialogLoading.value=false;
         historyPage.value=1;historyTotal.value=0;
         if(mode==='versions'||mode==='audits'||mode==='register'){await history();return;}
-        if(!item||mode==='tasks')return;
+        if(!item||['tasks','runs','release','approval'].includes(mode!))return;
         dialogLoading.value=true;
         try {
             const [detail,choices]=await Promise.all([agentRead<Agent>(`/${item.id}`,current.signal),
@@ -139,7 +140,7 @@ export const AgentsPage = defineComponent(() => {
         <PageHeader eyebrow="AGENTS" title="Agent管理" action={can(auth.user,'agent:create')?<>
             <Button onClick={()=>void open('create')}>创建Agent</Button>
             <Button variant="secondary" onClick={()=>void open('register')}>补登记</Button></>:undefined}/>
-        <p class="mb-3 text-sm text-muted">维护只读Agent草稿与候选版本。{sandboxEnabled.value?'可通过沙箱任务查看执行过程与恢复结果。':'正式发布、评测和运行将在后续阶段开放。'}</p>
+        <p class="mb-3 text-sm text-muted">维护Agent草稿、评测及发布版本，查看任务进度与模型成本。正式执行只允许受控只读工具。</p>
         <ErrorNotice error={error.value}/>{notice.value&&<p role="status" class="mb-3 text-sm text-brand">{notice.value}</p>}
         {!can(auth.user,'agent:read')?<ErrorNotice error="没有Agent查看能力。"/>:<Panel>
             <form class="system-filter-bar" onSubmit={event=>{event.preventDefault();if(page.value===1&&query.value===name.value.trim())void load();else{page.value=1;query.value=name.value.trim();}}}>
@@ -158,13 +159,16 @@ export const AgentsPage = defineComponent(() => {
                         <Button variant="ghost" onClick={()=>void open('versions',item)}>版本</Button>
                         <Button variant="ghost" onClick={()=>void open('audits',item)}>日志</Button>
                         {sandboxEnabled.value&&<Button variant="ghost" onClick={()=>void open('tasks',item)}>沙箱任务</Button>}
+                        <Button variant="ghost" onClick={()=>void open('runs',item)}>任务</Button>
+                        {(can(auth.user,'agent:edit')||can(auth.user,'agent:publish'))&&<Button variant="ghost" onClick={()=>void open('release',item)}>评测与发布</Button>}
+                        {sandboxEnabled.value&&<Button variant="ghost" onClick={()=>void open('approval',item)}>沙箱审批</Button>}
                     </div></td>
                 </tr>)}</tbody></table></div>
             {!items.value.length&&<p role="status" class="p-6 text-center text-sm text-muted">{loading.value?'正在读取…':error.value?'读取失败，请重试':'暂无可见Agent。新建后可通过补登记恢复未完成的权限登记。'}</p>}
             <AccessPagination page={page.value} total={total.value} loading={loading.value} onPage={value=>page.value=value}/>
         </Panel>}
         {dialog.value&&<Modal title={titles[dialog.value]} busy={busy.value} error={modalError.value} onClose={close}>
-            {dialog.value==='tasks'&&selected.value?<AgentRuns agentId={selected.value.id} onBusy={value=>busy.value=value}/>:dialogLoading.value?<p role="status">正在读取…</p>:dialog.value==='create'?<form class="space-y-4" onSubmit={create}>
+            {(dialog.value==='release'||dialog.value==='approval')&&selected.value?<AgentGovernance agentId={selected.value.id} section={dialog.value==='release'?'release':'approval'} onBusy={value=>busy.value=value}/>:['tasks','runs'].includes(dialog.value)&&selected.value?<AgentRuns agentId={selected.value.id} formal={dialog.value==='runs'} onBusy={value=>busy.value=value}/>:dialogLoading.value?<p role="status">正在读取…</p>:dialog.value==='create'?<form class="space-y-4" onSubmit={create}>
                 <fieldset disabled={busy.value||!!createdId.value} class="space-y-4">
                     <Field label="编码" name="code" required pattern="[a-z][a-z0-9-]{0,99}" maxlength={100}/>
                     <Field label="名称" name="name" required maxlength={100}/><Field label="用途说明" name="description" maxlength={2000}/>
@@ -199,7 +203,7 @@ export const AgentsPage = defineComponent(() => {
                 <p>{selected.value.name} · {selected.value.code}</p><p>{selected.value.description||'未填写用途'}</p>
                 <pre class="whitespace-pre-wrap break-words">{selected.value.draft.instructions||'未填写任务说明'}</pre>
                 <p>模型ID：{selected.value.draft.model_product_id} · 工具：{selected.value.draft.tools.join('、')||'无'}</p>
-                <p>模板：只读工具循环；当前无发布版本。</p>
+                <p>模板：只读工具循环；发布版本：{selected.value.published_version_id==='0'?'尚未发布':selected.value.published_version_id}</p>
             </div>:dialog.value==='candidate'&&selected.value?.draft?<div class="space-y-4 text-sm">
                 <p>为“{selected.value.name}”固化当前草稿及其引用配置。后续编辑草稿不会改变候选内容。</p>
                 <p>生成候选不会发布、调用模型或执行工具。</p>

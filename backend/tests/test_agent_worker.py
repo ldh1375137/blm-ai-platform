@@ -71,7 +71,7 @@ class WorkerMySQLTests(AgentMySQLFixture):
         async with self.root_engine.begin() as db:
             for table in (step, pending_write, checkpoint, agent_outbox, agent_event, agent_run):
                 await db.execute(table.delete())
-            await db.execute(sa.text("UPDATE alembic_version SET version_num='20261228_0031'"))
+            await db.execute(sa.text("UPDATE alembic_version SET version_num='20261228_0032'"))
         ident = await self.prepared()
         candidate = self.accept(await self.request("POST", f"/agents/{ident}/versions", 201,
             dict(draft_lock_version=1)), 201)["id"]

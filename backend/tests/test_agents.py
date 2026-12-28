@@ -19,7 +19,7 @@ from blm_ai_platform.auth_service.system_models import role_permission
 from blm_ai_platform.platform_gateway import agents
 from blm_ai_platform.platform_gateway.agent_models import agent, agent_audit, agent_version
 from blm_ai_platform.platform_gateway.agent_schemas import AgentDraft, AgentLimits
-from blm_ai_platform.platform_gateway.access_models import model_product, model_route
+from blm_ai_platform.platform_gateway.access_models import grant_budget, model_grant, model_product, model_route
 from blm_ai_platform.platform_gateway.models import model_provider, model_resource
 from blm_ai_platform.platform_gateway.skill_models import skill, skill_version
 from blm_ai_platform.mcp_gateway.business_api import api_tools
@@ -71,10 +71,10 @@ class AgentMySQLFixture(AccessMySQLFixture):
         self.addAsyncCleanup(self.root_engine.dispose)
         async with self.root_engine.begin() as db:
             for table in [agent_audit, agent_version, agent, resource_access, resource, delegation,
-                auth_user_role, local_credential, platform_user, role_permission, model_route, model_product,
+                auth_user_role, local_credential, platform_user, role_permission, grant_budget, model_grant, model_route, model_product,
                 model_resource, model_provider, skill_version, skill]:
                 await db.execute(table.delete())
-            await db.execute(sa.text("UPDATE alembic_version SET version_num='20261228_0029'"))
+            await db.execute(sa.text("UPDATE alembic_version SET version_num='20261228_0032'"))
             await db.execute(model_provider.insert().values(id=11, code="deepseek", name="合成厂商", base_url="https://api.deepseek.com", status=1))
             await db.execute(model_resource.insert().values(id=111, provider_id=11, model_code="fixture", name="合成模型", status=1))
             await db.execute(model_product.insert().values(id=1, code="fixture", name="合成模型", status=1, published_route_id=2))
@@ -243,5 +243,39 @@ class AgentMySQLTests(AgentMySQLFixture):
     async def test_candidate_requires_model_object_permission(self):
         ident = await self.prepared()
         self.identity.people[201].resource_access = [item for item in self.identity.people[201].resource_access if item["resource_type"] != "model"]
+        self.accept(await self.request("POST", f"/agents/{ident}/versions", 201, dict(draft_lock_version=1)), 403)
+        self.assertEqual(self.accept(await self.request("GET", f"/agents/{ident}/versions", 201))["total"], 0)
+
+    async def test_current_subscription_allows_reference_without_general_model_scope(self):
+        ident = await self.prepared()
+        self.identity.people[201].resource_access = [v for v in self.identity.people[201].resource_access if v["resource_type"] != "model"]
+        await self.modify(model_grant.insert().values(id=81, application_id=81, user_id=201, product_id=1,
+            route_id=2, status=1, valid_until=datetime(2999, 1, 1)))
+        await self.modify(grant_budget.insert().values(id=82, grant_id=81, currency=1, monthly_limit=1))
+        self.assertEqual([v["id"] for v in self.accept(await self.request("GET", "/agents/options", 201))["models"]], ["1"])
+        result = self.accept(await self.request("POST", f"/agents/{ident}/versions", 201, dict(draft_lock_version=1)), 201)
+        saved = self.accept(await self.request("GET", f"/agents/{ident}/versions/{result['id']}", 201))
+        self.assertEqual(saved["artifact"]["model"]["route_id"], "2")
+        self.assertEqual(self.accept(await self.request("GET", "/agents/options", 202))["models"][0]["id"], "1")
+        self.identity.people[202].resource_access = []
+        self.assertEqual(self.accept(await self.request("GET", "/agents/options", 202))["models"], [])
+
+    async def test_inactive_foreign_or_stale_subscription_cannot_generate_candidate(self):
+        ident = await self.prepared()
+        self.identity.people[201].resource_access = [v for v in self.identity.people[201].resource_access if v["resource_type"] != "model"]
+        await self.modify(model_grant.insert().values(id=81, application_id=81, user_id=201, product_id=1,
+            route_id=2, status=1, valid_until=datetime(2999, 1, 1)))
+        await self.modify(grant_budget.insert().values(id=82, grant_id=81, currency=1, monthly_limit=1))
+        for changes in [dict(user_id=202), dict(tenant_id=1), dict(status=2), dict(is_deleted=1),
+            dict(valid_from=datetime(2998, 1, 1)), dict(valid_until=datetime(2000, 1, 1)), dict(route_id=99)]:
+            with self.subTest(changes=changes):
+                await self.modify(model_grant.update().values(user_id=201, tenant_id=0, status=1, is_deleted=0,
+                    valid_from=datetime(1970, 1, 1), valid_until=datetime(2999, 1, 1), route_id=2))
+                await self.modify(model_grant.update().values(**changes))
+                self.assertEqual(self.accept(await self.request("GET", "/agents/options", 201))["models"], [])
+                self.accept(await self.request("POST", f"/agents/{ident}/versions", 201, dict(draft_lock_version=1)), 403)
+        await self.modify(model_grant.update().values(route_id=2))
+        await self.modify(grant_budget.update().values(is_deleted=1))
+        self.assertEqual(self.accept(await self.request("GET", "/agents/options", 201))["models"], [])
         self.accept(await self.request("POST", f"/agents/{ident}/versions", 201, dict(draft_lock_version=1)), 403)
         self.assertEqual(self.accept(await self.request("GET", f"/agents/{ident}/versions", 201))["total"], 0)

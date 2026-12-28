@@ -3,7 +3,7 @@
 import hashlib
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Query, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 import sqlalchemy as sa
 
@@ -17,8 +17,34 @@ from blm_ai_platform.shared.authorization import capable, require_capability, re
 from blm_ai_platform.mcp_gateway.business_api import api_tools, call_api_tool
 from blm_ai_platform.mcp_gateway.schemas import encoded
 from blm_ai_platform.mcp_gateway.business_sessions import authorized_token
+from blm_ai_platform.shared.agent_contracts import AgentToolInput
+from blm_ai_platform.shared.service_auth import ServiceClaims, require_service_scope
 
 router = APIRouter(prefix="/internal/v1/mcp/business", tags=["mcp-business-permissions"])
+
+
+@router.post("/agent-tool", summary="按活跃Agent租约复核主体并调用固定只读业务工具")
+async def agent_tool(body: AgentToolInput, request: Request, db: Database,
+    claims: Annotated[ServiceClaims, Depends(require_service_scope("agent:tools"))]):
+    if claims.iss != "platform-gateway":
+        raise AppError(403, "service_scope_denied", "仅平台执行边界可委派工具")
+    actor = await request.app.state.internal_client.agent_principal(
+        body.model_dump(exclude={"name", "contract_hash", "arguments"}))
+    from blm_ai_platform.platform_gateway.agents import canonical_hash
+    tool = next((item for item in api_tools(request.app.state.settings) if item.name == body.name), None)
+    if not tool or canonical_hash(tool.model_dump(mode="json")) != body.contract_hash:
+        raise AppError(409, "agent_tool_changed", "执行时工具契约已变化")
+    require_capability(actor, "tool:" + body.name + ":call")
+    require_capability(actor, "credential:use")
+    require_resource(actor, "connector", {"AMS": 1, "WMS": 2, "OMS": 3}[tool.business_system],
+        "use_credential", environment_id(request.app.state.settings))
+    scope = await effective_scope(db, request.app.state.settings, actor, resolve=False)
+    token = await authorized_token(request, actor, scope)
+    data = await call_api_tool(request.app.state.mcp_http, request.app.state.settings, tool, body.arguments, scope, token)
+    await audit_action(db, request, actor, "agent:tool:call", body.run_id,
+        dict(tool=body.name, arguments_digest=hashlib.sha256(encoded(body.arguments)).hexdigest()))
+    await db.commit()
+    return dict(content=[dict(type="text", text=encoded(data).decode())], structuredContent=data, isError=False)
 ResourceId = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,18}$", max_length=19)]
 
 

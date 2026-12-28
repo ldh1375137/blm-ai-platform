@@ -47,7 +47,7 @@ class MySQLCheckpointSaver(BaseCheckpointSaver[int]):
         return self.serde.loads_typed((value["kind"], base64.b64decode(value["data"], validate=True)))
 
     async def owned(self, db):
-        if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) != "20261228_0031":
+        if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {"20261228_0031", "20261228_0032"}:
             raise AppError(503, "agent_checkpoint_migration_required", "检查点需先完成0031迁移")
         return await self.store._owned(db, self.lease)
 
@@ -98,6 +98,8 @@ class MySQLCheckpointSaver(BaseCheckpointSaver[int]):
         state, details = self.encode(value), self.encode(get_checkpoint_metadata(config, metadata))
         # 固定两节点沙箱：推进完整状态前，先保证该节点结果及步骤事件已持久化。
         node = {1: "facts", 2: "summary"}.get(metadata.get("step")) if metadata.get("source") == "loop" else None
+        if self.store.run_mode != 2:
+            node = "cycle" if metadata.get("source") == "loop" and metadata.get("step", 0) > 0 else None
         if node and parent_key:
             await self.wait_for_parent(parent_key, node)
         async with self.store.sessions.begin() as db:
@@ -155,6 +157,8 @@ class MySQLCheckpointSaver(BaseCheckpointSaver[int]):
                 existing_step = (await db.execute(sa.select(step).where(step.c.tenant_id == 0,
                     step.c.run_id == self.lease.run_id, step.c.task_key == task_id))).mappings().one_or_none()
                 node = "facts" if "facts" in output else "summary"
+                if self.store.run_mode != 2:
+                    node = "cycle"
                 if existing_step and existing_step["output"] != output:
                     raise AppError(409, "agent_step_conflict", "已完成步骤不可替换结果")
                 if not existing_step:

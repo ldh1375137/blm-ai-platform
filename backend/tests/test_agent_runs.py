@@ -45,7 +45,7 @@ class SandboxRunMySQLTests(AgentMySQLFixture):
             self.allow(self.ident, uid)
             self.identity.people[uid].resource_access.append(dict(resource_type="agent", resource_id=self.ident,
                 action="run", environment=1))
-        await self.modify(sa.text("UPDATE alembic_version SET version_num='20261228_0031'"))
+        await self.modify(sa.text("UPDATE alembic_version SET version_num='20261228_0032'"))
         self.base = f"/agents/{self.ident}/sandbox-runs"
         self.store = RunStore(async_sessionmaker(self.root_engine))
 
@@ -61,7 +61,7 @@ class SandboxRunMySQLTests(AgentMySQLFixture):
         self.app.state.settings.agent_sandbox_enabled = True
         await self.modify(sa.text("UPDATE alembic_version SET version_num='20261228_0029'"))
         self.accept(await self.request("GET", self.base, 201), 503)
-        await self.modify(sa.text("UPDATE alembic_version SET version_num='20261228_0031'"))
+        await self.modify(sa.text("UPDATE alembic_version SET version_num='20261228_0032'"))
         actor = self.identity.people[201]
         actor.resource_access = [item for item in actor.resource_access if item["action"] != "run"]
         self.accept(await self.request("POST", self.base, 201, self.payload()), 403)

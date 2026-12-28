@@ -33,7 +33,7 @@ class DispatchMySQLTests(AgentMySQLFixture):
         async with self.root_engine.begin() as db:
             for table in (agent_outbox, agent_event, agent_run):
                 await db.execute(table.delete())
-            await db.execute(sa.text("UPDATE alembic_version SET version_num='20261228_0030'"))
+            await db.execute(sa.text("UPDATE alembic_version SET version_num='20261228_0032'"))
         self.ident = await self.prepared()
         self.version = self.accept(await self.request("POST", f"/agents/{self.ident}/versions", 201,
             dict(draft_lock_version=1)), 201)["id"]

@@ -10,7 +10,10 @@ import { createServer } from 'vite';
 
 const user = { id: '101', username: 'vue_fixture', display_name: '测试员工', admin: true,
     department_id: '10', role_ids: [4], managed_department_ids: [],
-    permissions: ['department:read', 'role:assign', 'system:role:manage', 'system:menu:manage', 'system:dict:manage'] };
+    environment:1,resource_access:[{resource_type:'mcp_server',resource_id:'610',action:'publish',environment:1}],
+    permissions: ['department:read', 'role:assign', 'system:role:manage', 'system:menu:manage', 'system:dict:manage',
+        'model:read','model:publish','model:subscription:review','key:manage','budget:manage','cost:read',
+        'mcp:edit','mcp:publish','skill:read','skill:edit','skill:publish','log:metadata:read'] };
 const menus = [['1', '/', '工作台'], ['2', '/organization', '部门管理'], ['3', '/roles', '角色管理'], ['4', '/menus', '菜单管理'], ['5', '/accounts', '用户管理']]
     .map(([id, path, name]) => ({ id, parent_id: '0', path, name, kind: 2, icon: 'menu', sort_order: 0, visible: 1, status: 1, version: 1 }));
 const role = { id: 5, name: '测试角色', code: 'fixture', remark: '', status: 0, version: 1,
@@ -51,12 +54,113 @@ let testGrantAvailable = false;
 const modelTestRequests = [];
 const passwordRequests = [];
 const businessRequests = [];
-const fixtureKey = { id: '700', public_id: 'a'.repeat(32), status: 'active', valid_until: '2027-01-01T00:00:00Z', scope: 'models:invoke', retrievable: true };
+const fixtureKey = { id: '700', public_id: 'a'.repeat(32), status: 'active', valid_until: '2027-01-01T00:00:00Z', scope: 'models:invoke', retrievable: false };
 const unknownRequests = [];
 const runtimeErrors = [];
 let agentDraft, agentRegistrationFailed = false;
 const agentRequests = [];
 let agentSandboxEnabled = false, agentSubmissionFailed = false, agentSandboxRun;
+let agentSuite, agentEvaluations=[], agentActions=[];
+let agentFormalRun, agentCostPending=true,agentConversationCards=[];
+
+test('Agent Chat cards restore results without dispatch and open the existing task', async () => {
+    const previous={...user,permissions:[...user.permissions]},previousConversation=chatConversation;
+    signedIn=true;Object.assign(user,{permissions:['agent:read','agent:run'],environment:1,
+        resource_access:['view','run'].map(action=>({resource_type:'agent',resource_id:'9901',action,environment:1}))});
+    menus.push({id:'9905',parent_id:'0',path:'/chat',name:'Chat 对话',kind:2,icon:'menu',visible:1,status:1});
+    chatConversation={id:'901',title:'合成任务会话',version:0,active_run_id:null,has_more:false,messages:[]};
+    agentFormalRun={id:'9930',agent_id:'9901',version_id:'9910',status:'succeeded',cancel_requested:false,error_code:'',
+        created_at:'2026-12-28T06:00:00Z',deadline_at:'2026-12-28T06:10:00Z',input:{request:'合成问题'},steps:[],events:[],
+        costs:[],answer:'合成Agent卡片回答<script>window.cardInjected=true</script>'};
+    agentConversationCards=[agentFormalRun];agentRequests.length=0;
+    try{
+        await navigate('/chat/901','合成任务会话');
+        await waitFor("document.querySelector('[aria-label=会话Agent任务]')?.innerText.includes('合成Agent卡片回答')");
+        assert.equal(await evaluate("window.cardInjected===true||!!document.querySelector('[aria-label=会话Agent任务] script')"),false);
+        const loadedAt=await evaluate('performance.timeOrigin');await command('Page.reload');
+        await waitFor(`performance.timeOrigin!==${loadedAt}&&document.querySelector('[aria-label=会话Agent任务]')?.innerText.includes('合成Agent卡片回答')`);
+        await click('查看任务详情');
+        await waitFor("document.querySelector('dialog')?.innerText.includes('任务：9930')");
+        assert.equal(agentRequests.filter(v=>v.method==='POST').length,0);
+        user.permissions=[];await command('Page.reload');
+        await waitFor("document.body.innerText.includes('合成任务会话')&&!document.querySelector('[aria-label=会话Agent任务]')");
+    }finally{
+        for(const key of Object.keys(user))if(!(key in previous))delete user[key];Object.assign(user,previous);
+        menus.splice(menus.findIndex(v=>v.id==='9905'),1);agentConversationCards=[];agentFormalRun=undefined;chatConversation=previousConversation;
+    }
+});
+
+test('Agent formal task closure confirms and blocks while costs remain unknown', async () => {
+    const previous={...user,permissions:[...user.permissions]};
+    signedIn=true;
+    Object.assign(user,{environment:1,permissions:['agent:read','agent:run'],
+        resource_access:['view','run'].map(action=>({resource_type:'agent',resource_id:'9901',action,environment:1}))});
+    menus.push({id:'9900',parent_id:'0',path:'/agents',name:'Agent管理',kind:2,icon:'menu',visible:1,status:1});
+    agentDraft={id:'9901',name:'正式合成Agent',code:'formal',status:1,published_version_id:'9910'};
+    agentFormalRun={id:'9930',version_id:'9910',status:'reconciling',cancel_requested:false,error_code:'agent_operation_unknown',
+        created_at:'2026-12-28T06:00:00Z',deadline_at:'2026-12-28T06:10:00Z',input:{request:'合成问题'},steps:[],events:[],
+        costs:[{attempt_id:'9931',status:1,currency:1,cost:'0',reserved:'1',tokens:0}]};
+    agentCostPending=true;agentRequests.length=0;
+    try {
+        await navigate('/agents','Agent管理');await click('任务');
+        await waitFor("document.querySelector('dialog')?.innerText.includes('9930')");
+        await click('查看进度');await waitFor("document.querySelector('dialog')?.innerText.includes('待核验，保留预占')");
+        await click('关闭未知结果任务');
+        assert.equal(agentRequests.filter(v=>v.path.endsWith('/reconcile')).length,0);
+        await click('确认关闭未知任务');await waitFor("document.querySelector('dialog')?.innerText.includes('仍有未知用量')");
+        agentCostPending=false;await click('确认关闭未知任务');
+        await waitFor("document.querySelector('dialog')?.innerText.includes('状态：失败')");
+        assert.equal(agentRequests.filter(v=>v.path.endsWith('/runs')&&v.method==='POST').length,0);
+    } finally {
+        for(const key of Object.keys(user))if(!(key in previous))delete user[key];Object.assign(user,previous);
+        menus.splice(menus.findIndex(v=>v.id==='9900'),1);agentFormalRun=undefined;
+    }
+});
+
+test('Agent evaluation retry keeps one key and publishing rollback uses selected evidence', async () => {
+    const previous={...user,permissions:[...user.permissions]};
+    signedIn=true;Object.assign(user,{environment:1,permissions:['agent:read','agent:edit','agent:publish'],
+        resource_access:['view','edit','publish'].map(action=>({resource_type:'agent',resource_id:'9901',action,environment:1}))});
+    menus.push({id:'9900',parent_id:'0',path:'/agents',name:'Agent管理',kind:2,icon:'menu',visible:1,status:1});
+    agentDraft={id:'9901',name:'发布合成Agent',code:'release',status:0,lock_version:0,published_version_id:'0'};
+    agentActions=[{id:'9950',run_id:'9920',status:5,parameters:{label:'合成核验证据'}}];
+    agentSuite=undefined;agentEvaluations=[];agentRequests.length=0;agentSubmissionFailed=true;
+    async function readyClick(text){
+        await waitFor(`[...document.querySelectorAll('dialog button')].some(v=>v.textContent.trim()===${JSON.stringify(text)}&&!v.disabled)`);
+        await click(text);
+    }
+    try {
+        await navigate('/agents','Agent管理');
+        await waitFor("[...document.querySelectorAll('button')].some(v=>v.textContent.trim()==='评测与发布')");
+        await click('评测与发布');
+        await waitFor("document.querySelector('dialog')?.innerText.includes('当前发布版本：未发布')");
+        assert.equal(agentRequests.filter(v=>v.method==='POST').length,0);
+        await evaluate("document.querySelector('dialog details').open=true");
+        for(let index=0;index<6;index++){
+            await fill(`dialog fieldset:nth-of-type(${index+1}) textarea`,'合成业务问题 '+index);
+            await fill(`dialog fieldset:nth-of-type(${index+1}) input`,'合成断言 '+index);
+        }
+        await readyClick('保存必测集');await waitFor("document.querySelector('dialog').innerText.includes('必测集已固化')");
+        await evaluate("(()=>{const select=document.querySelectorAll('dialog select')[1];select.value='9950';select.dispatchEvent(new Event('change',{bubbles:true}));})()");
+        await readyClick('执行候选评测');await waitFor("document.querySelector('dialog').innerText.includes('提交响应暂不可用')");
+        agentSubmissionFailed=false;await readyClick('执行候选评测');await waitFor("document.querySelector('dialog').innerText.includes('评测已排队')");
+        const queued=agentRequests.filter(v=>v.path.endsWith('/evaluations')&&v.method==='POST');
+        assert.equal(queued.length,2);assert.deepEqual(queued[0].body,queued[1].body);
+        agentEvaluations=[{id:'9960',version_id:'9910',status:2,valid_until:'2027-01-01T00:00:00Z',results:{cases:[{name:'合成断言',passed:true,run_id:'9920'}]}}];
+        await waitFor("[...document.querySelectorAll('dialog button')].some(v=>v.textContent.trim()==='刷新状态'&&!v.disabled)");
+        await readyClick('刷新状态');await waitFor("document.querySelector('dialog').innerText.includes('评测 9960')");
+        await readyClick('选择此评测发布或回滚');
+        await evaluate("(()=>{const input=[...document.querySelectorAll('dialog form')].at(-1).querySelector('input');input.value='合成发布或回滚';input.dispatchEvent(new Event('input',{bubbles:true}));})()");
+        await readyClick('确认发布或回滚');
+        await waitFor("document.querySelector('dialog').innerText.includes('发布版本已切换')");
+        const published=agentRequests.filter(v=>v.path.endsWith('/publish'));
+        assert.equal(published.length,1);assert.equal(published[0].body.evaluation_id,'9960');assert.equal(published[0].body.version_id,'9910');
+        assert.deepEqual(runtimeErrors,[]);
+    } finally {
+        for(const key of Object.keys(user))if(!(key in previous))delete user[key];Object.assign(user,previous);
+        menus.splice(menus.findIndex(v=>v.id==='9900'),1);agentSubmissionFailed=false;agentActions=[];agentEvaluations=[];
+    }
+});
 
 test('Agent sandbox retries one request, streams progress and confirms cancellation', async () => {
     const previous = {...user, permissions:[...user.permissions]};
@@ -206,13 +310,29 @@ before(async () => {
                 let status = 200, data;
                 if (/model-|virtual-key/.test(path)) businessRequests.push({ path, method: request.method, search: new URL(request.url, 'http://fixture').search, body });
                 if (path.startsWith('/api/v1/chat/')) chatRequests.push({ path, method: request.method, body });
-                if (path.startsWith('/api/v1/agents')) {
+                if (/^\/services\/(auth|platform|mcp)\/(healthz|readyz)$/.test(path)) data={status:'ready',checks:{mysql:'ok',schema:'ok',redis:'ok'}};
+                else if (path.startsWith('/api/v1/agents')) {
                     agentRequests.push({path, method: request.method, body});
                     if (path === '/api/v1/agents' && request.method === 'POST') {
                         status = 201; agentDraft = {id:'9901', ...body, status:0, lock_version:0, updated_at:'2026-12-28T06:00:00Z'};
                         data = {id:'9901', lock_version:0, registration_required:true};
                     } else if (path === '/api/v1/agents') data = {items:agentDraft ? [agentDraft] : [], total:agentDraft ? 1 : 0,sandbox_enabled:agentSandboxEnabled};
+                    else if(path==='/api/v1/agents/9901') data=agentDraft;
+                    else if(path==='/api/v1/agents/9901/actions') data={items:agentActions};
+                    else if(path==='/api/v1/agents/9901/eval-suites/current') data=agentSuite??null;
+                    else if(path==='/api/v1/agents/9901/eval-suites') {agentSuite={id:'9940',cases:body.cases};agentDraft.lock_version++;status=201;data={id:'9940'};}
+                    else if(path==='/api/v1/agents/9901/evaluations') {
+                        if(request.method==='POST'){status=agentSubmissionFailed?503:201;data=agentSubmissionFailed?{error:{code:'synthetic_response_lost',message:'提交响应暂不可用'}}:{id:'9960',status:'queued'};}
+                        else data={items:agentEvaluations,total:agentEvaluations.length};
+                    }
+                    else if(path==='/api/v1/agents/9901/publish'){agentDraft.published_version_id=body.version_id;agentDraft.status=1;agentDraft.lock_version++;data={id:'9901'};}
                     else if(path==='/api/v1/agents/9901/versions') data={items:[{id:'9910',version_no:1}],total:1};
+                    else if(path==='/api/v1/agents/9901/runs') data={items:agentFormalRun?[agentFormalRun]:[],total:agentFormalRun?1:0};
+                    else if(path==='/api/v1/agents/9901/runs/9930') data=agentFormalRun;
+                    else if(path==='/api/v1/agents/9901/runs/9930/reconcile') {
+                        if(agentCostPending){status=409;data={error:{code:'agent_cost_reconciliation_required',message:'仍有未知用量'}};}
+                        else {agentFormalRun.status='failed';agentFormalRun.costs[0].status=2;data=agentFormalRun;}
+                    }
                     else if(path==='/api/v1/agents/9901/sandbox-runs') {
                         if(request.method==='POST') {
                             agentSandboxRun??={id:'9920',version_id:body.version_id,status:'running',cancel_requested:false,
@@ -336,6 +456,7 @@ before(async () => {
                     data = { id: chatConversation.id };
                 }
                 else if (path === '/api/v1/chat/conversations') data = { items: chatConversation ? [chatConversation] : [], total: chatConversation ? 1 : 0, page: 1 };
+                else if (path === '/api/v1/chat/conversations/901/agent-runs') data={items:agentConversationCards,total:agentConversationCards.length};
                 else if (path === '/api/v1/chat/conversations/901/runs') {
                     if (chatUncertain) { status = 503; data = { error: { code: 'fixture_uncertain', message: '合成提交结果不明' } }; }
                     else {
@@ -451,6 +572,7 @@ after(async () => {
 });
 
 test('Feishu permission errors explain the action and unknown errors stay sanitized', async () => {
+    signedIn=false;
     await command('Page.navigate', { url: origin + '/login?feishu_error=feishu_permission_denied' });
     await waitFor("document.body.innerText.includes('飞书应用尚未开通通讯录读取权限')");
     assert.equal(await evaluate('document.querySelectorAll("input[type=password], input[name=username]").length'), 2);
@@ -649,8 +771,10 @@ test('Only the current menu group expands after navigation', async () => {
     assert.deepEqual(await evaluate("[...document.querySelectorAll('.app-menu-group-title')].filter(el => el.getAttribute('aria-expanded') === 'true').map(el => el.textContent.trim())"), ['工作空间']);
 });
 
-test('Administrator old personal Key URL redirects to employee management and revocation accepts an optional reason', async () => {
+test('Administrator personal Key stays separate and employee management supports revocation', async () => {
     await command('Page.navigate', { url: origin + '/api-keys' });
+    await waitFor("location.pathname === '/api-keys' && document.body.innerText.includes('访问密钥')");
+    await navigate('/employee-keys','员工密钥');
     await waitFor("location.pathname === '/employee-keys' && document.body.innerText.includes('合成员工')");
     assert.equal(await evaluate("document.body.innerText.includes('领取个人 Key')"), false);
     await fill('input[name=user_id]', '201');
@@ -703,20 +827,15 @@ test('Employee home redirects to catalog and team usage selects company or depar
     user.admin = true; user.role_ids = [4]; user.managed_department_ids = [];
 });
 
-test('Employee Key re-view requires QR verification and clears plaintext when closed', async () => {
-    user.admin = false; user.role_ids = [1];
+test('Employee Key never exposes a re-view action or stored plaintext', async () => {
+    user.admin=false;user.role_ids=[1];
     try {
-        await navigate('/api-keys', '访问密钥');
-        await waitFor("document.body.innerText.includes('扫码查看当前 Key')");
-        qrComplete = true;
-        await click('飞书扫码查看当前 Key');
-        await waitFor("!!document.querySelector('#one-time-key')");
-        assert.equal(qrPurpose, 'key_reveal');
-        assert.equal(await evaluate("document.querySelector('#one-time-key').value === 'synthetic-revealed-key'"), true);
-        await click('我已保存，隐藏明文');
-        assert.equal(await evaluate("!!document.querySelector('#one-time-key')"), false);
-        assert.equal(await evaluate("JSON.stringify(localStorage).includes('synthetic-revealed-key') || JSON.stringify(sessionStorage).includes('synthetic-revealed-key')"), false);
-    } finally { qrComplete = false; user.admin = true; user.role_ids = [4]; }
+        const before=businessRequests.length;
+        await navigate('/api-keys','明文不再提供回看');
+        assert.equal(await evaluate("[...document.querySelectorAll('button')].some(v=>v.textContent.includes('扫码查看'))"),false);
+        assert.equal(businessRequests.slice(before).some(v=>v.path.endsWith('/reveal')),false);
+        assert.equal(await evaluate("!!document.querySelector('#one-time-key')"),false);
+    } finally {user.admin=true;user.role_ids=[4];}
 });
 
 test('Expanded menu groups survive navigation to another parent and collapse only on request', async () => {
@@ -804,44 +923,36 @@ test('Profile password form validates confirmation, retains login on errors and 
     user.admin = true; user.role_ids = [4];
 });
 
-test('Key QR waiting keeps close usable and cancels the outstanding challenge', async () => {
-    user.admin = false; user.role_ids = [1]; qrComplete = false;
+test('Key rotation requires explicit confirmation and closes without issuing', async () => {
+    user.admin=false;user.role_ids=[1];
     try {
-        await navigate('/api-keys', '访问密钥');
-        await waitFor("[...document.querySelectorAll('button')].some(button => button.textContent.trim() === '飞书扫码查看当前 Key' && !button.disabled)");
-        await click('飞书扫码查看当前 Key');
-        await waitFor("document.querySelector('dialog')?.innerText.includes('请在飞书确认授权')");
-        const before = qrCancels;
-        await click('关闭', "document.querySelector('dialog')");
-        await waitFor("!document.querySelector('dialog')");
-        assert.ok(qrCancels > before);
-        await click('飞书扫码查看当前 Key');
-        await waitFor("document.querySelector('dialog')?.innerText.includes('请在飞书确认授权')");
+        await navigate('/api-keys','访问密钥');
+        const before=businessRequests.filter(v=>v.method==='POST').length;
+        await click('轮换个人 Key');
+        await waitFor("!!document.querySelector('dialog input[name=valid_until]')");
+        assert.equal(await evaluate("document.querySelector('dialog input[type=checkbox]').checked"),false);
         await evaluate("document.querySelector('dialog button[aria-label=关闭弹窗]').click()");
-        await waitFor("!document.querySelector('dialog')");
-    } finally { user.admin = true; user.role_ids = [4]; }
+        assert.equal(businessRequests.filter(v=>v.method==='POST').length,before);
+    } finally {user.admin=true;user.role_ids=[4];}
 });
 
-test('Key QR close responds to a real pointer click while the callback request is pending', async () => {
-    user.admin = false; user.role_ids = [1]; qrComplete = false; qrPollDelay = 3000;
+test('Key test can close by pointer before dispatch without retaining plaintext', async () => {
+    user.admin=false;user.role_ids=[1];testGrantAvailable=true;
+    const before=modelTestRequests.length;
     try {
-        await navigate('/api-keys', '访问密钥');
-        await waitFor("[...document.querySelectorAll('button')].some(button => button.textContent.trim() === '飞书扫码查看当前 Key' && !button.disabled)");
-        await click('飞书扫码查看当前 Key');
-        await waitFor("!!document.querySelector('.feishu-qr-loading[open]') && document.body.innerText.includes('正在等待飞书授权回调')");
-        const point = await evaluate("(() => { const box = document.querySelector('.ui-modal-footer button').getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()");
-        await command('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 });
-        await command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
-        await new Promise(resolve => setTimeout(resolve, 150));
-        assert.equal(await evaluate("!!document.querySelector('.ui-modal')"), false, '关闭按钮必须在等待回调时仍可操作');
-    } finally {
-        qrPollDelay = 0;
-        await evaluate("document.querySelector('.feishu-qr-loading')?.close(); document.querySelector('.ui-modal-footer button')?.click()");
-        user.admin = true; user.role_ids = [4];
-    }
+        await navigate('/api-keys','访问密钥');await click('测试调用');
+        await waitFor("!!document.querySelector('dialog input[type=password]')");
+        await fill('dialog input[type=password]','synthetic-revealed-key');
+        const point=await evaluate("(()=>{const b=document.querySelector('dialog button[aria-label=关闭弹窗]').getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2};})()");
+        await command('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1});
+        await command('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'left',clickCount:1});
+        await waitFor("!document.querySelector('dialog')");
+        assert.equal(modelTestRequests.length,before);
+        assert.equal(await evaluate("JSON.stringify(localStorage).includes('synthetic-revealed-key')||JSON.stringify(sessionStorage).includes('synthetic-revealed-key')"),false);
+    } finally {user.admin=true;user.role_ids=[4];testGrantAvailable=false;}
 });
 
-test('Key test sends nothing on opening, requires QR and confirmation, then clears proof after one request', async () => {
+test('Key test sends nothing on opening, requires saved Key and confirmation, then clears plaintext', async () => {
     user.admin = false; user.role_ids = [1]; testGrantAvailable = true;
     const before = modelTestRequests.length;
     try {
@@ -851,14 +962,12 @@ test('Key test sends nothing on opening, requires QR and confirmation, then clea
         await waitFor("document.body.innerText.includes('当月可用预算')");
         assert.equal(modelTestRequests.length, before);
         assert.equal(await evaluate("[...document.querySelectorAll('button')].find(button => button.textContent.trim() === '发送测试请求').disabled"), true);
-        qrComplete = true;
-        await click('飞书扫码验证测试 Key');
-        await waitFor("document.body.innerText.includes('本人 Key 已验证')");
+        await fill('dialog input[type=password]','synthetic-revealed-key');
         assert.equal(modelTestRequests.length, before);
         assert.equal(await evaluate("[...document.querySelectorAll('button')].find(button => button.textContent.trim() === '发送测试请求').disabled"), true);
         await evaluate("document.querySelector('.ui-modal input[type=checkbox]').click()");
         await click('发送测试请求');
-        await waitFor("document.body.innerText.includes('调用成功') && !document.body.innerText.includes('本人 Key 已验证')");
+        await waitFor("document.body.innerText.includes('调用成功') && document.querySelector('dialog input[type=password]').value === ''");
         assert.equal(modelTestRequests.length, before + 1);
         const request = modelTestRequests.at(-1);
         assert.equal(request.bearerMatches, true);
@@ -1088,16 +1197,14 @@ test('MCP registration discovery and reviewed ACL publish stay in independent di
     await click('契约详情');
     await waitFor('document.querySelector("dialog")?.innerText.includes("additionalProperties")');
     await evaluate('document.querySelector("dialog button[aria-label=关闭弹窗]").click()');
-    await click('发布授权');
+    await click('发布版本');
     await waitFor('!!document.querySelector("dialog[open]")');
-    for (const [index, value] of [[0, '101,101'], [1, '4'], [2, '10'], [3, '已核查公司公共只读资源']]) {
-        await evaluate(`(() => { const input = document.querySelectorAll('dialog input')[${index}]; input.value = ${JSON.stringify(value)}; input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
-    }
+    await fill('dialog input:not([type=checkbox])','已核查公司公共只读资源');
     await evaluate('document.querySelector("dialog input[type=checkbox]").click()');
-    await click('确认发布授权');
+    await click('确认发布版本');
     await waitFor('!document.querySelector("dialog[open]") && document.body.innerText.includes("已发布")');
     const published = mcpRequests.find(item => item.path.endsWith('/publish')).body;
-    assert.deepEqual(published.acl, { users: ['101'], roles: ['4'], departments: ['10'] });
+    assert.deepEqual(published.acl, { users: [], roles: [], departments: [] });
     assert.equal(published.readonly_public_confirmed, true);
 });
 
@@ -1132,12 +1239,14 @@ test('MCP uncertain call only queries same-key state and employee view hides man
         assert.equal(mcpRequests.at(-1).method, 'GET');
         await evaluate('document.querySelector("dialog button[aria-label=关闭弹窗]").click()');
         user.admin = false;
+        const management=user.permissions;user.permissions=management.filter(v=>!v.startsWith('mcp:'));
         await navigate('/mcp/tools', 'MCP 工具');
-        assert.equal(await evaluate('[...document.querySelectorAll("button")].some(el => ["服务登记", "管理审计", "发布授权"].includes(el.textContent.trim()))'), false);
+        assert.equal(await evaluate('[...document.querySelectorAll("button")].some(el => ["服务登记", "管理审计", "发布版本"].includes(el.textContent.trim()))'), false);
+        user.permissions=management;
     } finally { mcpUncertain = false; user.admin = true; }
 });
 
-test('Skill acceptance: compact edit, role grant, publish, logs and responsive dialogs', async () => {
+test('Skill acceptance: compact edit, permission entry, publish, logs and responsive dialogs', async () => {
     signedIn = true; user.admin = true;
     if (!menus.some(item => item.id === '10')) menus.push({ id: '10', parent_id: '0', name: '工作空间', kind: 1, icon: 'menu', visible: 1, status: 1 });
     if (!menus.some(item => item.id === '105')) menus.push({ id: '105', parent_id: '10', path: '/chat', name: 'Chat 对话', kind: 2, icon: 'menu', visible: 1, status: 1 });
@@ -1154,12 +1263,7 @@ test('Skill acceptance: compact edit, role grant, publish, logs and responsive d
     await click('保存草稿', 'document.querySelector("dialog")');
     await waitFor("!document.querySelector('dialog[open]') && document.body.innerText.includes('验收查询')");
     assert.deepEqual(skillRequests.find(item => item.method === 'POST' && item.path === '/api/v1/skills').body.tools, []);
-    await click('授权');
-    await waitFor("!!document.querySelector('#skill-form input[type=checkbox]')");
-    await evaluate("document.querySelector('#skill-form input[type=checkbox]').click()");
-    await click('保存授权', 'document.querySelector("dialog")');
-    await waitFor("!document.querySelector('dialog[open]')");
-    assert.deepEqual(skillDraft.role_ids, ['1']);
+    assert.equal(await evaluate("!!document.querySelector('a[href=\"/permissions\"]')"),true);
     await click('发布');
     await waitFor("!!document.querySelector('dialog[open] .skill-dialog-name')");
     assert.equal(await evaluate("document.querySelector('dialog').innerText.includes('继承用户可用工具')"), true);
@@ -1205,9 +1309,10 @@ test('Skill acceptance: tool search and pagination retain selections without sub
 
 test('Skill acceptance: employee published view and Chat composer preserve version and layout', async () => {
     user.admin = false;
+    const management=user.permissions;user.permissions=management.filter(v=>!v.startsWith('skill:'));
     await navigate('/skills', '验收查询');
     assert.equal(await evaluate("[...document.querySelectorAll('button')].some(item => item.textContent.trim() === '创建Skill')"), false);
-    user.admin = true;
+    user.admin = true;user.permissions=management;
     await navigate('/chat', '今天有什么可以帮你');
     await click('新建对话');
     await waitFor("location.pathname === '/chat/901' && document.querySelector('#chat-content:not([disabled])') && document.querySelector('#chat-model')?.value === 'fixture-chat'");
