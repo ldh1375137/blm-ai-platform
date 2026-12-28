@@ -35,7 +35,7 @@ try {
         app_id = $AppId
         tenant_key = $TenantKey
         bootstrap_admin_open_id = $AdminOpenId
-        redirect_uri = 'http://192.168.2.58:5137/api/v1/auth/feishu/callback'
+        redirect_uri = 'http://192.168.2.235:5137/api/v1/auth/feishu/callback'
     } | ConvertTo-Json | Set-Content -LiteralPath $configFile -Encoding utf8
 } finally {
     $credential = $null

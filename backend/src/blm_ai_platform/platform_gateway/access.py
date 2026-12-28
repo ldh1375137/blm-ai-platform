@@ -25,7 +25,7 @@ from blm_ai_platform.shared.browser_auth import BrowserPrincipal, protect_browse
 from blm_ai_platform.shared.context import get_request_context
 from blm_ai_platform.shared.db.dependencies import get_db_session
 from blm_ai_platform.shared.errors import AppError
-from blm_ai_platform.shared.db.schema import EXPECTED_SCHEMA_REVISION
+from blm_ai_platform.shared.db.schema import schema_revision_supported
 
 
 router = APIRouter(prefix="/api/v1", tags=["model-access"], dependencies=[Depends(protect_browser_request)])
@@ -37,9 +37,10 @@ CURRENCIES = {"CNY": 1, "USD": 2}
 APPLICATION_STATUSES = {1: "pending", 2: "approved", 3: "rejected", 4: "cancelled"}
 
 
-async def access_database(session: Annotated[AsyncSession, Depends(get_db_session)]):
+async def access_database(request: Request, session: Annotated[AsyncSession, Depends(get_db_session)]):
     revision = await session.scalar(sa.text("SELECT version_num FROM alembic_version"))
-    if revision != EXPECTED_SCHEMA_REVISION:
+    if not schema_revision_supported(revision,
+        agent_definitions_enabled=request.app.state.settings.agent_definitions_enabled):
         raise AppError(503, "model_access_migration_required", "使用申请与审批数据库迁移尚未执行")
     try:
         yield session

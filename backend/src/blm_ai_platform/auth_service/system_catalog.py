@@ -17,6 +17,7 @@ ROUTES = {
     "/budget-settings": "model:manage",
     "/mcp/tools": "", "/mcp/servers": "", "/mcp/audits": "", "/mcp/calls": "",
     "/skills": "", "/skills/manage": "model:manage",
+    "/agents": "agent:read",
 }
 ICONS = ["dashboard", "boxes", "users", "building", "shield", "menu", "book", "audit", "activity", "settings", "key", "clipboard", "chart", "plug"]
 DEFAULT_MENUS = [
@@ -51,6 +52,7 @@ DEFAULT_MENUS = [
     (602, 60, "管理审计", "/mcp/audits", "audit", 2, 30),
     (603, 60, "调用记录", "/mcp/calls", "clipboard", 2, 40),
     (106, 10, "Skill管理", "/skills", "book", 2, 25),
+    (107, 10, "Agent管理", "/agents", "boxes", 2, 30),
     (70, 0, "权限管理", "", "shield", 1, 31),
     (80, 0, "集成管理", "", "plug", 1, 32),
     (310, 70, "权限中心", "/permissions", "shield", 2, 30),

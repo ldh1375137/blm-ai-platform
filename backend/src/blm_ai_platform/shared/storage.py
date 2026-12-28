@@ -10,7 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from blm_ai_platform.shared.db.connection import create_mysql_engine
-from blm_ai_platform.shared.db.schema import EXPECTED_SCHEMA_REVISION
+from blm_ai_platform.shared.db.schema import schema_revision_supported
 from blm_ai_platform.shared.settings import ServiceSettings
 
 type StorageStatus = Literal["ok", "not_configured", "unavailable", "version_mismatch"]
@@ -55,8 +55,10 @@ class ServiceStorage:
                         checks["mysql"] = "ok"
                         checks["schema"] = "unavailable"
                         result = await connection.execute(text("SELECT version_num FROM alembic_version"))
+                        revisions = set(result.scalars())
                         checks["schema"] = (
-                            "ok" if set(result.scalars()) == {EXPECTED_SCHEMA_REVISION} else "version_mismatch"
+                            "ok" if len(revisions) == 1 and schema_revision_supported(next(iter(revisions)),
+                                agent_definitions_enabled=self.settings.agent_definitions_enabled) else "version_mismatch"
                         )
             except (SQLAlchemyError, TimeoutError):
                 if checks["mysql"] != "ok":

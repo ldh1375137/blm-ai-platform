@@ -1,0 +1,269 @@
+"""M1 草稿与候选版本 API；不提供发布、执行或业务写工具入口。"""
+
+import hashlib
+import json
+from typing import Annotated
+
+import sqlalchemy as sa
+from fastapi import APIRouter, Depends, Query, Request
+
+from blm_ai_platform.platform_gateway.access import (
+    Database, Employee, Page, PathId, author, common_filter, iso_date, modification, available_route,
+)
+from blm_ai_platform.platform_gateway.access_models import model_product
+from blm_ai_platform.platform_gateway.agent_models import agent, agent_audit, agent_version
+from blm_ai_platform.platform_gateway.agent_schemas import AgentCandidate, AgentCreate, AgentDraft, AgentEdit
+from blm_ai_platform.platform_gateway.invocation import identifier
+from blm_ai_platform.platform_gateway.skill_models import skill, skill_version
+from blm_ai_platform.shared.authorization import capable, require_capability, require_resource, resource_allowed
+from blm_ai_platform.shared.browser_auth import protect_browser_request
+from blm_ai_platform.shared.context import get_request_context
+from blm_ai_platform.shared.errors import AppError
+
+
+async def enabled(request: Request):
+    if not request.app.state.settings.agent_definitions_enabled:
+        raise AppError(404, "agent_definitions_disabled", "Agent定义管理尚未启用")
+
+
+router = APIRouter(prefix="/api/v1/agents", tags=["agents"],
+    dependencies=[Depends(protect_browser_request), Depends(enabled)])
+PageSize = Annotated[int, Query(ge=1, le=100)]
+
+
+def canonical_hash(value):
+    return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":"), allow_nan=False).encode("utf-8")).hexdigest()
+
+
+def visible_ids(actor):
+    return [int(item["resource_id"]) for item in actor.resource_access if item["resource_type"] == "agent"
+        and item["action"] == "view" and item["environment"] == actor.environment]
+
+
+async def definition(db, agent_id, *, lock_version=None):
+    statement = sa.select(agent).where(common_filter(agent), agent.c.id == agent_id)
+    row = (await db.execute(statement.with_for_update() if lock_version is not None else statement)).mappings().one_or_none()
+    if row is None:
+        raise AppError(404, "agent_missing", "Agent不存在")
+    if lock_version is not None and row["lock_version"] != lock_version:
+        raise AppError(409, "agent_changed", "草稿已变化，请刷新后重试")
+    return row
+
+
+async def record_audit(db, request, actor, agent_id, action, before, after, version_id=0):
+    await db.execute(agent_audit.insert().values(id=identifier(), agent_id=agent_id, version_id=version_id,
+        actor_user_id=int(actor.id), action=action, request_id=get_request_context(request).request_id,
+        before_summary=before, after_summary=after, result=1, **author(actor)))
+
+
+def summary(row):
+    return dict(id=str(row["id"]), code=row["code"], name=row["name"], description=row["description"] or "",
+        status=row["status"], lock_version=row["lock_version"], published_version_id=str(row["published_version_id"]),
+        updated_at=iso_date(row["modify_date"]))
+
+
+@router.get("", summary="按对象查看授权过滤后分页列出Agent")
+async def listing(actor: Employee, db: Database, page: Page = 1, page_size: PageSize = 20,
+    name: Annotated[str, Query(max_length=100)] = "", status: Annotated[int | None, Query(ge=0, le=2)] = None):
+    require_capability(actor, "agent:read")
+    conditions = [common_filter(agent), agent.c.id.in_(visible_ids(actor))]
+    if name.strip():
+        conditions.append(agent.c.name.startswith(name.strip(), autoescape=True))
+    if status is not None:
+        conditions.append(agent.c.status == status)
+    total = await db.scalar(sa.select(sa.func.count()).select_from(agent).where(*conditions))
+    rows = (await db.execute(sa.select(agent).where(*conditions).order_by(agent.c.id.desc())
+        .offset((page - 1) * page_size).limit(page_size))).mappings().all()
+    return dict(items=[summary(row) for row in rows], total=total, page=page, page_size=page_size)
+
+
+@router.get("/registration-options", summary="创建者读取本人创建记录的登记凭据，不返回草稿或版本")
+async def registration_options(actor: Employee, db: Database, page: Page = 1):
+    require_capability(actor, "agent:create")
+    conditions = [common_filter(agent), agent.c.create_user_id == int(actor.id)]
+    total = await db.scalar(sa.select(sa.func.count()).select_from(agent).where(*conditions))
+    rows = (await db.execute(sa.select(agent.c.id, agent.c.code, agent.c.name).where(*conditions)
+        .order_by(agent.c.id.desc()).offset((page - 1) * 20).limit(20))).mappings().all()
+    return dict(items=[dict(id=str(row["id"]), code=row["code"], name=row["name"]) for row in rows],
+        total=total, page=page, page_size=20)
+
+
+@router.get("/options", summary="读取候选版本允许引用的模型、Skill版本和只读工具")
+async def options(actor: Employee, db: Database, request: Request):
+    require_capability(actor, "agent:edit")
+    models = (await db.execute(sa.select(model_product.c.id, model_product.c.name).where(
+        common_filter(model_product), model_product.c.status == 1))).mappings().all()
+    skills = []
+    if capable(actor, "skill:read"):
+        skills = (await db.execute(sa.select(skill_version.c.id, skill.c.name, skill_version.c.version)
+            .select_from(skill.join(skill_version, skill.c.published_version_id == skill_version.c.id))
+            .where(common_filter(skill), common_filter(skill_version), skill.c.status == 1,
+                skill_version.c.skill_id == skill.c.id))).mappings().all()
+    from blm_ai_platform.mcp_gateway.business_api import api_tools
+    tools = [tool for tool in api_tools(request.app.state.settings) if capable(actor, "tool:" + tool.name + ":call")]
+    return dict(models=[dict(id=str(row["id"]), name=row["name"]) for row in models
+        if resource_allowed(actor, "model", row["id"], "invoke")],
+        skills=[dict(id=str(row["id"]), name=row["name"], version=row["version"]) for row in skills],
+        tools=[dict(name=tool.name, title=tool.title or tool.name) for tool in tools])
+
+
+@router.post("", status_code=201, summary="创建空草稿，随后由认证服务登记对象授权")
+async def create(body: AgentCreate, actor: Employee, db: Database, request: Request):
+    require_capability(actor, "agent:create")
+    ident = identifier()
+    draft = AgentDraft().model_dump()
+    await db.execute(agent.insert().values(id=ident, **body.model_dump(), draft=draft, **author(actor)))
+    await record_audit(db, request, actor, ident, "agent:create", None,
+        dict(code=body.code, lock_version=0, draft_hash=canonical_hash(draft)))
+    await db.commit()
+    return dict(id=str(ident), lock_version=0, registration_required=True)
+
+
+@router.get("/{agent_id}", summary="读取获准Agent草稿，不授予运行权限")
+async def detail(agent_id: PathId, actor: Employee, db: Database):
+    require_capability(actor, "agent:read")
+    require_resource(actor, "agent", agent_id, "view")
+    row = await definition(db, agent_id)
+    return dict(**summary(row), draft=row["draft"])
+
+
+@router.put("/{agent_id}/draft", summary="按乐观锁修改草稿，不改变候选内容")
+async def edit(agent_id: PathId, body: AgentEdit, actor: Employee, db: Database, request: Request):
+    require_capability(actor, "agent:edit")
+    require_resource(actor, "agent", agent_id, "edit")
+    row = await definition(db, agent_id, lock_version=body.lock_version)
+    draft = body.draft.model_dump()
+    await db.execute(agent.update().where(common_filter(agent), agent.c.id == agent_id,
+        agent.c.lock_version == body.lock_version).values(name=body.name, description=body.description,
+            draft=draft, **modification(actor)))
+    await record_audit(db, request, actor, agent_id, "agent:edit",
+        dict(name=row["name"], lock_version=body.lock_version, draft_hash=canonical_hash(row["draft"]),
+            description_hash=canonical_hash(row["description"])),
+        dict(name=body.name, lock_version=body.lock_version + 1, draft_hash=canonical_hash(draft),
+            description_hash=canonical_hash(body.description)))
+    await db.commit()
+    return dict(lock_version=body.lock_version + 1)
+
+
+async def artifact(db, actor, request, row):
+    draft = AgentDraft.model_validate(row["draft"])
+    limits = draft.limits.model_dump()
+    if not draft.instructions.strip() or draft.model_product_id == "0" or any(
+        limits[key] is None for key in ("max_tokens", "max_cost", "run_timeout_seconds", "node_timeout_seconds", "approval_ttl_seconds")):
+        raise AppError(422, "agent_candidate_incomplete", "请填写任务说明、模型以及token、金额、任务/节点时限和审批有效期")
+    require_resource(actor, "model", draft.model_product_id, "invoke")
+    product = (await db.execute(sa.select(model_product).where(common_filter(model_product),
+        model_product.c.id == int(draft.model_product_id)).with_for_update())).mappings().one_or_none()
+    if product is None:
+        raise AppError(409, "agent_model_unavailable", "引用的模型不存在")
+    route = await available_route(db, product, product["published_route_id"])
+    model = {key: route[key] for key in ("provider_code", "model_code", "base_url", "data_policy", "system_prompt", "fallback_snapshot")}
+    # 归一化内部BIGINT，避免快照经浏览器展示时丢失精度。
+    if model["fallback_snapshot"]:
+        model["fallback_snapshot"] = {key: str(value) if key in {"id", "provider_id", "resource_id"} else value
+            for key, value in model["fallback_snapshot"].items()}
+    model.update(product_id=str(product["id"]), route_id=str(route["id"]), route_version=route["version"],
+        resource_id=str(route["resource_id"]), provider_id=str(route["provider_id"]))
+    skills = []
+    if draft.skill_version_ids:
+        require_capability(actor, "skill:read")
+        versions = (await db.execute(sa.select(skill_version.c.id, skill_version.c.snapshot)
+            .select_from(skill_version.join(skill, skill.c.id == skill_version.c.skill_id)).where(
+                common_filter(skill), common_filter(skill_version), skill.c.status == 1,
+                skill.c.published_version_id == skill_version.c.id,
+                skill_version.c.id.in_([int(value) for value in draft.skill_version_ids])).with_for_update())).mappings().all()
+        if len(versions) != len(draft.skill_version_ids):
+            raise AppError(409, "agent_skill_unavailable", "引用的Skill已停用或发布版本已变化")
+        skills = [row["snapshot"] for row in sorted(versions, key=lambda item: item["id"])]
+    from blm_ai_platform.mcp_gateway.business_api import api_tools
+    tools = {tool.name: tool for tool in api_tools(request.app.state.settings)}
+    contracts = []
+    for name in sorted(draft.tools):
+        require_capability(actor, "tool:" + name + ":call")
+        if name not in tools:
+            raise AppError(409, "agent_tool_unavailable", "引用的只读工具已不可用")
+        contract = tools[name].model_dump(mode="json")
+        contracts.append(dict(name=name, contract=contract, contract_hash=canonical_hash(contract)))
+    return dict(schema_version=1, name=row["name"], description=row["description"] or "",
+        instructions=draft.instructions, graph=dict(template=draft.template, contract_version=1,
+            nodes=["model", "readonly_tools", "summarize"],
+            edges=[["model", "readonly_tools", "tool_calls"], ["readonly_tools", "model", "tool_results"],
+                ["model", "summarize", "answer_or_limit"], ["summarize", "END", "completed"]],
+            writes_enabled=False), model=model,
+        skills=skills, tools=contracts, limits=limits, approval_policy=dict(mode="deny_writes", version=1),
+        input_schema=dict(type="object", required=["request"], additionalProperties=False,
+            properties=dict(request=dict(type="string", minLength=1, maxLength=8000))),
+        output_schema=dict(type="object", required=["answer"], additionalProperties=False,
+            properties=dict(answer=dict(type="string"))))
+
+
+@router.post("/{agent_id}/versions", status_code=201, summary="固化候选产物，候选不能直接发布或运行")
+async def candidate(agent_id: PathId, body: AgentCandidate, actor: Employee, db: Database, request: Request):
+    require_capability(actor, "agent:edit")
+    require_resource(actor, "agent", agent_id, "edit")
+    row = await definition(db, agent_id, lock_version=body.draft_lock_version)
+    snapshot = await artifact(db, actor, request, row)
+    digest = canonical_hash(snapshot)
+    number = (await db.scalar(sa.select(sa.func.max(agent_version.c.version_no)).where(
+        common_filter(agent_version), agent_version.c.agent_id == agent_id)) or 0) + 1
+    ident = identifier()
+    await db.execute(agent_version.insert().values(id=ident, agent_id=agent_id, version_no=number,
+        artifact=snapshot, artifact_hash=digest, schema_version=1, gate_policy_version=0, **author(actor)))
+    # 消耗草稿锁版本，使重复提交同一候选请求返回冲突。
+    await db.execute(agent.update().where(agent.c.id == agent_id).values(**modification(actor)))
+    await record_audit(db, request, actor, agent_id, "agent:candidate", None,
+        dict(version_no=number, artifact_hash=digest, draft_lock_version=body.draft_lock_version), ident)
+    await db.commit()
+    return dict(id=str(ident), version_no=number, artifact_hash=digest, lock_version=body.draft_lock_version + 1)
+
+
+@router.get("/{agent_id}/versions", summary="分页读取不可变候选摘要")
+async def versions(agent_id: PathId, actor: Employee, db: Database, page: Page = 1, page_size: PageSize = 20):
+    require_capability(actor, "agent:read")
+    require_resource(actor, "agent", agent_id, "view")
+    await definition(db, agent_id)
+    conditions = [common_filter(agent_version), agent_version.c.agent_id == agent_id]
+    total = await db.scalar(sa.select(sa.func.count()).select_from(agent_version).where(*conditions))
+    rows = (await db.execute(sa.select(agent_version.c.id, agent_version.c.version_no, agent_version.c.artifact_hash,
+        agent_version.c.schema_version, agent_version.c.gate_policy_version, agent_version.c.create_date)
+        .where(*conditions).order_by(agent_version.c.version_no.desc()).offset((page - 1) * page_size).limit(page_size))).mappings().all()
+    return dict(items=[dict(id=str(row["id"]), version_no=row["version_no"], artifact_hash=row["artifact_hash"],
+        schema_version=row["schema_version"], gate_policy_version=str(row["gate_policy_version"]),
+        created_at=iso_date(row["create_date"])) for row in rows], total=total, page=page, page_size=page_size)
+
+
+@router.get("/{agent_id}/versions/{version_id}", summary="读取指定候选产物，不接受客户端替换摘要")
+async def version_detail(agent_id: PathId, version_id: PathId, actor: Employee, db: Database):
+    require_capability(actor, "agent:read")
+    require_resource(actor, "agent", agent_id, "view")
+    await definition(db, agent_id)
+    row = (await db.execute(sa.select(agent_version).where(common_filter(agent_version),
+        agent_version.c.agent_id == agent_id, agent_version.c.id == version_id))).mappings().one_or_none()
+    if row is None:
+        raise AppError(404, "agent_version_missing", "候选版本不存在")
+    return dict(id=str(row["id"]), artifact=row["artifact"], artifact_hash=row["artifact_hash"])
+
+
+@router.get("/{agent_id}/audits", summary="按对象和日志范围分页读取管理审计摘要")
+async def audits(agent_id: PathId, actor: Employee, db: Database, page: Page = 1):
+    require_capability(actor, "agent:read")
+    require_resource(actor, "agent", agent_id, "view")
+    await definition(db, agent_id)
+    conditions = [common_filter(agent_audit), agent_audit.c.agent_id == agent_id]
+    # 日志跨人读取仍沿用显式日志数据范围；SQL过滤必须先于计数和分页。
+    users = {int(actor.id)}
+    for scope in actor.log_access if capable(actor, "log:metadata:read") else []:
+        if scope["data_kind"] != "metadata":
+            continue
+        users.update(scope.get("users", []))
+    # 管理审计未存部门快照，不根据当前部门推测历史归属。
+    if "*" not in users:
+        conditions.append(agent_audit.c.actor_user_id.in_([int(value) for value in users]))
+    total = await db.scalar(sa.select(sa.func.count()).select_from(agent_audit).where(*conditions))
+    rows = (await db.execute(sa.select(agent_audit).where(*conditions).order_by(
+        agent_audit.c.create_date.desc(), agent_audit.c.id.desc()).offset((page - 1) * 20).limit(20))).mappings().all()
+    return dict(items=[dict(id=str(row["id"]), action=row["action"], actor=row["create_user_name"],
+        version_id=str(row["version_id"]), request_id=row["request_id"], before=row["before_summary"],
+        after=row["after_summary"], created_at=iso_date(row["create_date"])) for row in rows],
+        total=total, page=page, page_size=20)

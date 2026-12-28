@@ -1,5 +1,28 @@
 # BLM AI 中台后端
 
+## Agent 定义与候选版本
+
+`/api/v1/agents` 管理草稿和不可变候选版本，只接收 `readonly-tools-v1` 模板，不提供发布、评测或运行入口。候选版本固定模型产品当前路由、当前已发布的 Skill 快照、受控配置中的只读业务工具契约、输入输出结构、限额和禁止写入策略；不支持任意代码或外部 MCP 工具。引用不授予运行或业务系统访问资格。
+
+| 接口 | 契约与权限 |
+| --- | --- |
+| GET /api/v1/agents | `name/status/page/page_size`；`agent:read` 与 Agent `view` 过滤后计数、分页 |
+| POST /api/v1/agents | `code/name/description`；`agent:create`，返回字符串 `id`、`lock_version`，仅创建空草稿 |
+| GET /api/v1/agents/registration-options | `agent:create`，分页返回本人创建的 ID、编码和名称，仅用于恢复登记，不返回配置 |
+| POST /api/v1/permissions/resources/agent | 认证服务接收字符串 `agent_id`，复核来源与身份；首次登记给创建者 `view/edit`，不自动给 `run/publish`；登记重放不恢复已回收授权 |
+| GET /api/v1/agents/options | `agent:edit`；返回有模型对象资格的模型、具备 Skill 读取能力时的当前发布版本、具备工具调用能力的只读工具 |
+| GET /api/v1/agents/{id} | `agent:read` 与 `view`；返回草稿与锁版本 |
+| PUT /api/v1/agents/{id}/draft | `lock_version/name/description/draft`；`agent:edit` 与 `edit`，锁版本冲突返回 409 |
+| POST /api/v1/agents/{id}/versions | `draft_lock_version`；`agent:edit` 与 `edit`；模型、Skill、工具与限额有效后生成候选并递增草稿锁版本，重复提交冲突 |
+| GET /api/v1/agents/{id}/versions[/{version_id}] | `agent:read` 与 `view`；分页摘要或完整固化产物，不存在版本修改接口 |
+| GET /api/v1/agents/{id}/audits | `agent:read` 与 `view`；默认本人记录，跨人读取另按 `log:metadata:read` 与显式用户日志范围；不推测历史部门归属 |
+
+金额、token、任务总时限、节点时限、审批有效期可在草稿中暂缺，生成候选前必须明确配置。上限默认且最多 8 次模型、20 次工具、2 个并行只读节点，写并发 1；只读模板始终禁止写入。配置校验不代表运行拦截已实现。摘要使用 UTF-8、键排序、紧凑 JSON 和 SHA-256；不可变版本及审计仅向平台账号授予 SELECT/INSERT，应用代码不更新已存内容。门禁版本暂为 0，不具备发布资格。
+
+启用前需按授权完成：备份中台库、核对 InnoDB/utf8mb4 默认配置及菜单 ID 107 和 `/agents` 无冲突，执行 [0029 增量迁移](alembic/versions/20261228_0029_agent_definitions.py)，再执行 [最小授权 SQL](sql/20261228_0029_agent_grants.sql)。迁移的 MySQL DDL 不能整体事务回滚；部分失败先核对结构，禁止直接重跑覆盖。目标 schema 为 `20261228_0029`；Agent关闭时旧功能仍兼容 `20261225_0028`，开启后拒绝未迁移的库。启用须协调代码、迁移、授权和重启，不能仅开启开关。
+
+平台与认证服务开关分别为 `BLM_PLATFORM_GATEWAY_AGENT_DEFINITIONS_ENABLED`、`BLM_AUTH_SERVICE_AGENT_DEFINITIONS_ENABLED`，默认均为 false。完成验证后分别显式开启，并在菜单管理启用菜单、配置角色菜单及所需能力；菜单迁移默认停用且不自动分配。现有角色或管理员身份不绕过对象授权。创建与权限登记跨服务分步提交，登记中断通过 `/agents` 页面“补登记”核对；不重复创建。回退时关闭开关和菜单并保留定义、候选及审计，不自动降库或删表。
+
 ## Chat调用链路（2026-12-24，本机已执行0023迁移）
 
 每条回答下方提供“调用链路”，沿用本人运行详情 `GET /api/v1/chat/runs/{run_id}` 及已有SSE快照展示，不重新调用模型、MCP或业务API。按执行顺序记录工具发现、各轮实际模型及备用尝试、MCP服务/业务系统/工具名称、模型触发关系、起止时间、耗时、状态、受控错误码、响应字节数及分页计数摘要。模型步骤关联原计费attempt，不改预算预占或结算规则；多个模型轮次不代表多Agent。
@@ -607,7 +630,7 @@ ID使用字符串传输，避免随机63位整数在浏览器丢失精度。部�
 
 ### IP访问与回调配置（2026-12-21）
 
-当前本地入口为 `http://192.168.2.58:5137`，飞书后台及本机配置已同步为该入口下 `/api/v1/auth/feishu/callback`。仅开发环境允许该指定IP的HTTP回调，生产继续要求HTTPS；后端服务与数据库仍走本机回环。通过IP验证页面、就绪代理、本地登录及身份读取均为200，退出204；授权链接回调匹配。后端上述定向命令现为32项通过，前端37项通过，构建成功；跨设备访问及真实飞书登录仍未验收。防火墙范围及后台保存记录见 [飞书本地联调](飞书本地联调.md)。
+当前本地入口为 `http://192.168.2.235:5137`，本机回调配置为该入口下 `/api/v1/auth/feishu/callback`；飞书开放平台的回调白名单须同步核对，不因修改本机配置而自动生效。仅开发环境允许该指定IP的HTTP回调，生产继续要求HTTPS；后端服务与数据库仍走本机回环。原IP下的页面、就绪、本地登录、身份及退出记录，以及后端32项、前端37项和构建记录，均属于历史验证，不代表新IP登录或跨设备验收。防火墙范围及历史后台保存记录见 [飞书本地联调](飞书本地联调.md)。
 
 ### 通讯录权限与真实登录核验（2026-12-21）
 

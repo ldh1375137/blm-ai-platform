@@ -85,6 +85,7 @@ class ServiceSettings(BaseSettings):
     environment: Literal["local", "test", "production"] = "local"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
     docs_enabled: bool = True
+    agent_definitions_enabled: bool = False
     internal_timeout_seconds: float = Field(default=3.0, gt=0, le=30)
     internal_token_ttl_seconds: int = Field(default=60, ge=1, le=300)
     trusted_callers: dict[ServiceName, ServiceCredential] = Field(default_factory=dict, repr=False)
@@ -98,7 +99,7 @@ class ServiceSettings(BaseSettings):
     feishu_app_id: str = Field(default="", max_length=80)
     feishu_app_secret: SecretStr | None = Field(default=None, repr=False)
     feishu_tenant_key: str = Field(default="", max_length=80)
-    feishu_redirect_uri: str = "http://192.168.2.58:5137/api/v1/auth/feishu/callback"
+    feishu_redirect_uri: str = "http://192.168.2.235:5137/api/v1/auth/feishu/callback"
     feishu_bootstrap_admin_open_id: str = Field(default="", max_length=80)
     mcp_allowed_origins: list[str] = Field(default_factory=list)
     mcp_server_tokens: dict[str, SecretStr] = Field(default_factory=dict, repr=False)

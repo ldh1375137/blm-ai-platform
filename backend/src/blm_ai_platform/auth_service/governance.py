@@ -23,6 +23,7 @@ from blm_ai_platform.shared.authorization import capable, require_capability, re
 from blm_ai_platform.shared.browser_auth import protect_browser_request
 from blm_ai_platform.shared.errors import AppError
 from blm_ai_platform.shared.context import request_context
+from blm_ai_platform.shared.db.schema import EXPECTED_SCHEMA_REVISION
 
 router = APIRouter(prefix="/api/v1/permissions", tags=["permission-governance"], dependencies=[Depends(protect_browser_request)])
 ACTIONS = {
@@ -536,6 +537,55 @@ async def register_mcp(body:McpRegistration,actor:CurrentAccount,db:Database):
             await db.execute(stmt.on_duplicate_key_update(status=1,is_deleted=0))
     await log(db,actor,"resource:register",body.server_id,{"resource_type":"mcp_server"})
     await db.commit();return {"id":str(ident),"replayed":False}
+
+
+class AgentRegistration(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    agent_id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+
+
+@router.post("/resources/agent", summary="核对定义后登记Agent对象，创建者仅取得查看编辑动作")
+async def register_agent(body: AgentRegistration, actor: CurrentAccount, db: Database, request: Request):
+    if not request.app.state.settings.agent_definitions_enabled:
+        raise AppError(404, "agent_definitions_disabled", "Agent定义管理尚未启用")
+    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) != EXPECTED_SCHEMA_REVISION:
+        raise AppError(503, "agent_migration_required", "启用Agent定义管理前须完成0029迁移")
+    if int(body.agent_id) >= 2**63:
+        raise AppError(422, "agent_id_invalid", "AgentID超出范围")
+    await lock_admin(db, actor)
+    require_capability(actor, "agent:create")
+    # 沿用权限写入串行锁；来源采用共享读锁，不扩大认证账号的写权限。
+    source = (await db.execute(sa.text("SELECT id,name,create_user_id FROM fd_agent "
+        "WHERE tenant_id=0 AND is_deleted=0 AND id=:i FOR SHARE"), dict(i=int(body.agent_id)))).mappings().one_or_none()
+    if not source or (source["create_user_id"] != actor.id and not actor.admin):
+        raise AppError(403, "resource_registration_denied", "只能登记本人创建或根管理员复核的Agent")
+    existing = await db.scalar(sa.select(resource.c.id).where(active(resource), resource.c.resource_type == "agent",
+        resource.c.resource_id == source["id"], resource.c.environment == actor.environment).with_for_update())
+    if existing:
+        # 重放只返回既有登记，不恢复已被回收的创建者授权。
+        return dict(id=str(existing), replayed=True)
+    ident = secrets.randbelow(2**63 - 1) + 1
+    await db.execute(resource.insert().values(id=ident, resource_type="agent", resource_id=source["id"],
+        environment=actor.environment, name=source["name"], status=1, responsible_user_id=source["create_user_id"], **author(actor)))
+    for action in ("view", "edit"):
+        await db.execute(resource_access.insert().values(id=secrets.randbelow(2**63 - 1) + 1, subject_type=1,
+            subject_id=source["create_user_id"], resource_type="agent", resource_id=source["id"], environment=actor.environment,
+            action=action, valid_until=datetime(2999, 1, 1), status=1, reason="creator", **author(actor)))
+    roots = (await db.execute(sa.select(delegation).where(active(delegation), delegation.c.status == 1,
+        delegation.c.valid_until > now()).with_for_update())).mappings().all()
+    for root in roots:
+        if root["subjects"] != ["*"]:
+            continue
+        scopes = list(root["resources"] or []) + [dict(resource_type="agent", resource_id=str(source["id"]),
+            environment=actor.environment, action=action) for action in ACTIONS["agent"]]
+        await db.execute(delegation.update().where(delegation.c.id == root["id"]).values(resources=scopes))
+        for action in ("manage_access", "view", "edit", "publish"):
+            await db.execute(resource_access.insert().values(id=secrets.randbelow(2**63 - 1) + 1, subject_type=1,
+                subject_id=root["admin_user_id"], resource_type="agent", resource_id=source["id"], environment=actor.environment,
+                action=action, valid_until=root["valid_until"], status=1, reason="root-resource-management", **author(actor)))
+    await log(db, actor, "resource:register", source["id"], dict(resource_type="agent"))
+    await db.commit()
+    return dict(id=str(ident), replayed=False)
 
 
 class Cancellation(BaseModel):

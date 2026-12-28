@@ -72,7 +72,7 @@ def configured(request: Request):
             or callback.path != "/api/v1/auth/feishu/callback" or callback.query or callback.fragment
             or not callback.hostname or callback.username or callback.password
             or (callback.scheme != "https" and not (settings.environment != "production"
-                and callback.scheme == "http" and callback.hostname in {"127.0.0.1", "localhost", "192.168.2.58"}))):
+                and callback.scheme == "http" and callback.hostname in {"127.0.0.1", "localhost", "192.168.2.235"}))):
         raise AppError(503, "feishu_not_configured", "飞书登录尚未配置，请联系管理员")
     return settings
 

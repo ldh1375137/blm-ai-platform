@@ -495,3 +495,7 @@ export function permissionSave<T=unknown>(path:string,body:object) { return requ
 
 export const applicationKeyRead = <T>(path:string,signal?:AbortSignal) => request<T>('/api/v1/application-keys'+path,{signal});
 export const applicationKeySave = <T=unknown>(path:string,body:object) => request<T>('/api/v1/application-keys'+path,{method:'POST',body:JSON.stringify(body)});
+
+export const agentRead = <T>(path:string,signal?:AbortSignal) => request<T>('/api/v1/agents'+path,{signal});
+export const agentSave = <T>(path:string,body:object,method:'POST'|'PUT'='POST',signal?:AbortSignal) =>
+    request<T>('/api/v1/agents'+path,{method,body:JSON.stringify(body),signal});

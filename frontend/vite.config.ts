@@ -13,13 +13,14 @@ export default defineConfig(({ mode }) => {
     return {
         plugins: [vueJsx(), tailwindcss()],
         server: {
-            host: '192.168.2.58',
+            host: '192.168.2.235',
             port: 5137,
             strictPort: true,
             proxy: {
                 '^/api/v1/mcp(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
                 '^/api/v1/chat(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
                 '^/api/v1/skills(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
+                '^/api/v1/agents(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
                 '^/v1(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
                 '^/api/v1/(?:virtual-key|application-keys|model-usage|department/model-usage|budget-currency)(?:[/?]|$)': { target: targets.platform, changeOrigin: false },
                 '^/api/v1/admin/(?:virtual-keys|invocation-budgets|invocation-prices|model-usage)(?:[/?]|$)': { target: targets.platform, changeOrigin: false },

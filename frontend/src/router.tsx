@@ -23,6 +23,7 @@ import { OverviewPage } from './pages/overview';
 import { SecurityPage } from './pages/security';
 import { PermissionsPage, GovernedResourcesPage } from './pages/permissions';
 import { SkillsPage } from './pages/skills';
+import { AgentsPage } from './pages/agents';
 import { DictionariesPage, MenusPage, RolesPage } from './pages/system';
 
 export const router = createRouter({
@@ -38,6 +39,7 @@ export const router = createRouter({
                 { path:'client-applications',component:GovernedResourcesPage },
                 { path:'client-applications/:appId(\\d+)/keys',component:ApplicationKeysPage,meta:{menuPath:'/client-applications'} },
                 { path: 'skills', component: SkillsPage },
+                { path: 'agents', component: AgentsPage },
                 { path: 'skills/manage', redirect: '/skills' },
                 { path: 'chat/:conversationId(\\d+)', component: ChatPage, meta: { menuPath: '/chat' } },
                 { path: 'models', component: ModelsPage },
