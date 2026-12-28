@@ -27,7 +27,15 @@
 
 [0030迁移](alembic/versions/20261228_0030_agent_dispatch.py) 新增任务、运行事件和 outbox 三张表。[内部沙箱存储](src/blm_ai_platform/workers/agent_store.py) 将任务、初始事件与调度消息同事务提交；同发起人幂等键不可更换版本或输入。认领使用行锁与 `SKIP LOCKED`，接管递增 fencing token；续租与终态提交核对持有者、令牌、有效期和截止时间，状态与事件同事务提交。outbox 有界认领、超期重投、确认令牌及超限待人工核对状态；投递只负责通知，不替代任务租约。
 
-该层没有公开任务API、独立worker进程、LangGraph检查点、审批闭环或真实模型/工具执行；只接受内部沙箱任务，正式模式不会被认领。截止任务和取消请求目前仅阻断执行，自动收敛状态的维护任务待接入。0030只在隔离库验证；本机中台可继续运行0029上的M1。仅部署M1时用 `migrate-local.ps1 -Revision 20261228_0029`；默认 `head` 包含0030。M2启用前还须准备独立worker账号、核对[增量授权](sql/20261228_0030_agent_grants.sql)及完成剩余运行链路，不能仅执行迁移即视为M2上线。
+内部任务只能运行沙箱，正式模式不会被认领；没有公开任务API、审批闭环或真实模型/工具执行。截止任务和取消请求目前仅阻断执行，自动收敛状态的维护任务待接入。本机中台可继续运行0029上的M1；仅部署M1时用 `migrate-local.ps1 -Revision 20261228_0029`，默认 `head` 包含0031。M2启用须准备独立worker账号、核对[0030授权](sql/20261228_0030_agent_grants.sql)与[0031授权](sql/20261228_0031_agent_grants.sql)，完成其余运行链路；迁移不等于上线。
+
+### 独立沙箱 worker 与恢复
+
+[worker](src/blm_ai_platform/workers/agent_worker.py) 使用固定两节点图，只计算输入长度与合成结果，不执行候选指令、模型或工具。worker 独立于 Web 服务，通过数据库扫描认领任务，outbox 仍是可重投通知记录，尚无消息发布器。运行时使用可选依赖 `agent-worker`：设置 `UV_PROJECT_ENVIRONMENT` 指向专属虚拟环境后执行 `uv sync --locked --extra agent-worker`，锁定 LangGraph 1.3.6 与 checkpoint 4.4.2；Web服务不必安装该可选依赖。准备专属环境和账号后，以秘密环境变量 `BLM_AGENT_WORKER_MYSQL` 提供与服务相同的 MySQLSettings JSON，使用专属环境的Python启动 `python -m blm_ai_platform.workers.agent_worker --sandbox`；`--once` 只处理一个任务。命令行不接受连接串或密码，不在 Web 启动脚本中自动启动 worker。
+
+[0031迁移](alembic/versions/20261228_0031_agent_checkpoints.py) 保存检查点、待合并状态和已完成沙箱步骤，归属沿任务ID继承；序列化封套v1禁用pickle与任意模块反序列化，不支持子图、动态节点或运行时升级迁移。[saver](src/blm_ai_platform/workers/mysql_checkpoint.py) 每次读写锁定任务并复核持有者、fence、有效期及取消标记。完整检查点与 `checkpoint.saved` 同事务；节点待合并结果、步骤和 `step.completed` 同事务。异步回调到达顺序可不同，推进完整检查点前等待对应节点结果提交，等待时释放任务锁并受节点时限约束。普通写入重放不可变；LangGraph保留的负序号通道按协议更新。
+
+续租失败会取消本地执行，接管者读取最新检查点和待合并结果后以 `None` 恢复，已完成节点不重跑。检查点最终结果已保存、终态未提交时，只补齐任务终态。连续 worker 停止后不再认领新任务；支持信号处理的平台等待当前沙箱任务结束，Windows强制终止依赖租约到期恢复。当前只验证固定只读沙箱的状态恢复，不代表外部副作用恰好执行一次，也未实现公开任务入口、SSE页面、审批、预算运行拦截或生产调度。
 
 ## Chat调用链路（2026-12-24，本机已执行0023迁移）
 

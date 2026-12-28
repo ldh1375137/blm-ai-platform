@@ -529,7 +529,7 @@ class EntryTests(IsolatedAsyncioTestCase):
         db.execute.assert_not_awaited()
 
     async def test_schema_revision_guard_accepts_m1_and_m2_without_forcing_m2_deployment(self):
-        for revision in ("20261228_0029", "20261228_0030"):
+        for revision in ("20261228_0029", "20261228_0030", "20261228_0031"):
             db = db_fixture()
             db.scalar.return_value = revision
             dependency = routes.database(db)

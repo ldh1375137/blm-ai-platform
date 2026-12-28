@@ -31,7 +31,7 @@ async def clock(db):
 
 
 async def require_schema(db):
-    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) != "20261228_0030":
+    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {"20261228_0030", "20261228_0031"}:
         raise AppError(503, "agent_runtime_migration_required", "Agent调度需先完成0030迁移")
 
 
