@@ -172,3 +172,47 @@ class AgentDeliveryMySQLTests(AgentMySQLFixture):
             dict(lock_version=detail["lock_version"], cases=[])), 422)
         self.accept(await self.request("POST", self.base + "/publish", 201, dict(lock_version=detail["lock_version"],
             version_id=self.version, evaluation_id="1", reason="合成发布")), 409)
+
+    async def test_readonly_evaluation_without_approval_and_auto_report_rechecks_pricing(self):
+        cases = [dict(name=category, category=category, request="合成问题", expected_text="合成回答")
+            for category in ("normal", "permission_denied")]
+        detail = self.accept(await self.request("GET", self.base, 201))
+        self.accept(await self.request("POST", self.base + "/eval-suites", 201,
+            dict(lock_version=detail["lock_version"], cases=cases)), 201)
+        body = dict(request_key="without_approval", version_id=self.version)
+        queued = self.accept(await self.request("POST", self.base + "/evaluations", 201, body), 201)
+        replay = self.accept(await self.request("POST", self.base + "/evaluations", 201, body), 201)
+        self.assertEqual(queued["id"], replay["id"])
+        detail = self.accept(await self.request("GET", self.base, 201))
+        release = dict(lock_version=detail["lock_version"], version_id=self.version, reason="合成发布")
+        self.accept(await self.request("POST", self.base + "/publish", 201, release), 409)
+        self.identity.people[201].permissions.append("model:invoke")
+        # 人工构造报告仅验证选择与门禁，不代表模型质量通过。
+        await self.modify(evaluation.update().where(evaluation.c.id == int(queued["id"])).values(
+            status=2, results=dict(cases=[dict(name=c["name"], passed=True) for c in cases])))
+        denied = self.accept(await self.request("POST", self.base + "/publish", 201, release), 403)
+        self.assertEqual(denied["error"]["code"], "price_not_configured")
+
+    async def test_same_snapshot_reuses_version_and_null_limits_inherit_policy(self):
+        self.accept(await self.request("PUT", self.base + "/draft", 201, self.draft_body(2)))
+        reused = self.accept(await self.request("POST", self.base + "/versions", 201, dict(draft_lock_version=3)), 201)
+        self.assertTrue(reused["reused"])
+        self.assertEqual(reused["id"], self.version)
+        defaults = dict(max_tokens=120, max_cost="2", currency=1, run_timeout_seconds=90,
+            node_timeout_seconds=15, approval_ttl_seconds=60)
+        self.app.state.settings.agent_default_limits = defaults
+        body = self.draft_body(3)
+        for key in defaults:
+            if key != "currency":
+                body["draft"]["limits"][key] = None
+        self.accept(await self.request("PUT", self.base + "/draft", 201, body))
+        saved = self.accept(await self.request("POST", self.base + "/versions", 201, dict(draft_lock_version=4)), 201)
+        snapshot = self.accept(await self.request("GET", self.base + "/versions/" + saved["id"], 201))
+        for key, value in defaults.items():
+            self.assertEqual(snapshot["artifact"]["limits"][key], value)
+        body = self.draft_body(saved["lock_version"])
+        body["draft"]["limits"]["currency"] = 2
+        body["draft"]["limits"]["max_cost"] = None
+        self.accept(await self.request("PUT", self.base + "/draft", 201, body))
+        self.accept(await self.request("POST", self.base + "/versions", 201,
+            dict(draft_lock_version=saved["lock_version"] + 1)), 422)

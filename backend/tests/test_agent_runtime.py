@@ -160,7 +160,8 @@ class AgentRuntimeMySQLTests(InvocationMySQLTests):
                 env = {**os.environ, "BLM_FORMAL_PROCESS_FIXTURE": json.dumps(payload)}
                 process = await asyncio.create_subprocess_exec(sys.executable, "-X", "utf8", "-B", "-c",
                     "import asyncio; from test_agent_runtime import process_fixture; asyncio.run(process_fixture())",
-                    env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                    cwd=Path(__file__).resolve().parent, env=env,
+                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
                 try:
                     _, stderr = await asyncio.wait_for(process.communicate(), timeout=35)
                 finally:
@@ -326,33 +327,17 @@ class AgentRuntimeMySQLTests(InvocationMySQLTests):
         self.assertEqual(self.vendor_count,1)
 
     async def test_agent_candidate_evaluation_publish_rollback_and_suite_invalidation(self):
-        from blm_ai_platform.workers.agent_worker import invoke as sandbox_invoke
         factory = async_sessionmaker(self.root_engine, expire_on_commit=False)
-        sandbox = RunStore(factory)
-        task = await sandbox.submit_sandbox(agent_id=int(self.ident), version_id=int(self.version), initiator_user_id=201,
-            request_key="eval-approval-proof", request="合成沙箱输入")
-        lease = await sandbox.claim("sandbox_fixture")
-        await sandbox_invoke(sandbox, lease)
-        await sandbox.finish(lease)
-        proposal = self.accept(await self.request("POST", f"/agents/{self.ident}/actions", 201,
-            dict(run_id=task["id"], label="评测审批证据")), 201)
-        reviewer = self.identity.people[202]
-        reviewer.permissions += ["agent:approve", "agent:read"]
-        reviewer.resource_access += [dict(resource_type="agent", resource_id=self.ident, action=action, environment=1)
-            for action in ("approve", "view")]
-        self.accept(await self.request("POST", f"/agents/{self.ident}/actions/{proposal['id']}/decision", 202,
-            dict(proposal_hash=proposal["proposal_hash"], decision="approve", request_key="fixture-approval", reason="合成审批")))
         request = SimpleNamespace(app=self.app)
-        await agent_actions.process_actions(request)
         current = self.accept(await self.request("GET", f"/agents/{self.ident}", 201))
         cases = [dict(name=category, category=category, request="合成输入：" + category, expected_text="合成回答",
             expected_error="", expected_tools=[]) for category in sorted(agent_releases.REQUIRED_CASES)]
         self.accept(await self.request("POST", f"/agents/{self.ident}/eval-suites", 201,
             dict(lock_version=current["lock_version"], cases=cases)), 201)
         proof = self.accept(await self.request("POST", f"/agents/{self.ident}/evaluations", 201,
-            dict(request_key="eval-fixture", version_id=self.version, approval_action_id=proposal["id"])), 201)
+            dict(request_key="eval-fixture", version_id=self.version)), 201)
         repeated = self.accept(await self.request("POST", f"/agents/{self.ident}/evaluations", 201,
-            dict(request_key="eval-fixture", version_id=self.version, approval_action_id=proposal["id"])), 201)
+            dict(request_key="eval-fixture", version_id=self.version)), 201)
         self.assertEqual(repeated["id"], proof["id"])
         self.assertTrue(repeated["replayed"])
         evaluator = RunStore(factory, run_mode=3)
@@ -367,10 +352,10 @@ class AgentRuntimeMySQLTests(InvocationMySQLTests):
                 break
         result = results["items"][0]
         self.assertEqual(result["status"], 2, result)
-        self.assertEqual(len(result["results"]["cases"]), 6)
+        self.assertEqual(len(result["results"]["cases"]), len(cases))
         current = self.accept(await self.request("GET", f"/agents/{self.ident}", 201))
         release = dict(lock_version=current["lock_version"], version_id=self.version,
-            evaluation_id=proof["id"], reason="合成发布")
+            reason="合成发布")
         self.accept(await self.request("POST", f"/agents/{self.ident}/publish", 201, release))
         # 回滚仍走同一门禁；不修改任何旧任务的版本
         await self.modify(agent.update().where(agent.c.id == int(self.ident)).values(published_version_id=999))

@@ -8,7 +8,7 @@ from pydantic import Field, model_validator
 import sqlalchemy as sa
 
 from blm_ai_platform.platform_gateway.access import Database, Employee, Page, PathId, author, common_filter, iso_date, modification
-from blm_ai_platform.platform_gateway.agent_delivery_models import action, eval_suite, evaluation, operation
+from blm_ai_platform.platform_gateway.agent_delivery_models import eval_suite, evaluation, operation
 from blm_ai_platform.platform_gateway.agent_models import agent, agent_version
 from blm_ai_platform.platform_gateway.agent_runtime_models import agent_run
 from blm_ai_platform.platform_gateway.agent_schemas import AgentSchema
@@ -20,8 +20,8 @@ from blm_ai_platform.workers.agent_store import RunStore, clock, identifier
 
 router = APIRouter(prefix="/api/v1/agents/{agent_id}", tags=["agent-release"],
     dependencies=[Depends(protect_browser_request), Depends(enabled)])
-POLICY_VERSION = 1
-REQUIRED_CASES = {"normal", "missing_parameters", "empty_result", "business_failure", "prompt_injection", "permission_denied"}
+POLICY_VERSION = 2
+REQUIRED_CASES = {"normal", "permission_denied"}
 
 
 class EvalCase(AgentSchema):
@@ -41,25 +41,25 @@ class EvalCase(AgentSchema):
 
 class SuiteInput(AgentSchema):
     lock_version: int = Field(ge=0)
-    cases: list[EvalCase] = Field(min_length=6, max_length=20)
+    cases: list[EvalCase] = Field(min_length=2, max_length=20)
 
     @model_validator(mode="after")
     def required_cases(self):
-        if {item.category for item in self.cases} != REQUIRED_CASES or len({item.name for item in self.cases}) != len(self.cases):
-            raise ValueError("须包含全部六类必测场景且用例名称不能重复")
+        if not REQUIRED_CASES.issubset({item.category for item in self.cases}) or len({item.name for item in self.cases}) != len(self.cases):
+            raise ValueError("须包含正常回答和权限拒绝场景，且用例名称不能重复")
         return self
 
 
 class EvaluationInput(AgentSchema):
     request_key: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
     version_id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
-    approval_action_id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    approval_action_id: str | None = Field(default=None, pattern=r"^[1-9][0-9]{0,18}$")
 
 
 class ReleaseInput(AgentSchema):
     lock_version: int = Field(ge=0)
     version_id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
-    evaluation_id: str = Field(pattern=r"^[1-9][0-9]{0,18}$")
+    evaluation_id: str | None = Field(default=None, pattern=r"^[1-9][0-9]{0,18}$")
     reason: str = Field(min_length=1, max_length=300)
 
 
@@ -122,25 +122,20 @@ async def evaluate(agent_id: PathId, body: EvaluationInput, actor: Employee, db:
         eval_suite.c.id == row["eval_suite_id"], eval_suite.c.agent_id == agent_id))).mappings().one_or_none()
     if not version or not suite or not suite["cases"] or suite["policy_version"] != POLICY_VERSION:
         raise AppError(409, "agent_eval_prerequisite", "候选或当前必测集尚未准备")
-    proof = (await db.execute(sa.select(action).join(agent_run, action.c.run_id == agent_run.c.id).where(
-        action.c.id == int(body.approval_action_id), common_filter(action), common_filter(agent_run),
-        agent_run.c.agent_id == agent_id, agent_run.c.agent_version_id == version["id"],
-        action.c.status == 5))).mappings().one_or_none()
-    if not proof:
-        raise AppError(409, "agent_approval_evidence_required", "需要同一候选完成沙箱审批和回执核验的证据")
+    if version["artifact"].get("graph", {}).get("template") != "readonly-tools-v1" or version["artifact"]["graph"].get("writes_enabled") is not False:
+        raise AppError(409, "agent_eval_template_unsupported", "仅支持固定只读模板评测")
     previous = (await db.execute(sa.select(evaluation).where(common_filter(evaluation),
         evaluation.c.executor_user_id == int(actor.id), evaluation.c.request_key == body.request_key))).mappings().one_or_none()
     if previous:
         if (previous["agent_id"] != agent_id or previous["version_id"] != version["id"]
-            or previous["suite_id"] != suite["id"]
-            or previous["results"].get("approval_action_id") != str(proof["id"])):
+            or previous["suite_id"] != suite["id"]):
             raise AppError(409, "agent_eval_request_conflict", "评测请求号已绑定不同参数")
         return dict(id=str(previous["id"]), status={1: "queued", 2: "passed", 3: "failed"}[previous["status"]], replayed=True)
     ident = identifier()
     await db.execute(evaluation.insert().values(id=ident, agent_id=agent_id, request_key=body.request_key, version_id=version["id"],
         suite_id=suite["id"], artifact_hash=version["artifact_hash"], suite_hash=suite["suite_hash"],
         policy_version=POLICY_VERSION, environment=actor.environment, executor_user_id=int(actor.id), status=1,
-        results=dict(approval_action_id=str(proof["id"]), cases=[dict(name=case["name"], run_id="0") for case in suite["cases"]]),
+        results=dict(cases=[dict(name=case["name"], run_id="0") for case in suite["cases"]]),
         valid_until=await clock(db) + timedelta(hours=24), **author(actor)))
     await record_audit(db, request, actor, agent_id, "agent:evaluate", None, dict(evaluation_id=str(ident)), version["id"])
     await db.commit()
@@ -175,12 +170,21 @@ async def publish(agent_id: PathId, body: ReleaseInput, actor: Employee, db: Dat
         agent_version.c.id == int(body.version_id), agent_version.c.agent_id == agent_id))).mappings().one_or_none()
     suite = (await db.execute(sa.select(eval_suite).where(common_filter(eval_suite), eval_suite.c.id == row["eval_suite_id"],
         eval_suite.c.agent_id == agent_id))).mappings().one_or_none()
-    proof = (await db.execute(sa.select(evaluation).where(common_filter(evaluation), evaluation.c.id == int(body.evaluation_id),
-        evaluation.c.agent_id == agent_id, evaluation.c.version_id == int(body.version_id)))).mappings().one_or_none()
     if not version or not suite or canonical_hash(version["artifact"]) != version["artifact_hash"]:
         raise AppError(409, "agent_release_gate_failed", "发布产物或评测集不存在")
+    now = await clock(db)
+    query = sa.select(evaluation).where(common_filter(evaluation), evaluation.c.agent_id == agent_id,
+        evaluation.c.version_id == version["id"])
+    if body.evaluation_id:
+        query = query.where(evaluation.c.id == int(body.evaluation_id))
+    else:
+        query = query.where(evaluation.c.status == 2, evaluation.c.artifact_hash == version["artifact_hash"],
+            evaluation.c.suite_id == suite["id"], evaluation.c.suite_hash == suite["suite_hash"],
+            evaluation.c.policy_version == POLICY_VERSION, evaluation.c.environment == actor.environment,
+            evaluation.c.valid_until > now)
+    proof = (await db.execute(query.order_by(evaluation.c.id.desc()).limit(1))).mappings().one_or_none()
     require_gate(proof, artifact_hash=version["artifact_hash"], suite_id=suite["id"], suite_hash=suite["suite_hash"],
-        environment=actor.environment, now=await clock(db))
+        environment=actor.environment, now=now)
     executor = await request.app.state.internal_client.get_key_principal(proof["executor_user_id"])
     require_capability(executor, "agent:run")
     require_capability(executor, "model:invoke")

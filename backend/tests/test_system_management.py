@@ -1,6 +1,7 @@
 """系统管理真实MySQL回归；Redis使用内存替身，数据库及临时账号沿用隔离夹具"""
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 import secrets
 import hashlib
@@ -14,7 +15,8 @@ from fastapi import Response
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from test_model_access import AccessMySQLFixture
-from blm_ai_platform.auth_service import feishu_directory, internal, management, routes, system
+from blm_ai_platform.auth_service import feishu_directory, governance, internal, management, routes, system
+from blm_ai_platform.auth_service.governance_models import delegation
 from blm_ai_platform.auth_service.models import (
     auth_audit, auth_department, auth_managed_department, auth_role, auth_user_department, auth_user_role, insert_local_account,
     local_credential, metadata, platform_user, feishu_identity,
@@ -148,6 +150,9 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
             for user_id in (self.admin, self.employee):
                 await session.execute(feishu_identity.insert().values(id=user_id, user_id=user_id,
                     app_id="cli_fixture", tenant_key="fixture", open_id="ou_" + str(user_id)))
+            await session.execute(delegation.insert().values(id=self.admin, admin_user_id=self.admin,
+                subjects=[str(self.employee)], departments=[], roles=["*"], permissions=["*"], resources=[],
+                valid_until=datetime(2999, 1, 1), status=1, reason="隔离审批夹具"))
             await session.commit()
         self.engine = create_mysql_engine(self.root_settings.model_copy(update={
             "database": self.database, "username": self.runtime_user, "password": self.runtime_password,
@@ -159,6 +164,7 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         self.app.include_router(routes.router)
         self.app.include_router(management.router)
         self.app.include_router(system.router)
+        self.app.include_router(governance.router)
         self.app.include_router(feishu_directory.router)
         self.app.state.storage = SimpleNamespace(session_factory=async_sessionmaker(self.engine, expire_on_commit=False),
             redis=MemorySessions(), redis_key=lambda value: "test:" + value)
@@ -185,18 +191,22 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         })
 
     def role_body(self, **changes):
-        return dict(name="字典维护员", code="dictionary_editor", status=1, remark="隔离配置", version=0,
+        return dict(name="字典维护员", code="dictionary_editor", status=1, remark="隔离配置", version=1,
                     permissions=["system:dict:manage"], menu_ids=[102, 305], **changes)
 
     def menu_body(self, row, **changes):
         return {key: row[key] for key in ("name", "status", "version", "parent_id", "path", "icon", "kind", "sort_order", "visible")} | changes
 
     async def new_role(self):
-        return self.accept(await self.request("POST", "/system/roles", body=self.role_body()), 201)["id"]
+        role = self.accept(await self.request("POST", "/system/roles",
+            body=self.role_body() | {"permissions": [], "version": 0}), 201)["id"]
+        await self.approve_grant("role_definition", {"role_id": role, "permissions": ["system:dict:manage"]})
+        return role
 
-    async def assign_role(self, role):
+    async def assign_role(self, role, managed_department_ids=()):
         self.accept(await self.request("PUT", f"/users/{self.employee}/roles", body={
-            "role_ids": [role], "managed_department_ids": [], "version": 0}), 204)
+            "role_ids": [role], "managed_department_ids": list(managed_department_ids), "version": 0}), 409)
+        await self.approve_grant("roles", {"role_ids": [role]})
         await self.login("employee")
 
     def accept(self, response, status=200):
@@ -243,7 +253,8 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         self.assertNotIn("/team-usage", {row["path"] for row in rows})
         rows = self.accept(await self.request("GET", "/system/navigation"))
         self.assertTrue({"/employee-keys", "/team-usage"}.issubset({row["path"] for row in rows}))
-        self.assertEqual(next(row["name"] for row in rows if row["path"] == "/applications"), "我的授权")
+        self.assertIn("/client-applications", {row["path"] for row in rows})
+        self.assertNotIn("/applications", {row["path"] for row in rows})
         async with self.root_engine.begin() as connection:
             await connection.execute(auth_user_role.update().where(auth_user_role.c.user_id == self.employee).values(role_id=2))
             await connection.execute(role_menu.insert().values(id=9002062, role_id=2, menu_id=206))
@@ -283,7 +294,7 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         self.assertNotIn('/chat', {row['path'] for row in rows})
 
     async def test_employee_role_can_use_welcome_without_admin_capabilities(self):
-        body = self.role_body() | {"menu_ids": [101], "permissions": []}
+        body = self.role_body() | {"menu_ids": [101], "permissions": [], "version": 0}
         role = self.accept(await self.request("POST", "/system/roles", body=body), 201)['id']
         async with self.root_engine.begin() as connection:
             await connection.execute(auth_user_role.update().where(auth_user_role.c.user_id == self.employee).values(role_id=role))
@@ -347,47 +358,55 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         response = await self.client.post("/internal/v1/auth/session/key-owners", json={"user_ids": [self.employee]})
         self.accept(response, 401)
 
-    async def test_role_create_assign_persists_and_revokes_old_session(self):
+    async def test_role_create_assign_requires_approval_and_preserves_existing_roles(self):
+        baseline = self.accept(await self.request("GET", "/me", "employee"))
         role = await self.new_role()
         old = self.cookies["employee"]
         await self.assign_role(role)
         person = self.accept(await self.request("GET", "/me", "employee"))
-        self.assertEqual(person["role_ids"], [role])
-        self.assertEqual(person["permissions"], ["system:dict:manage"])
-        self.accept(await self.request("GET", "/me", "employee", headers={"Cookie": "blm_session=" + old}), 401)
+        self.assertEqual(set(person["role_ids"]), {1, role})
+        self.assertEqual(set(person["permissions"]), set(baseline["permissions"]) | {"system:dict:manage"})
+        self.assertEqual(self.accept(await self.request("GET", "/me", "employee",
+            headers={"Cookie": "blm_session=" + old}))["permissions"], person["permissions"])
         paths = {row["path"] for row in self.accept(await self.request("GET", "/system/navigation", "employee"))}
-        self.assertEqual(paths, {"", "/", "/model-catalog"})
+        self.assertTrue({"/", "/model-catalog", "/dictionaries"} <= paths)
         self.accept(await self.request("GET", "/system/dictionary-types", "employee"))
         self.accept(await self.request("GET", "/system/roles", "employee"), 403)
 
     async def test_role_disable_revokes_session_and_removes_access(self):
+        baseline = self.accept(await self.request("GET", "/me", "employee"))
         role = await self.new_role()
         await self.assign_role(role)
         self.accept(await self.request("PUT", f"/system/roles/{role}", body=self.role_body() | {"status": 0}))
         self.accept(await self.request("GET", "/me", "employee"), 401)
         person = await self.login("employee")
-        self.assertEqual(person["permissions"], [])
-        self.assertEqual(person["role_ids"], [])
+        self.assertEqual(person["permissions"], baseline["permissions"])
+        self.assertEqual(person["role_ids"], [1])
         self.accept(await self.request("GET", "/system/dictionary-types", "employee"), 403)
 
     async def test_role_replacement_uses_upsert_without_delete_grant(self):
         role = await self.new_role()
+        await self.approve_grant("role_definition", {"role_id": role,
+            "permissions": ["system:dict:manage", "user:read"]})
         self.accept(await self.request("PUT", f"/system/roles/{role}", body=self.role_body() | {
-            "permissions": ["user:read"], "menu_ids": [102, 301]}))
-        self.accept(await self.request("PUT", f"/system/roles/{role}", body=self.role_body() | {"version": 1}))
+            "permissions": ["user:read"], "menu_ids": [102, 301], "version": 2}))
+        response = await self.request("PUT", f"/system/roles/{role}", body=self.role_body() | {"version": 3})
+        self.assertEqual(self.accept(response, 409)["error"]["code"], "role_approval_required")
+        await self.approve_grant("role_definition", {"role_id": role, "permissions": ["system:dict:manage"]})
         async with self.root_engine.connect() as connection:
             rows = (await connection.execute(sa.select(role_permission.c.permission).where(
                 role_permission.c.role_id == role, role_permission.c.is_deleted == 0))).scalars().all()
         self.assertEqual(rows, ["system:dict:manage"])
 
     async def test_role_rejects_admin_actions_unknown_actions_and_missing_home(self):
-        for changes in ({"permissions": ["user:manage"]}, {"permissions": ["unknown"]}, {"menu_ids": [305]},
-                        {"menu_ids": [101, 999999]}, {"permissions": ["audit:read", "audit:read"]}):
-            self.accept(await self.request("POST", "/system/roles", body=self.role_body() | changes), 422)
+        for changes in ({"permissions": ["user:manage"]}, {"permissions": ["unknown"]},
+                        {"menu_ids": [305], "permissions": []},
+                        {"menu_ids": [101, 999999], "permissions": []}, {"permissions": ["audit:read", "audit:read"]}):
+            self.accept(await self.request("POST", "/system/roles", body=self.role_body() | {"version": 0} | changes), 422)
 
     async def test_role_encoding_conflict_immutable_code_and_stale_version(self):
         role = await self.new_role()
-        self.accept(await self.request("POST", "/system/roles", body=self.role_body()), 409)
+        self.accept(await self.request("POST", "/system/roles", body=self.role_body() | {"permissions": [], "version": 0}), 409)
         self.accept(await self.request("PUT", f"/system/roles/{role}", body=self.role_body() | {"code": "another"}), 422)
         self.accept(await self.request("PUT", f"/system/roles/{role}", body=self.role_body() | {"version": 9}), 409)
 
@@ -404,8 +423,8 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         role = await self.new_role()
         self.accept(await self.request("PUT", f"/system/roles/{role}", body=self.role_body() | {"status": 0}))
         for value in (role, 999999):
-            self.accept(await self.request("PUT", f"/users/{self.employee}/roles", body={
-                "role_ids": [value], "managed_department_ids": [], "version": 0}), 422)
+            result = await self.approve_grant("roles", {"role_ids": [value]}, status=403)
+            self.assertEqual(result["error"]["code"], "protected_role")
 
     async def test_menu_edit_updates_navigation_and_audit(self):
         rows = self.accept(await self.request("GET", "/system/menus"))
@@ -773,8 +792,10 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
             self.assertEqual(sum(u["status"] == 2 for u in data["items"]), 1)
         limited = self.accept(await self.request("GET", "/users?department_id=" + parent["id"], user="employee"))
         self.assertEqual(limited["total"], 0)
-        self.accept(await self.request("PUT", f"/users/{self.employee}/roles", body={
-            "role_ids": [1, 2], "managed_department_ids": [parent["id"]], "version": 0}), 204)
+        await self.assign_role(2, [parent["id"]])
+        async with self.root_engine.begin() as connection:
+            await connection.execute(auth_managed_department.insert().values(id=self.employee,
+                user_id=self.employee, department_id=int(parent["id"])))
         await self.login("employee")
         managed = self.accept(await self.request("GET", "/users?department_id=" + parent["id"], user="employee"))
         self.assertEqual(managed["total"], 1)
@@ -814,6 +835,16 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         async with self.root_engine.connect() as connection:
             self.assertEqual(await connection.scalar(sa.select(sa.func.count()).select_from(auth_user_department)
                 .where(auth_user_department.c.user_id == self.employee)), 2)
+
+    async def approve_grant(self, kind, payload, status=200):
+        item = self.accept(await self.request("POST", "/permissions/requests", "employee", {
+            "kind": kind, "target_user_id": self.employee, "payload": payload,
+            "valid_until": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+            "reason": "隔离系统回归", "request_key": secrets.token_hex(16)}))
+        token_hash = hashlib.sha256(self.cookies["admin"].encode()).hexdigest()
+        await self.app.state.storage.redis.set("test:permission-step-up:test:session:" + token_hash, "1")
+        return self.accept(await self.request("POST", f"/permissions/requests/{item['id']}/decide", body={
+            "version": 0, "approve": True, "reason": "独立审批隔离回归"}), status)
 
 
 if __name__ == "__main__":

@@ -107,7 +107,9 @@ test('Agent formal task closure confirms and blocks while costs remain unknown',
         await click('查看进度');await waitFor("document.querySelector('dialog')?.innerText.includes('待核验，保留预占')");
         await click('关闭未知结果任务');
         assert.equal(agentRequests.filter(v=>v.path.endsWith('/reconcile')).length,0);
+        await waitFor("[...document.querySelectorAll('dialog button')].some(v=>v.textContent.trim()==='确认关闭未知任务'&&!v.disabled)");
         await click('确认关闭未知任务');await waitFor("document.querySelector('dialog')?.innerText.includes('仍有未知用量')");
+        await waitFor("[...document.querySelectorAll('dialog button')].some(v=>v.textContent.trim()==='确认关闭未知任务'&&!v.disabled)");
         agentCostPending=false;await click('确认关闭未知任务');
         await waitFor("document.querySelector('dialog')?.innerText.includes('状态：失败')");
         assert.equal(agentRequests.filter(v=>v.path.endsWith('/runs')&&v.method==='POST').length,0);
@@ -117,7 +119,7 @@ test('Agent formal task closure confirms and blocks while costs remain unknown',
     }
 });
 
-test('Agent evaluation retry keeps one key and publishing rollback uses selected evidence', async () => {
+test('Agent evaluation retry keeps one key and publishing rollback resolves evidence on server', async () => {
     const previous={...user,permissions:[...user.permissions]};
     signedIn=true;Object.assign(user,{environment:1,permissions:['agent:read','agent:edit','agent:publish'],
         resource_access:['view','edit','publish'].map(action=>({resource_type:'agent',resource_id:'9901',action,environment:1}))});
@@ -136,25 +138,23 @@ test('Agent evaluation retry keeps one key and publishing rollback uses selected
         await waitFor("document.querySelector('dialog')?.innerText.includes('当前发布版本：未发布')");
         assert.equal(agentRequests.filter(v=>v.method==='POST').length,0);
         await evaluate("document.querySelector('dialog details').open=true");
-        for(let index=0;index<6;index++){
+        for(let index=0;index<2;index++){
             await fill(`dialog fieldset:nth-of-type(${index+1}) textarea`,'合成业务问题 '+index);
-            await fill(`dialog fieldset:nth-of-type(${index+1}) input`,'合成断言 '+index);
+            await fill(`dialog fieldset:nth-of-type(${index+1}) input[maxlength="300"]`,'合成断言 '+index);
         }
         await readyClick('保存必测集');await waitFor("document.querySelector('dialog').innerText.includes('必测集已固化')");
-        await evaluate("(()=>{const select=document.querySelectorAll('dialog select')[1];select.value='9950';select.dispatchEvent(new Event('change',{bubbles:true}));})()");
-        await readyClick('执行候选评测');await waitFor("document.querySelector('dialog').innerText.includes('提交响应暂不可用')");
-        agentSubmissionFailed=false;await readyClick('执行候选评测');await waitFor("document.querySelector('dialog').innerText.includes('评测已排队')");
+        await readyClick('确认费用并开始考核');await waitFor("document.querySelector('dialog').innerText.includes('提交响应暂不可用')");
+        agentSubmissionFailed=false;await readyClick('确认费用并开始考核');await waitFor("document.querySelector('dialog').innerText.includes('评测已排队')");
         const queued=agentRequests.filter(v=>v.path.endsWith('/evaluations')&&v.method==='POST');
-        assert.equal(queued.length,2);assert.deepEqual(queued[0].body,queued[1].body);
+        assert.equal(queued[0].body.approval_action_id,undefined);assert.equal(queued.length,2);assert.deepEqual(queued[0].body,queued[1].body);
         agentEvaluations=[{id:'9960',version_id:'9910',status:2,valid_until:'2027-01-01T00:00:00Z',results:{cases:[{name:'合成断言',passed:true,run_id:'9920'}]}}];
         await waitFor("[...document.querySelectorAll('dialog button')].some(v=>v.textContent.trim()==='刷新状态'&&!v.disabled)");
         await readyClick('刷新状态');await waitFor("document.querySelector('dialog').innerText.includes('评测 9960')");
-        await readyClick('选择此评测发布或回滚');
         await evaluate("(()=>{const input=[...document.querySelectorAll('dialog form')].at(-1).querySelector('input');input.value='合成发布或回滚';input.dispatchEvent(new Event('input',{bubbles:true}));})()");
         await readyClick('确认发布或回滚');
         await waitFor("document.querySelector('dialog').innerText.includes('发布版本已切换')");
         const published=agentRequests.filter(v=>v.path.endsWith('/publish'));
-        assert.equal(published.length,1);assert.equal(published[0].body.evaluation_id,'9960');assert.equal(published[0].body.version_id,'9910');
+        assert.equal(published.length,1);assert.equal(published[0].body.evaluation_id,undefined);assert.equal(published[0].body.version_id,'9910');
         assert.deepEqual(runtimeErrors,[]);
     } finally {
         for(const key of Object.keys(user))if(!(key in previous))delete user[key];Object.assign(user,previous);
@@ -265,7 +265,7 @@ test('Agent menus separate configuration, tasks and release actions', async () =
     try {
         const buttons=()=>evaluate("[...document.querySelectorAll('main button')].map(v=>v.textContent.trim())");
         await navigate('/agents','Agent配置');await waitFor("document.body.innerText.includes('菜单拆分Agent')");
-        assert.ok((await buttons()).includes('生成候选'));assert.ok((await buttons()).includes('版本'));
+        assert.ok((await buttons()).includes('编辑'));assert.ok(!(await buttons()).includes('生成候选'));assert.ok((await buttons()).includes('版本'));
         assert.ok(!(await buttons()).includes('任务'));assert.ok(!(await buttons()).includes('评测与发布'));
         await evaluate("document.querySelector('.app-menu a[href=\"/agents/tasks\"]').click()");
         await waitFor("location.pathname==='/agents/tasks' && document.body.innerText.includes('菜单拆分Agent')");

@@ -22,6 +22,7 @@ interface Agent {
 interface Version { id:string;version_no:number;artifact_hash:string;created_at:string }
 interface Audit { id:string;action:string;actor:string;created_at:string;request_id:string;before:unknown;after:unknown }
 interface Options {
+    default_limits?:Limits;
     models:{id:string;name:string}[]; skills:{id:string;name:string;version:number}[]; tools:{name:string;title:string}[];
 }
 interface Page<T> {items:T[];total:number;sandbox_enabled?:boolean}
@@ -122,8 +123,13 @@ export const AgentsPage = defineComponent((props:{section?:'config'|'tasks'|'rel
     }
     function save(event:SubmitEvent) {
         event.preventDefault();const row=selected.value!;
-        void act(signal=>agentSave(`/${row.id}/draft`,{lock_version:row.lock_version,name:row.name,
-            description:row.description,draft:row.draft},'PUT',signal),'草稿已保存。候选版本须单独生成。');
+        const version=(event.submitter as HTMLButtonElement)?.value==='version';
+        void act(async signal=>{
+            const saved=await agentSave<{lock_version:number}>(`/${row.id}/draft`,{lock_version:row.lock_version,name:row.name,
+                description:row.description,draft:row.draft},'PUT',signal);
+            row.lock_version=saved.lock_version;
+            if(version)await agentSave(`/${row.id}/versions`,{draft_lock_version:saved.lock_version},'POST',signal);
+        },version?'版本已保存，相同内容复用已有版本。':'草稿已保存。');
     }
     async function showSnapshot(version:Version) {
         dialogController?.abort();const current=new AbortController();dialogController=current;
@@ -156,7 +162,7 @@ export const AgentsPage = defineComponent((props:{section?:'config'|'tasks'|'rel
                         {(!props.section||props.section==='config')&&<>
                         {can(auth.user,'agent:edit')&&canResource(auth.user,'agent',item.id,'edit')&&<>
                             <Button variant="ghost" onClick={()=>void open('edit',item)}>编辑</Button>
-                            <Button variant="ghost" onClick={()=>void open('candidate',item)}>生成候选</Button></>}
+                            </>}
                         <Button variant="ghost" onClick={()=>void open('versions',item)}>版本</Button>
                         <Button variant="ghost" onClick={()=>void open('audits',item)}>日志</Button>
                         </>}
@@ -196,12 +202,12 @@ export const AgentsPage = defineComponent((props:{section?:'config'|'tasks'|'rel
                         {options.value.tools.map(tool=><label key={tool.name} class="block"><input type="checkbox" checked={selected.value!.draft!.tools.includes(tool.name)} onChange={event=>selected.value!.draft!.tools=toggle(selected.value!.draft!.tools,tool.name,(event.currentTarget as HTMLInputElement).checked)}/> {tool.title}</label>)}
                         {selected.value.draft.tools.filter(name=>!options.value.tools.some(tool=>tool.name===name)).map(name=><label key={name} class="block"><input type="checkbox" checked onChange={()=>selected.value!.draft!.tools=selected.value!.draft!.tools.filter(value=>value!==name)}/> 不可用工具 {name}（请取消）</label>)}
                     </fieldset>
-                    <div class="grid gap-3 sm:grid-cols-2">{limitFields.map(([key,label,max])=><Field key={key} label={label} type="number" min={key==='max_tool_calls'?0:1} max={max} step={1} defaultValue={selected.value!.draft!.limits[key]??''}
+                    <p>生效上限：{selected.value.draft.limits.max_cost??(selected.value.draft.limits.currency===options.value.default_limits?.currency?options.value.default_limits?.max_cost:null)??'待配置'} {selected.value.draft.limits.currency===1?'CNY':'USD'}，任务 {selected.value.draft.limits.run_timeout_seconds??options.value.default_limits?.run_timeout_seconds??'待配置'} 秒。留空参数继承平台策略。</p><details><summary>高级运行限制</summary><div class="grid gap-3 sm:grid-cols-2">{limitFields.map(([key,label,max])=><Field key={key} label={label} type="number" min={key==='max_tool_calls'?0:1} max={max} step={1} defaultValue={selected.value!.draft!.limits[key]??''}
                         onInput={event=>{const value=(event.target as HTMLInputElement).value;Object.assign(selected.value!.draft!.limits,{[key]:value===''?null:Number(value)});}}/>)}
                         <Field label="任务金额上限" inputmode="decimal" defaultValue={selected.value.draft.limits.max_cost??''} onInput={event=>selected.value!.draft!.limits.max_cost=(event.target as HTMLInputElement).value||null}/>
                         <label>币种<select class="ui-select mt-1" value={selected.value.draft.limits.currency} onChange={event=>selected.value!.draft!.limits.currency=Number((event.currentTarget as HTMLSelectElement).value) as 1|2}><option value="1">CNY</option><option value="2">USD</option></select></label>
-                    </div><p class="text-sm text-muted">草稿可暂缺配置；生成候选前须补齐说明、模型及全部限额。引用配置不授予运行或业务权限。</p>
-                    <Button type="submit" busy={busy.value}>保存草稿</Button>
+                    </div></details><p class="text-sm text-muted">草稿可暂缺配置；保存版本前须填写说明和模型，平台策略缺失的限额需补齐。引用配置不授予运行或业务权限。</p>
+                    <Button type="submit" value="version" busy={busy.value}>保存版本</Button><Button type="submit" value="draft" variant="secondary" busy={busy.value}>仅存草稿</Button>
                 </fieldset>
             </form>:dialog.value==='detail'&&selected.value?.draft?<div class="space-y-3 text-sm">
                 <p>{selected.value.name} · {selected.value.code}</p><p>{selected.value.description||'未填写用途'}</p>

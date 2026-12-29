@@ -12,7 +12,7 @@ from blm_ai_platform.platform_gateway.access import (
 )
 from blm_ai_platform.platform_gateway.access_models import grant_budget, model_grant, model_product
 from blm_ai_platform.platform_gateway.agent_models import agent, agent_audit, agent_version
-from blm_ai_platform.platform_gateway.agent_schemas import AgentCandidate, AgentCreate, AgentDraft, AgentEdit
+from blm_ai_platform.platform_gateway.agent_schemas import AgentCandidate, AgentCreate, AgentDraft, AgentEdit, AgentLimits
 from blm_ai_platform.platform_gateway.invocation import identifier
 from blm_ai_platform.platform_gateway.skill_models import skill, skill_version
 from blm_ai_platform.shared.authorization import capable, require_capability, require_resource
@@ -104,7 +104,7 @@ async def options(actor: Employee, db: Database, request: Request):
     from blm_ai_platform.mcp_gateway.business_api import api_tools
     tools = [tool for tool in api_tools(request.app.state.settings) if capable(actor, "tool:" + tool.name + ":call")]
     model_ids = await reference_model_ids(db, actor)
-    return dict(models=[dict(id=str(row["id"]), name=row["name"]) for row in models
+    return dict(default_limits=AgentLimits.model_validate(request.app.state.settings.agent_default_limits).model_dump(), models=[dict(id=str(row["id"]), name=row["name"]) for row in models
         if str(row["id"]) in model_ids],
         skills=[dict(id=str(row["id"]), name=row["name"], version=row["version"]) for row in skills],
         tools=[dict(name=tool.name, title=tool.title or tool.name) for tool in tools])
@@ -150,7 +150,11 @@ async def edit(agent_id: PathId, body: AgentEdit, actor: Employee, db: Database,
 
 async def artifact(db, actor, request, row):
     draft = AgentDraft.model_validate(row["draft"])
-    limits = draft.limits.model_dump()
+    defaults = AgentLimits.model_validate(request.app.state.settings.agent_default_limits).model_dump()
+    if draft.limits.currency != defaults["currency"]:
+        defaults["max_cost"] = None
+    limits = AgentLimits.model_validate({**defaults,
+        **{key: value for key, value in draft.limits.model_dump().items() if value is not None}}).model_dump()
     if not draft.instructions.strip() or draft.model_product_id == "0" or any(
         limits[key] is None for key in ("max_tokens", "max_cost", "run_timeout_seconds", "node_timeout_seconds", "approval_ttl_seconds")):
         raise AppError(422, "agent_candidate_incomplete", "请填写任务说明、模型以及token、金额、任务/节点时限和审批有效期")
@@ -208,6 +212,13 @@ async def candidate(agent_id: PathId, body: AgentCandidate, actor: Employee, db:
     row = await definition(db, agent_id, lock_version=body.draft_lock_version)
     snapshot = await artifact(db, actor, request, row)
     digest = canonical_hash(snapshot)
+    existing = (await db.execute(sa.select(agent_version).where(common_filter(agent_version),
+        agent_version.c.agent_id == agent_id, agent_version.c.artifact_hash == digest)
+        .order_by(agent_version.c.id.desc()).limit(1))).mappings().one_or_none()
+    if existing:
+        await db.commit()
+        return dict(id=str(existing["id"]), version_no=existing["version_no"], artifact_hash=digest,
+            lock_version=body.draft_lock_version, reused=True)
     number = (await db.scalar(sa.select(sa.func.max(agent_version.c.version_no)).where(
         common_filter(agent_version), agent_version.c.agent_id == agent_id)) or 0) + 1
     ident = identifier()

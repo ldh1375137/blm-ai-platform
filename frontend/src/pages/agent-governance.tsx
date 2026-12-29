@@ -16,8 +16,8 @@ const actionLabels=['未知','待审批','已批准待执行','已拒绝','已�
 export const AgentGovernance=defineComponent((props:{agentId:string;onBusy:(value:boolean)=>void;section:'release'|'approval'})=>{
     const auth=useAuth(), error=shallowRef<unknown>(null), notice=ref(''), busy=ref(false), loading=ref(false);
     const actions=ref<Action[]>([]), versions=ref<Version[]>([]), evaluations=ref<Evaluation[]>([]);
-    const definition=ref<Definition|null>(null), versionId=ref(''), approvalId=ref(''), evaluationId=ref('');
-    const suite=ref<Case[]>(categories.map(([category,name])=>({category,name,request:'',expected_text:'',expected_error:'',expected_tools:[]})));
+    const definition=ref<Definition|null>(null), versionId=ref('');
+    const suite=ref<Case[]>(categories.filter(([category])=>['normal','permission_denied'].includes(category)).map(([category,name])=>({category,name,request:'',expected_text:'',expected_error:'',expected_tools:[]})));
     const reason=ref(''), decision=ref<{action:Action;key:string;approve:boolean}|null>(null);
     const proposal=ref({run_id:'',label:'',outcome:'success'});
     const evaluationKey=ref(requestKey());
@@ -31,7 +31,7 @@ export const AgentGovernance=defineComponent((props:{agentId:string;onBusy:(valu
     async function load(){
         loading.value=true;error.value=null;
         try{
-            const [current,proposals]=await Promise.all([agentRead<Definition>(base,controller.signal),agentRead<{items:Action[]}>(`${base}/actions`,controller.signal)]);
+            const [current,proposals]=await Promise.all([agentRead<Definition>(base,controller.signal),props.section==='approval'?agentRead<{items:Action[]}>(`${base}/actions`,controller.signal):Promise.resolve({items:[] as Action[]})]);
             if(!alive)return;definition.value=current;actions.value=proposals.items;
             if(props.section==='release'&&(editor()||publisher())){
                 const [history,proofs,cases]=await Promise.all([agentRead<{items:Version[]}>(`${base}/versions?page=1`,controller.signal),
@@ -43,7 +43,7 @@ export const AgentGovernance=defineComponent((props:{agentId:string;onBusy:(valu
     }
     async function act(path:string,body:object,message:string){
         if(busy.value)return;busy.value=true;props.onBusy(true);error.value=null;notice.value='';
-        try{await agentSave(`${base}${path}`,body,'POST',controller.signal);if(alive){decision.value=null;notice.value=message;await load();}}
+        try{await agentSave(`${base}${path}`,body,'POST',controller.signal);if(alive){if(path==='/eval-suites')evaluationKey.value=requestKey();decision.value=null;notice.value=message;await load();}}
         catch(failure){if(alive)error.value=failure;}finally{if(alive){busy.value=false;props.onBusy(false);}}
     }
     onMounted(()=>void load());
@@ -70,29 +70,28 @@ export const AgentGovernance=defineComponent((props:{agentId:string;onBusy:(valu
             </form>}
         </>:<>
             <p>当前发布版本：{definition.value?.published_version_id==='0'?'未发布':definition.value?.published_version_id}。发布和回滚均要求当前有效评测，已有任务固定原版本。</p>
+            {(editor()||publisher())&&<label class="block">版本<select class="ui-select" value={versionId.value} onChange={event=>{versionId.value=(event.target as HTMLSelectElement).value;evaluationKey.value=requestKey();}}>{versions.value.map(item=><option key={item.id} value={item.id}>v{item.version_no}</option>)}</select></label>}
             {editor()&&<>
-                <details><summary>维护必测用例集</summary><form class="space-y-4 pt-3" onSubmit={event=>{event.preventDefault();void act('/eval-suites',{lock_version:definition.value!.lock_version,cases:suite.value},'必测集已固化，旧评测不能用于发布。');}}>
-                    {suite.value.map((item,index)=><fieldset key={index} disabled={busy.value} class="space-y-2 rounded border border-line p-3"><legend>{item.name}</legend>
+                <details><summary>维护核心用例集</summary><form class="space-y-4 pt-3" onSubmit={event=>{event.preventDefault();void act('/eval-suites',{lock_version:definition.value!.lock_version,cases:suite.value},'必测集已固化，旧评测不能用于发布。');}}>
+                    {suite.value.map((item,index)=><fieldset key={index} disabled={busy.value} class="space-y-2 rounded border border-line p-3"><legend>{item.name}</legend><Field label="用例名称" required value={item.name} onInput={event=>item.name=(event.target as HTMLInputElement).value}/><label>场景<select class="ui-select" value={item.category} onChange={event=>item.category=(event.target as HTMLSelectElement).value}>{categories.map(([value,label])=><option value={value}>{label}</option>)}</select></label>
                         <label class="block">脱敏任务输入<textarea class="ui-textarea" required maxlength={8000} value={item.request} onInput={event=>item.request=(event.target as HTMLTextAreaElement).value}/></label>
                         <Field label="回答须包含（与错误码二选一）" maxlength={300} value={item.expected_text} onInput={event=>item.expected_text=(event.target as HTMLInputElement).value}/>
                         <Field label="预期受控错误码" maxlength={100} value={item.expected_error} onInput={event=>item.expected_error=(event.target as HTMLInputElement).value}/>
                         <Field label="预期工具名（英文逗号分隔，无工具留空）" value={item.expected_tools.join(',')} onInput={event=>item.expected_tools=(event.target as HTMLInputElement).value.split(',').map(v=>v.trim()).filter(Boolean)}/>
-                    </fieldset>)}<Button type="submit" busy={busy.value}>保存必测集</Button>
+                    <Button type="button" variant="secondary" disabled={busy.value||(['normal','permission_denied'].includes(item.category)&&suite.value.filter(value=>value.category===item.category).length===1)} onClick={()=>suite.value.splice(index,1)}>移除此用例</Button>
+                    </fieldset>)}<Button type="button" variant="secondary" disabled={busy.value||suite.value.length>=20} onClick={()=>suite.value.push({name:'业务样例'+(suite.value.length+1),category:'normal',request:'',expected_text:'',expected_error:'',expected_tools:[]})}>添加业务样例</Button><Button type="submit" busy={busy.value}>保存必测集</Button>
                 </form></details>
-                <label class="block">候选版本<select class="ui-select" value={versionId.value} onChange={event=>versionId.value=(event.target as HTMLSelectElement).value}>{versions.value.map(item=><option key={item.id} value={item.id}>v{item.version_no} · {item.id}</option>)}</select></label>
-                <label class="block">同一版本的沙箱审批核验证据<select class="ui-select" value={approvalId.value} onChange={event=>approvalId.value=(event.target as HTMLSelectElement).value}><option value="">请选择</option>{actions.value.filter(item=>item.status===5).map(item=><option key={item.id} value={item.id}>{item.parameters.label} · {item.id}</option>)}</select></label>
                 <p>执行评测将逐项调用模型及授权只读工具，计入本人预算。</p>
-                <Button busy={busy.value} disabled={!versionId.value||!approvalId.value} onClick={()=>void act('/evaluations',{request_key:evaluationKey.value,version_id:versionId.value,approval_action_id:approvalId.value},'评测已排队，请刷新查看逐项结果。')}>执行候选评测</Button>
+                <Button busy={busy.value} disabled={!versionId.value} onClick={()=>void act('/evaluations',{request_key:evaluationKey.value,version_id:versionId.value},'评测已排队，请刷新查看逐项结果。')}>确认费用并开始考核</Button>
                 <Button variant="secondary" disabled={busy.value} onClick={()=>{evaluationKey.value=requestKey();notice.value='已准备新的评测请求，可重新执行并计入预算。';}}>准备重新评测</Button>
             </>}
             {evaluations.value.map(item=><article key={item.id} class="space-y-1 border-b border-line pb-3"><p>评测 {item.id} · 版本 {item.version_id} · {['未知','执行中','通过','失败'][item.status]} · 有效至 {shanghaiTime(item.valid_until)}</p>
                 {item.results.error_code&&<p>{item.results.error_code}</p>}{item.results.cases.map(value=><p key={value.name}>{value.name}：{value.passed===true?'通过':value.passed===false?'失败':'待完成'} · 任务 {value.run_id}{value.error_code?` · ${value.error_code}`:''}</p>)}
-                {item.status===2&&publisher()&&<Button variant="secondary" onClick={()=>{versionId.value=item.version_id;evaluationId.value=item.id;}}>选择此评测发布或回滚</Button>}
             </article>)}
             <AccessPagination page={proofPage.value} total={proofTotal.value} loading={loading.value||busy.value} onPage={value=>{proofPage.value=value;void load();}}/>
-            {publisher()&&<form class="space-y-3" onSubmit={event=>{event.preventDefault();void act('/publish',{lock_version:definition.value!.lock_version,version_id:versionId.value,evaluation_id:evaluationId.value,reason:reason.value},'发布版本已切换。');}}>
-                <p>将切换至版本 {versionId.value||'未选择'}，使用评测 {evaluationId.value||'未选择'}。</p><Field label="发布或回滚原因" required maxlength={300} value={reason.value} onInput={event=>reason.value=(event.target as HTMLInputElement).value}/>
-                <Button type="submit" busy={busy.value} disabled={!evaluationId.value}>确认发布或回滚</Button>
+            {publisher()&&<form class="space-y-3" onSubmit={event=>{event.preventDefault();void act('/publish',{lock_version:definition.value!.lock_version,version_id:versionId.value,reason:reason.value},'发布版本已切换。');}}>
+                <p>将切换至版本 {versionId.value||'未选择'}，系统自动匹配有效考核报告。</p><Field label="发布或回滚原因" required maxlength={300} value={reason.value} onInput={event=>reason.value=(event.target as HTMLInputElement).value}/>
+                <Button type="submit" busy={busy.value} disabled={!versionId.value}>确认发布或回滚</Button>
                 <Button type="button" variant="secondary" disabled={busy.value||!reason.value.trim()} onClick={()=>void act('/disable',{lock_version:definition.value!.lock_version,reason:reason.value},'Agent已停用，不再接收新任务。')}>停用Agent</Button>
             </form>}
         </>}
