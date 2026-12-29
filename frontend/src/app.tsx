@@ -26,7 +26,7 @@ export const App = defineComponent(() => {
     const auth = useAuth();
     watch(() => [route.path, auth.user?.admin] as const, async ([pathname]) => {
         const titles: Record<string, string> = {
-            '/permissions':'权限中心','/connections':'业务连接','/client-applications':'应用接入','/': '欢迎页', '/login': '登录', '/models': '模型资源', '/tools': 'MCP 管理', '/chat': 'Chat 对话',
+            '/permissions':'权限中心','/connections':'业务连接','/client-applications':'应用接入','/': '工作台', '/login': '登录', '/models': '模型资源', '/tools': 'MCP 管理', '/chat': 'Chat 对话',
             '/accounts': '用户管理', '/security': '个人资料', '/services': '服务监控', '/skills': 'Skill配置', '/agents': 'Agent配置',
             '/skills/releases': '版本与发布', '/skills/audits': '操作日志', '/agents/tasks': '任务管理', '/agents/releases': '评测与发布',
             '/organization': '部门管理', '/roles': '角色管理', '/menus': '菜单管理', '/dictionaries': '字典管理', '/identity-audits': '操作审计',

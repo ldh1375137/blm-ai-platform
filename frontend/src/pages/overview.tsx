@@ -17,7 +17,7 @@ export const OverviewPage = defineComponent(() => {
     const icons = {book:BookOpen,boxes:Boxes,settings:Settings2,plug:Plug};
     return () => {
         return <>
-        <PageHeader eyebrow="WELCOME" title="欢迎页"
+        <PageHeader eyebrow="WORKBENCH" title="工作台"
             action={<span class="text-xs text-muted">{date.value}</span>} />
         <section class="workspace-welcome">
             <div><h2>欢迎回来，{user.value?.display_name}</h2></div>

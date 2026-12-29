@@ -133,7 +133,7 @@ const ProviderPanel = defineComponent((props: { provider: 'deepseek' | 'qwen'; o
                     {!overview.value?.models.length && <div class="px-4 py-10 text-center text-sm leading-7 text-muted">{loading.value ? '正在读取可用模型…' : '暂无可用目录，请检查连接状态。'}</div>}
                 </fieldset>
             </Panel>
-            <Panel class="space-y-3 p-4"><h2 class="text-sm font-semibold">验证模型响应</h2><p class="text-sm text-muted">从欢迎页进入Chat，选择已发布模型进行验证，统一执行权限、预算和用量记录。</p><RouterLink to="/" class="ui-button ui-button--secondary">前往欢迎页</RouterLink></Panel>
+            <Panel class="space-y-3 p-4"><h2 class="text-sm font-semibold">验证模型响应</h2><p class="text-sm text-muted">从工作台进入Chat，选择已发布模型进行验证，统一执行权限、预算和用量记录。</p><RouterLink to="/" class="ui-button ui-button--secondary">前往工作台</RouterLink></Panel>
         </div>
     </>;
     };

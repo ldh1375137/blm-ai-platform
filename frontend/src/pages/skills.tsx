@@ -177,7 +177,7 @@ const SkillSection = defineComponent((props: { manage: boolean; section?:'config
                 </tr>) : available.value.map((item, index) => <tr key={item.id}>
                     <td class="table-index">{(page.value - 1) * 20 + index + 1}</td><td>{item.name}</td><td>{item.code}</td><td>{item.description}</td><td>v{item.version}</td>
                     <td class="table-action"><Button variant="ghost" onClick={() => void open('detail', item.id)}>详情</Button>
-                        <RouterLink class="ui-button ui-button--ghost" to={{ path: '/', query: { skill: item.id } }}>前往欢迎页使用</RouterLink></td>
+                        <RouterLink class="ui-button ui-button--ghost" to={{ path: '/', query: { skill: item.id } }}>前往工作台使用</RouterLink></td>
                 </tr>)}</tbody>
             </table></div>{!(props.manage ? items.value.length : available.value.length) && <p role="status" class="p-10 text-center text-sm text-muted">
                 {loading.value ? '正在读取Skill…' : error.value ? '读取失败，请重试' : props.manage ? '暂无匹配Skill，可创建或调整查询条件' : '暂无可用Skill，请联系管理员发布并授权'}</p>}
@@ -230,7 +230,7 @@ const SkillSection = defineComponent((props: { manage: boolean; section?:'config
                     </div>}</div></details>
                     <p class="skill-full-row text-sm text-muted">保存草稿后，发布生效。</p>
                 </fieldset></form> : dialog.value === 'detail' ? selected.value ? contentView(selected.value) : published.value && <>{contentView(published.value)}<p class="mt-3 text-sm">当前发布：v{published.value.version}</p>
-                    <RouterLink class="ui-button ui-button--primary mt-4" to={{ path: '/', query: { skill: published.value.id } }}>前往欢迎页使用</RouterLink></>
+                    <RouterLink class="ui-button ui-button--primary mt-4" to={{ path: '/', query: { skill: published.value.id } }}>前往工作台使用</RouterLink></>
                 : dialog.value === 'publish' || dialog.value === 'disable' || dialog.value === 'delete' ? <div class="skill-dialog-content">
                     <p class="skill-dialog-name">{selected.value?.name}</p>
                     <p>{dialog.value === 'publish' ? `发布为 v${(selected.value?.published_version ?? 0) + 1}，供具有Skill读取能力的用户使用。` : dialog.value === 'delete' ? '删除后从管理目录移除，不再接受新运行。' : '停用后不再接受新运行。'}</p>
