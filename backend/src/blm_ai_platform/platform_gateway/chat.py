@@ -14,11 +14,12 @@ import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
+from sqlalchemy.dialects.mysql import insert
 
 from blm_ai_platform.platform_gateway.access import (
     Database, Employee, Page, PathId, author, common_filter, iso_date, modification, now_utc,
 )
-from blm_ai_platform.platform_gateway.chat_models import conversation, message, run
+from blm_ai_platform.platform_gateway.chat_models import conversation, feedback, message, run
 from blm_ai_platform.platform_gateway.compatibility import retryable, save_provider_id
 from blm_ai_platform.platform_gateway.invocation import (
     budget_limits, identifier, record_invocation_failure, reserve, resolve_grant, settle_model_usage,
@@ -33,6 +34,7 @@ from blm_ai_platform.platform_gateway.models import model_resource
 from blm_ai_platform.platform_gateway.skills import execution_skill
 from blm_ai_platform.shared.browser_auth import protect_browser_request, session_cookie_name
 from blm_ai_platform.shared.errors import AppError
+from blm_ai_platform.shared.db.schema import CHAT_FEEDBACK_SCHEMA_REVISION
 
 router = APIRouter(prefix="/api/v1/chat", tags=["chat"], dependencies=[Depends(protect_browser_request)])
 STATES = {1: "created", 2: "running", 3: "succeeded", 4: "failed", 5: "cancelled", 6: "interrupted"}
@@ -45,6 +47,11 @@ class ConversationInput(BaseModel):
 
 class RenameInput(ConversationInput):
     version: int = Field(ge=0)
+
+
+class FeedbackInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    rating: int = Field(ge=0, le=2)
 
 
 class RunInput(BaseModel):
@@ -190,13 +197,44 @@ async def conversation_detail(conversation_id: PathId, actor: Employee, session:
         usage_attempt.c.id.in_([item["attempt_id"] for item in runs if item["attempt_id"]])))).mappings().all() if runs else []
     fallback_by_attempt = {item["id"]: bool((item["price_snapshot"] or {}).get("routing", {}).get("fallback_reason"))
                            for item in attempts}
-    return dict(**conversation_view(row), has_more=more, messages=[dict(id=str(item["id"]), sequence=item["sequence"],
+    feedback_enabled = await chat_feedback_available(session)
+    ratings = {}
+    if feedback_enabled and rows:
+        ratings = dict((await session.execute(sa.select(feedback.c.message_id, feedback.c.rating).where(
+            feedback.c.tenant_id == 0, feedback.c.owner_user_id == int(actor.id),
+            feedback.c.message_id.in_([item["id"] for item in rows if item["role"] == 2])))).all())
+    return dict(**conversation_view(row), has_more=more, feedback_enabled=feedback_enabled, messages=[dict(id=str(item["id"]), sequence=item["sequence"],
         role="user" if item["role"] == 1 else "assistant", content=item["content"] or "", run_id=str(item["run_id"]),
-        created_at=iso_date(item["create_date"]),
+        created_at=iso_date(item["create_date"]), feedback_rating=ratings.get(item["id"], 0),
         in_context=bool(item["in_context"]), model=by_id[item["run_id"]]["model"],
         actual_model=by_id[item["run_id"]]["actual_model"], status=STATES[by_id[item["run_id"]]["status"]],
         skill=skill_label(by_id[item["run_id"]]["skill_snapshot"]),
         fallback=fallback_by_attempt.get(by_id[item["run_id"]]["attempt_id"], False)) for item in rows])
+
+
+async def chat_feedback_available(session):
+    revision = await session.scalar(sa.text("SELECT version_num FROM alembic_version"))
+    return revision == CHAT_FEEDBACK_SCHEMA_REVISION
+
+
+@router.put("/conversations/{conversation_id}/messages/{message_id}/feedback", summary="评价本人已完成的回答")
+async def rate_message(conversation_id: PathId, message_id: PathId, body: FeedbackInput,
+                       actor: Employee, session: Database):
+    await require_conversation(session, actor, conversation_id, locked=True)
+    if not await chat_feedback_available(session):
+        raise AppError(503, "chat_feedback_migration_required", "聊天反馈尚未完成数据库迁移")
+    answer = await session.scalar(sa.select(message.c.id).join(
+        run, run.c.id == message.c.run_id).where(owned(message, actor), owned(run, actor),
+        message.c.id == message_id, message.c.conversation_id == conversation_id,
+        message.c.role == 2, run.c.conversation_id == conversation_id,
+        run.c.assistant_message_id == message_id, run.c.status == 3))
+    if not answer:
+        raise AppError(404, "chat_answer_missing", "回答不存在或不可评价")
+    statement = insert(feedback).values(message_id=message_id, owner_user_id=int(actor.id), tenant_id=0,
+        rating=body.rating)
+    await session.execute(statement.on_duplicate_key_update(rating=body.rating, modify_date=now_utc()))
+    await session.commit()
+    return {"rating": body.rating}
 
 
 @router.post("/conversations/{conversation_id}/runs", summary="提交一轮或重新生成；幂等重放返回原运行，不重复调用")

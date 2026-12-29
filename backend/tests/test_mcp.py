@@ -34,6 +34,10 @@ def actor(admin=False, **changes):
         department_id="20", role_ids=[4]), **changes))
 
 
+def server_access(*actions, server_id="10"):
+    return [dict(resource_type="mcp_server", resource_id=server_id, environment=1, action=action) for action in actions]
+
+
 def settings(**changes):
     return ServiceSettings(**dict(dict(service_name="mcp-gateway", environment="test", storage_required=False,
         log_level="ERROR", mcp_allowed_origins=["https://mcp.test"]), **changes))
@@ -99,12 +103,16 @@ class SchemaTests(TestCase):
                     readonly_public_confirmed=confirmation, review_note="review evidence"))
         self.assertEqual(len(str(CallInput.model_validate(dict(request_key=str(uuid4()))).request_key)), 36)
 
-    def test_acl_has_no_admin_bypass_or_managed_department_expansion(self):
-        self.assertFalse(routes.allowed(dict(acl={}), actor(True)))
-        self.assertFalse(routes.allowed(dict(acl=dict(departments=["30"])), actor(managed_department_ids=["30"])))
-        for acl in [dict(users=["201"]), dict(roles=["4"]), dict(departments=["20"])]:
-            with self.subTest(acl=acl):
-                self.assertTrue(routes.allowed(dict(acl=acl), actor()))
+    def test_tool_call_requires_capability_and_server_credential_access(self):
+        row = dict(name=SNAPSHOT["name"], server_id=10, acl=dict(users=["201"]))
+        permissions = ["tool:search_public:call", "credential:use"]
+        access = server_access("use_credential")
+        self.assertFalse(routes.allowed(row, actor(True, permissions=permissions, managed_department_ids=["20"])))
+        for permission in permissions:
+            with self.subTest(permission=permission):
+                self.assertFalse(routes.allowed(row, actor(permissions=[permission], resource_access=access)))
+        self.assertFalse(routes.allowed(row, actor(permissions=permissions, resource_access=access, environment=2)))
+        self.assertTrue(routes.allowed(row, actor(permissions=permissions, resource_access=access)))
 
     def test_fixed_origin_and_credentials_policy(self):
         for endpoint in ["https://mcp.test.evil/rpc", "https://user:pass@mcp.test/rpc", "https://mcp.test/rpc?token=x",
@@ -228,7 +236,8 @@ class TransportTests(IsolatedAsyncioTestCase):
 
 class LifecycleTests(IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.db, self.request, self.actor = db_fixture(), request_fixture(), actor(True)
+        self.db, self.request = db_fixture(), request_fixture()
+        self.actor = actor(True, permissions=["mcp:edit", "mcp:publish"], resource_access=server_access("publish"))
         self.real_state = routes.execution_state
         self.row = dict(id=11, server_id=10, name=SNAPSHOT["name"], snapshot=copy.deepcopy(SNAPSHOT),
             snapshot_digest=transport.digest(SOURCE, SNAPSHOT), status=1, lock_version=0, acl=dict(users=["201"]))
@@ -314,7 +323,7 @@ class LifecycleTests(IsolatedAsyncioTestCase):
         self.assertEqual(caught.exception.code, "mcp_version_changed")
         self.rpc.assert_not_awaited()
 
-    async def test_acl_revocation_before_send_blocks_execution(self):
+    async def test_permission_revocation_before_send_blocks_execution(self):
         self.execution_state.side_effect = [(self.row, self.source), AppError(403, "mcp_tool_denied", "revoked")]
         with self.assertRaises(AppError):
             await self.invoke()
@@ -367,13 +376,16 @@ class LifecycleTests(IsolatedAsyncioTestCase):
         with self.assertRaises(AppError):
             await routes.register(ServerInput(name="fixture", owner="owner", endpoint=SOURCE["endpoint"], environment=1),
                 actor(), self.db, self.request)
+        with self.assertRaises(AppError):
+            await routes.publish(11, PublishInput(version=0, acl={}, readonly_public_confirmed=True,
+                review_note="review evidence"), actor(), self.db, self.request)
         self.db.execute.assert_not_awaited()
 
-    async def test_publishing_requires_readonly_closed_schema_acl_and_matching_version(self):
-        body = PublishInput(version=0, acl=dict(users=["201"]), readonly_public_confirmed=True, review_note="review evidence")
+    async def test_publishing_requires_readonly_closed_schema_no_legacy_acl_and_matching_version(self):
+        body = PublishInput(version=0, acl={}, readonly_public_confirmed=True, review_note="review evidence")
         for changes, body_changes in [(dict(snapshot=dict(SNAPSHOT, annotations={})), {}),
                 (dict(snapshot=dict(SNAPSHOT, inputSchema=dict(type="object"))), {}),
-                ({}, dict(acl={})), ({}, dict(acl=dict(users=["0"]))), ({}, dict(version=1))]:
+                ({}, dict(acl=dict(users=["201"]))), ({}, dict(version=1))]:
             row = dict(self.row, **changes)
             with patch.object(routes, "load", new=AsyncMock(side_effect=[row, self.source, row])):
                 with self.subTest(changes=changes, body=body_changes), self.assertRaises(AppError):
@@ -396,11 +408,16 @@ class LifecycleTests(IsolatedAsyncioTestCase):
         self.rpc.assert_not_awaited()
 
     async def test_disabled_or_unpublished_or_ungranted_tools_block_execution(self):
-        for tool_changes, server_changes in [(dict(status=0), {}), ({}, dict(status=0)), (dict(acl={}), {})]:
+        permissions = ["tool:search_public:call", "credential:use"]
+        for tool_status, server_status, access in (
+                (1, 1, []), (0, 1, server_access("use_credential")), (1, 0, server_access("use_credential"))):
+            row = dict(self.row, status=tool_status)
+            source = dict(self.source, status=server_status)
             with patch.object(routes, "load", new=AsyncMock(side_effect=[self.row,
-                    dict(self.source, **server_changes), dict(self.row, **tool_changes)])):
-                with self.subTest(tool=tool_changes, server=server_changes), self.assertRaises(AppError):
-                    await self.real_state(self.db, actor(True), 11)
+                    source, row])):
+                with self.subTest(tool=tool_status, server=server_status, access=access), self.assertRaises(AppError) as caught:
+                    await self.real_state(self.db, actor(True, permissions=permissions, resource_access=access), 11)
+                self.assertEqual(caught.exception.code, "mcp_tool_denied")
 
 
 class EntryTests(IsolatedAsyncioTestCase):
@@ -466,7 +483,7 @@ class EntryTests(IsolatedAsyncioTestCase):
             for name in ["platform-gateway", "auth-service"]})
         app = create_service_app("mcp-gateway", description="isolated MCP internal", settings=mcp_settings)
         app.include_router(routes.router)
-        internal = SimpleNamespace(get_mcp_principal=AsyncMock(return_value=actor(True)))
+        internal = SimpleNamespace(get_mcp_principal=AsyncMock(return_value=actor(True, permissions=["mcp:read"])))
         app.state.internal_client = internal
         db = db_fixture()
         db.execute.return_value.mappings.return_value.all.return_value = []
@@ -484,39 +501,43 @@ class EntryTests(IsolatedAsyncioTestCase):
                 self.assertEqual(response.status_code, expected)
         internal.get_mcp_principal.assert_awaited_once()
 
-    async def test_employee_tool_directory_hides_drafts_disabled_and_other_acls(self):
-        rows = [dict(id=index, server_id=10, name="tool", snapshot=SNAPSHOT, snapshot_digest="digest",
+    async def test_employee_tool_directory_hides_drafts_disabled_and_ungranted_tools(self):
+        rows = [dict(id=index, server_id=server_id, name="tool", snapshot=SNAPSHOT, snapshot_digest="digest",
             lock_version=0, acl=acl, review_note="admin evidence", status=status, server_status=server_status,
-            server_name="fixture") for index, (status, server_status, acl) in enumerate([
-                (1, 1, dict(users=["201"])), (0, 1, dict(users=["201"])), (1, 0, dict(users=["201"])),
-                (1, 1, dict(users=["202"]))], 1)]
+            server_name="fixture") for index, (status, server_status, server_id, acl) in enumerate([
+                (1, 1, 10, {}), (0, 1, 10, {}), (1, 0, 10, {}),
+                (1, 1, 20, dict(users=["201"]))], 1)]
         db = db_fixture()
         db.execute.return_value.mappings.return_value.all.return_value = rows
         with patch.object(routes, "api_tools", return_value=[]):
-            result = await routes.tools(actor(), db, request_fixture())
+            result = await routes.tools(actor(permissions=["tool:tool:call", "credential:use"],
+                resource_access=server_access("use_credential")), db, request_fixture())
         self.assertEqual([row["id"] for row in result["items"]], ["1"])
         self.assertIsNone(result["items"][0]["acl"])
         self.assertEqual(result["items"][0]["review_note"], "")
         with patch.object(routes, "api_tools", return_value=[]):
-            result = await routes.tools(actor(True), db, request_fixture())
+            result = await routes.tools(actor(True, permissions=["mcp:read"],
+                resource_access=server_access("view") + server_access("view", server_id="20")),
+                db, request_fixture())
         self.assertEqual(len(result["items"]), 4)
         self.assertFalse(result["items"][-1]["available"])
 
     async def test_discovery_creates_draft_once_without_auto_publishing(self):
         db, request, source = db_fixture(), request_fixture(), dict(SOURCE)
+        editor = actor(True, permissions=["mcp:edit"], resource_access=server_access("edit"))
         @asynccontextmanager
         async def connection(*args):
             yield {}
         with patch.object(routes, "load", new=AsyncMock(return_value=source)), patch.object(routes, "connection", new=connection), \
                 patch.object(routes, "discover", new=AsyncMock(return_value=[SNAPSHOT])):
-            result = await routes.discovery(10, routes.VersionInput(version=0), actor(True), db, request)
+            result = await routes.discovery(10, routes.VersionInput(version=0), editor, db, request)
             self.assertEqual(result, dict(discovered=1, added=1))
             inserts = [item.args[0] for item in db.execute.call_args_list
                 if item.args[0].is_insert and item.args[0].table.name == routes.tool.name]
             self.assertEqual(len(inserts), 1)
             self.assertEqual(str(inserts[0].table.c.status.server_default.arg), "0")
             db.execute.return_value.scalars.return_value.all.return_value = [transport.digest(source, SNAPSHOT)]
-            result = await routes.discovery(10, routes.VersionInput(version=0), actor(True), db, request)
+            result = await routes.discovery(10, routes.VersionInput(version=0), editor, db, request)
             self.assertEqual(result, dict(discovered=1, added=0))
 
     async def test_schema_revision_guard_refuses_old_database(self):
@@ -528,8 +549,8 @@ class EntryTests(IsolatedAsyncioTestCase):
         self.assertEqual(caught.exception.code, "mcp_migration_required")
         db.execute.assert_not_awaited()
 
-    async def test_schema_revision_guard_accepts_m1_and_m2_without_forcing_m2_deployment(self):
-        for revision in ("20261228_0029", "20261228_0030", "20261228_0031"):
+    async def test_schema_revision_guard_accepts_delivery_with_or_without_chat_feedback(self):
+        for revision in ("20261228_0032", "20261229_0033"):
             db = db_fixture()
             db.scalar.return_value = revision
             dependency = routes.database(db)
@@ -542,7 +563,7 @@ class EntryTests(IsolatedAsyncioTestCase):
         await routes.calls(actor(), db, 2)
         statement = db.execute.call_args.args[0]
         self.assertIn("od_mcp_call.user_id", str(statement))
-        self.assertIn(201, statement.compile().params.values())
+        self.assertIn([201], statement.compile().params.values())
         self.assertEqual(statement._offset_clause.value, 20)
         with self.assertRaises(AppError):
             await routes.audits(actor(), db)

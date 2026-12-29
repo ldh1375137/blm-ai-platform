@@ -632,9 +632,10 @@ async def reserve(session, actor, key, body, request_key, request, *, fallback=F
             raise AppError(422, "unsupported_model_mode", "请求推理模式与登记资源不一致")
     elif resource["thinking_mode"] != 2:
         raise AppError(403, "unsupported_model_mode", "当前仅开放明确关闭思考的文本资源")
-    if native or fallback:
-        input_bound = len(json.dumps(messages, ensure_ascii=False).encode()) + 64 * len(messages) + 256
-        if resource["context_window"] <= 0 or input_bound + body.max_tokens > resource["context_window"]:
+    context_window = resource["context_window"]
+    if native or fallback or context_window > 0:
+        input_bound = len(json.dumps(messages, ensure_ascii=False).encode("utf-8")) + 64 * len(messages) + 256
+        if context_window <= 0 or input_bound + body.max_tokens > context_window:
             raise AppError(422, "model_context_too_large", "须登记上下文窗口，且完整输入与输出上限不得超过该窗口")
     provider = (await session.execute(sa.select(model_provider).where(
         common_filter(model_provider), model_provider.c.id == route["provider_id"]).with_for_update())).mappings().one()
@@ -819,6 +820,24 @@ async def usage_trend(actor, session, days, currency, *, department_ids=None):
 async def company_usage_trend(actor: Administrator, session: Database,
                               days: Literal["7", "30"] = "7", currency: Literal["CNY", "USD"] = "CNY"):
     return await usage_trend(actor, session, int(days), currency)
+
+
+@router.get("/admin/model-usage/by-application", summary="按应用汇总授权可见的模型费用")
+async def application_usage_breakdown(actor: Administrator, session: Database, page: Page = 1,
+                                      days: Literal["7", "30"] = "7", currency: Literal["CNY", "USD"] = "CNY"):
+    scope = usage_conditions(actor, admin=True, days=int(days), currency=currency)
+    pending = usage_attempt.c.status == 1
+    grouped = sa.select(usage_attempt.c.app_id, sa.func.count().label("attempts"),
+        sa.func.sum(sa.case((usage_attempt.c.status.in_([2, 3]), usage_attempt.c.cost_amount), else_=0)).label("settled"),
+        sa.func.sum(sa.case((pending, usage_attempt.c.reserved_amount), else_=0)).label("reserved"),
+        sa.func.count(sa.case((pending, 1))).label("pending_attempts"),
+    ).where(*scope, usage_attempt.c.app_id > 0).group_by(usage_attempt.c.app_id).subquery()
+    total = await session.scalar(sa.select(sa.func.count()).select_from(grouped))
+    rows = (await session.execute(sa.select(grouped).order_by(grouped.c.settled.desc(), grouped.c.app_id)
+        .offset((page - 1) * 20).limit(20))).mappings().all()
+    return dict(items=[dict(app_id=str(row["app_id"]), attempts=row["attempts"],
+        settled=str(row["settled"]), reserved=str(row["reserved"]), pending_attempts=row["pending_attempts"])
+        for row in rows], total=total, page=page, page_size=20)
 
 
 @router.get("/department/model-usage/trend", summary="管理部门近7或30天按日统计")

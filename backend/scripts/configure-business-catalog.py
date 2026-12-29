@@ -15,7 +15,7 @@ from blm_ai_platform.mcp_gateway.models import audit, server, tool
 from blm_ai_platform.platform_gateway.skill_models import skill, skill_audit, skill_role, skill_version
 from blm_ai_platform.platform_gateway.skills import SkillInput
 from blm_ai_platform.shared.db.connection import create_mysql_engine
-from blm_ai_platform.shared.db.schema import EXPECTED_SCHEMA_REVISION
+from blm_ai_platform.shared.db.schema import schema_revision_supported
 from blm_ai_platform.shared.settings import MigrationSettings, ServiceSettings
 
 
@@ -54,7 +54,7 @@ async def main():
     try:
         async with engine.begin() as db:
             revision = await db.scalar(sa.text("SELECT version_num FROM alembic_version"))
-            if revision != EXPECTED_SCHEMA_REVISION:
+            if not schema_revision_supported(revision, agent_definitions_enabled=True):
                 raise RuntimeError("数据库版本与当前代码不一致")
             previous = {}
             for table in tables:

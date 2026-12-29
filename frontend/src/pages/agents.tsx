@@ -1,4 +1,4 @@
-import { defineComponent, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
+import { computed, defineComponent, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { useAuth } from '../auth';
 import { AccessPagination, shanghaiTime } from '../components/model-access';
 import { Badge, Button, ErrorNotice, Field, Modal, PageHeader, Panel } from '../components/ui';
@@ -7,8 +7,8 @@ import { AgentRuns } from './agent-runs';
 import { AgentGovernance } from './agent-governance';
 
 interface Limits {
-    max_model_calls:number; max_tool_calls:number; parallel_reads:number; parallel_writes:1;
-    max_tokens:number|null; max_cost:string|null; currency:1|2;
+    max_model_calls:number|null; max_tool_calls:number|null; parallel_reads:number|null; parallel_writes:1;
+    max_tokens:number|null; max_cost:string|null; currency:1|2|null;
     run_timeout_seconds:number|null; node_timeout_seconds:number|null; approval_ttl_seconds:number|null;
 }
 interface Draft {
@@ -121,14 +121,20 @@ export const AgentsPage = defineComponent((props:{section?:'config'|'tasks'|'rel
             await register(createdId.value);
         },'Agent已创建并登记，可继续编辑草稿。');
     }
+    let savedDraft: {id:string;lock:number;payload:string}|undefined;
+    const effectiveCurrency = computed(() => selected.value?.draft?.limits.currency ?? options.value.default_limits?.currency ?? 1);
     function save(event:SubmitEvent) {
         event.preventDefault();const row=selected.value!;
         const version=(event.submitter as HTMLButtonElement)?.value==='version';
         void act(async signal=>{
-            const saved=await agentSave<{lock_version:number}>(`/${row.id}/draft`,{lock_version:row.lock_version,name:row.name,
-                description:row.description,draft:row.draft},'PUT',signal);
-            row.lock_version=saved.lock_version;
-            if(version)await agentSave(`/${row.id}/versions`,{draft_lock_version:saved.lock_version},'POST',signal);
+            const draft={name:row.name,description:row.description,draft:row.draft};
+            const payload=JSON.stringify(draft);
+            if(!version||savedDraft?.id!==row.id||savedDraft.lock!==row.lock_version||savedDraft.payload!==payload){
+                const saved=await agentSave<{lock_version:number}>(`/${row.id}/draft`,{lock_version:row.lock_version,...draft},'PUT',signal);
+                row.lock_version=saved.lock_version;
+                savedDraft={id:row.id,lock:saved.lock_version,payload};
+            }
+            if(version)await agentSave(`/${row.id}/versions`,{draft_lock_version:row.lock_version},'POST',signal);
         },version?'版本已保存，相同内容复用已有版本。':'草稿已保存。');
     }
     async function showSnapshot(version:Version) {
@@ -202,10 +208,13 @@ export const AgentsPage = defineComponent((props:{section?:'config'|'tasks'|'rel
                         {options.value.tools.map(tool=><label key={tool.name} class="block"><input type="checkbox" checked={selected.value!.draft!.tools.includes(tool.name)} onChange={event=>selected.value!.draft!.tools=toggle(selected.value!.draft!.tools,tool.name,(event.currentTarget as HTMLInputElement).checked)}/> {tool.title}</label>)}
                         {selected.value.draft.tools.filter(name=>!options.value.tools.some(tool=>tool.name===name)).map(name=><label key={name} class="block"><input type="checkbox" checked onChange={()=>selected.value!.draft!.tools=selected.value!.draft!.tools.filter(value=>value!==name)}/> 不可用工具 {name}（请取消）</label>)}
                     </fieldset>
-                    <p>生效上限：{selected.value.draft.limits.max_cost??(selected.value.draft.limits.currency===options.value.default_limits?.currency?options.value.default_limits?.max_cost:null)??'待配置'} {selected.value.draft.limits.currency===1?'CNY':'USD'}，任务 {selected.value.draft.limits.run_timeout_seconds??options.value.default_limits?.run_timeout_seconds??'待配置'} 秒。留空参数继承平台策略。</p><details><summary>高级运行限制</summary><div class="grid gap-3 sm:grid-cols-2">{limitFields.map(([key,label,max])=><Field key={key} label={label} type="number" min={key==='max_tool_calls'?0:1} max={max} step={1} defaultValue={selected.value!.draft!.limits[key]??''}
+                    <p>生效上限：{selected.value.draft.limits.max_cost??(effectiveCurrency.value===options.value.default_limits?.currency?options.value.default_limits?.max_cost:null)??'待配置'} {effectiveCurrency.value===1?'CNY':'USD'}，任务 {selected.value.draft.limits.run_timeout_seconds??options.value.default_limits?.run_timeout_seconds??'待配置'} 秒。留空参数继承平台策略。</p><details><summary>高级运行限制</summary><div class="grid gap-3 sm:grid-cols-2">{limitFields.map(([key,label,max])=><Field key={key} label={label} type="number" min={key==='max_tool_calls'?0:1} max={max} step={1} defaultValue={selected.value!.draft!.limits[key]??''}
                         onInput={event=>{const value=(event.target as HTMLInputElement).value;Object.assign(selected.value!.draft!.limits,{[key]:value===''?null:Number(value)});}}/>)}
                         <Field label="任务金额上限" inputmode="decimal" defaultValue={selected.value.draft.limits.max_cost??''} onInput={event=>selected.value!.draft!.limits.max_cost=(event.target as HTMLInputElement).value||null}/>
-                        <label>币种<select class="ui-select mt-1" value={selected.value.draft.limits.currency} onChange={event=>selected.value!.draft!.limits.currency=Number((event.currentTarget as HTMLSelectElement).value) as 1|2}><option value="1">CNY</option><option value="2">USD</option></select></label>
+                        <label>币种<select class="ui-select mt-1" value={selected.value.draft.limits.currency??''} onChange={event=>{
+                            const value=(event.currentTarget as HTMLSelectElement).value;
+                            selected.value!.draft!.limits.currency=value===''?null:Number(value) as 1|2;
+                        }}><option value="">继承平台币种</option><option value="1">CNY</option><option value="2">USD</option></select></label>
                     </div></details><p class="text-sm text-muted">草稿可暂缺配置；保存版本前须填写说明和模型，平台策略缺失的限额需补齐。引用配置不授予运行或业务权限。</p>
                     <Button type="submit" value="version" busy={busy.value}>保存版本</Button><Button type="submit" value="draft" variant="secondary" busy={busy.value}>仅存草稿</Button>
                 </fieldset>

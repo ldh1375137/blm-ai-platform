@@ -6,6 +6,7 @@ from typing import Annotated
 
 import sqlalchemy as sa
 from fastapi import APIRouter, Depends, Query, Request
+from pydantic import ValidationError
 
 from blm_ai_platform.platform_gateway.access import (
     Database, Employee, Page, PathId, author, common_filter, iso_date, modification, available_route,
@@ -151,10 +152,13 @@ async def edit(agent_id: PathId, body: AgentEdit, actor: Employee, db: Database,
 async def artifact(db, actor, request, row):
     draft = AgentDraft.model_validate(row["draft"])
     defaults = AgentLimits.model_validate(request.app.state.settings.agent_default_limits).model_dump()
-    if draft.limits.currency != defaults["currency"]:
+    overrides = draft.limits.model_dump(exclude_none=True)
+    if overrides.get("currency", defaults["currency"]) != defaults["currency"]:
         defaults["max_cost"] = None
-    limits = AgentLimits.model_validate({**defaults,
-        **{key: value for key, value in draft.limits.model_dump().items() if value is not None}}).model_dump()
+    try:
+        limits = AgentLimits.model_validate({**defaults, **overrides}).model_dump()
+    except ValidationError as error:
+        raise AppError(422, "agent_limits_inconsistent", "任务限额与平台策略冲突，请检查高级运行限制") from error
     if not draft.instructions.strip() or draft.model_product_id == "0" or any(
         limits[key] is None for key in ("max_tokens", "max_cost", "run_timeout_seconds", "node_timeout_seconds", "approval_ttl_seconds")):
         raise AppError(422, "agent_candidate_incomplete", "请填写任务说明、模型以及token、金额、任务/节点时限和审批有效期")

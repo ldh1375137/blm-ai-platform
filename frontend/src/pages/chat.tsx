@@ -6,7 +6,7 @@ import { Plus, ArrowUp, ChevronDown, Settings2, Square, Pencil, Trash2, RotateCc
 import { Badge, Button, ErrorNotice, Field, Modal } from '../components/ui';
 import { shanghaiTime } from '../components/model-access';
 import { api, ApiError } from '../lib/api';
-import type { ChatConversation, ChatDetail, ChatModel, ChatRun, ChatRunInput, Paged, SkillVersion } from '../lib/api';
+import type { ChatConversation, ChatDetail, ChatMessage, ChatModel, ChatRun, ChatRunInput, Paged, SkillVersion } from '../lib/api';
 import { requestKey } from '../lib/request-key';
 import { useAuth } from '../auth';
 import MarkdownIt from 'markdown-it';
@@ -84,6 +84,7 @@ export const ChatPage = defineComponent(() => {
     const agentTasksOpen = ref(false), agentTasksBusy = ref(false);
     const agentCardRevision=ref(0),agentCardTarget=ref<{agentId:string;runId:string}|null>(null);
     const copiedId = ref('');
+    const feedbackBusy = ref(false);
     const deleteTarget = ref<ChatConversation | null>(null);
     let source: EventSource | null = null; let alive = true;
     let listController: AbortController | null = null; let detailController: AbortController | null = null;
@@ -350,6 +351,26 @@ export const ChatPage = defineComponent(() => {
             </>}
         </div>;
     }
+    async function rateAnswer(item: ChatMessage, rating: 1 | 2) {
+        const conversationId = selectedId.value;
+        if (!conversationId || feedbackBusy.value) return;
+        feedbackBusy.value = true;
+        error.value = null;
+        const signal = detailController?.signal;
+        try {
+            const result = await api.rateChatMessage(conversationId, item.id,
+                item.feedback_rating === rating ? 0 : rating, signal);
+            if (alive && selectedId.value === conversationId) {
+                const current = detail.value?.messages.find(message => message.id === item.id);
+                if (current) current.feedback_rating = result.rating;
+            }
+        } catch (failure) {
+            if (alive && !signal?.aborted && selectedId.value === conversationId) error.value = failure;
+        } finally {
+            feedbackBusy.value = false;
+        }
+    }
+
     async function copyMessage(id: string, content: string) {
         try {
             if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(content);
@@ -436,6 +457,12 @@ export const ChatPage = defineComponent(() => {
                                 <div class="chat-message-actions">
                                     {!!item.content && <button type="button" class="chat-icon" title={copiedId.value === item.id ? '已复制' : '复制消息'} aria-label={copiedId.value === item.id ? '已复制消息' : '复制消息'} onClick={() => void copyMessage(item.id, item.content)}>{copiedId.value === item.id ? <Check size={15} /> : <Copy size={15} />}</button>}
                                     {item.role === 'assistant' && item.id === detail.value?.messages.at(-1)?.id && <button type="button" class="chat-icon" title="重新生成回答" aria-label="重新生成回答" disabled={!!activeRun.value || !selectedModel.value || pending.value || !!uncertain.value} onClick={() => openDialog('regenerate')}><RotateCcw size={15} /></button>}
+                                    {detail.value?.feedback_enabled && item.role === 'assistant' && item.status === 'succeeded' && <>
+                                        <button type="button" class="chat-text-action" aria-pressed={item.feedback_rating === 1}
+                                            disabled={feedbackBusy.value} onClick={() => void rateAnswer(item, 1)}>{item.feedback_rating === 1 ? '已标为有帮助' : '有帮助'}</button>
+                                        <button type="button" class="chat-text-action" aria-pressed={item.feedback_rating === 2}
+                                            disabled={feedbackBusy.value} onClick={() => void rateAnswer(item, 2)}>{item.feedback_rating === 2 ? '已标为无帮助' : '无帮助'}</button>
+                                    </>}
                                     {item.role === 'assistant' && <button type="button" class="chat-text-action" onClick={() => void showUsage(item.run_id)}>用量详情</button>}
                                     {item.role === 'assistant' && <button type="button" class="chat-text-action" onClick={() => void showUsage(item.run_id, 'trace')}>调用链路</button>}
                                 </div>

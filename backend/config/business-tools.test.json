@@ -854,5 +854,64 @@
       "origin": "https://ams-test.uparcel.cn",
       "system": "OMS"
     }
+  },
+  {
+    "name": "wms_query_returns",
+    "title": "查询仓库退件",
+    "description": "按完整退件单号查询 WMS 退件管理记录。使用已绑定业务账号的货主和仓库权限，只读。每页20条，仅在用户指定页码时翻页。状态码按来源系统显示，不推断退件处置结果。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "return_no": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "完整退件单号"
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000,
+          "default": 1,
+          "description": "页码"
+        }
+      },
+      "required": [
+        "return_no"
+      ],
+      "additionalProperties": false
+    },
+    "origin": "https://wms-test.uparcel.cn",
+    "path": "/wms/returnM/manage/queryPageList",
+    "method": "POST",
+    "system": "AMS",
+    "business_system": "WMS",
+    "readonly_confirmed": true,
+    "pagination": true,
+    "parameters": {
+      "returnNoList": [
+        {
+          "$arg": "return_no"
+        }
+      ],
+      "hasImages": false
+    },
+    "query": {
+      "pageNum": {
+        "$arg": "page"
+      },
+      "pageSize": 20
+    },
+    "row_fields": [
+      "returnNo",
+      "ownerId",
+      "ownerName",
+      "warehouseId",
+      "warehouseName",
+      "optStatus",
+      "processType",
+      "processStatus",
+      "manageStatus"
+    ]
   }
 ]

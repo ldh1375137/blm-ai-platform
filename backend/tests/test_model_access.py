@@ -48,9 +48,9 @@ def application_payload(product_id=1, route_id=2, **changes):
 
 
 class AccessInputTests(unittest.TestCase):
-    def test_money_preserves_six_decimal_places(self):
-        body = ApplicationInput.model_validate(application_payload(requested_monthly_budget="0.000001"))
-        self.assertEqual(body.requested_monthly_budget, Decimal("0.000001"))
+    def test_budget_accepts_cent_precision(self):
+        body = ApplicationInput.model_validate(application_payload(requested_monthly_budget="0.01"))
+        self.assertEqual(body.requested_monthly_budget, Decimal("0.01"))
 
     def test_money_rejects_floating_point_input(self):
         with self.assertRaises(ValidationError):
@@ -62,7 +62,7 @@ class AccessInputTests(unittest.TestCase):
                 ApplicationInput.model_validate(application_payload(requested_monthly_budget=value))
 
     def test_money_rejects_precision_and_database_overflow(self):
-        for value in ("0.0000001", "1000000000000000000"):
+        for value in ("0.001", "1000000000000000000"):
             with self.subTest(value=value), self.assertRaises(ValidationError):
                 ApplicationInput.model_validate(application_payload(requested_monthly_budget=value))
 
@@ -86,8 +86,11 @@ class AccessInputTests(unittest.TestCase):
             DecisionInput.model_validate(dict(decision="reject", reason="审核", version=0,
                                              request_key=str(uuid4()), approved_monthly_budget="10"))
 
-    def test_blank_reasons_and_invalid_idempotency_keys_are_rejected(self):
-        for changes in ({"reason": "   "}, {"request_key": "not-a-uuid"}, {"currency": "EUR"}):
+    def test_optional_reason_and_invalid_idempotency_key_or_currency(self):
+        payload = application_payload()
+        del payload["reason"]
+        self.assertEqual(ApplicationInput.model_validate(payload).reason, "")
+        for changes in ({"request_key": "not-a-uuid"}, {"currency": "EUR"}):
             with self.subTest(changes=changes), self.assertRaises(ValidationError):
                 ApplicationInput.model_validate(application_payload(**changes))
 
@@ -308,6 +311,8 @@ class AccessMySQLFixture(unittest.IsolatedAsyncioTestCase):
 
 
 class AccessMySQLTests(AccessMySQLFixture):
+    fixture_permissions = {4: ["model:read", "model:publish", "model:subscription:review", "budget:manage"]}
+
     async def test_full_approval_persists_decision_grant_budget_and_audit(self):
         application = await self.submit()
         result = self.accept(await self.approve(application))
@@ -454,14 +459,16 @@ class AccessMySQLTests(AccessMySQLFixture):
                 self.accept(await self.approve(application), 409)
         self.assertEqual((await self.counts())[model_grant.name], 0)
 
-    async def test_currency_must_have_its_own_parent_budget(self):
-        application = await self.submit(currency="USD")
-        self.accept(await self.approve(application), 409)
+    async def test_application_must_use_platform_budget_currency(self):
+        result = self.accept(await self.request("POST", "/model-applications", body=self.apply_body(currency="USD")), 422)
+        self.assertEqual(result["error"]["code"], "budget_currency_mismatch")
+        self.assertEqual((await self.counts())[model_application.name], 0)
 
     async def test_approved_amount_cannot_exceed_requested_amount(self):
         application = await self.submit()
-        body = {**self.decision_body(application), "approved_monthly_budget": "100.000001"}
-        self.accept(await self.approve(application, body=body), 422)
+        body = {**self.decision_body(application), "approved_monthly_budget": "100.01"}
+        result = self.accept(await self.approve(application, body=body), 422)
+        self.assertEqual(result["error"]["code"], "approval_terms_exceeded")
         self.assertEqual((await self.counts())[model_grant.name], 0)
 
     async def test_approved_expiry_must_be_future_and_within_request(self):

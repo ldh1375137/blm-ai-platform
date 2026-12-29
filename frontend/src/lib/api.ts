@@ -158,6 +158,9 @@ export interface EmployeeKey {
     employee: { username: string; display_name: string; status: number; department_name: string } | null;
     created_at: string; last_used_at: string | null;
 }
+export interface ApplicationUsage {
+    app_id: string; attempts: number; settled: string; reserved: string; pending_attempts: number;
+}
 export interface UsageAttempt {
     user_name: string; product_name: string;
     id: string; user_id: string; department_id: string; product_id: string; route_id: string; request_key: string;
@@ -205,10 +208,11 @@ export interface ChatMessage {
     id: string; sequence: number; role: 'user' | 'assistant'; content: string; run_id: string;
     in_context: boolean; model: string; actual_model: string; status: string;
     fallback?: boolean;
+    feedback_rating?: 0 | 1 | 2;
     created_at: string;
     skill?: ChatSkill | null;
 }
-export interface ChatDetail extends ChatConversation { has_more: boolean; messages: ChatMessage[] }
+export interface ChatDetail extends ChatConversation { has_more: boolean; messages: ChatMessage[]; feedback_enabled?: boolean }
 export interface ChatRun {
     id: string; conversation_id: string; message_id: string; status: string; content: string;
     model: string; actual_model: string; cancel_requested: boolean; attempt_id: string | null;
@@ -332,6 +336,9 @@ export const api = {
     deleteChat: (id: string, version: number) => request<void>(`/api/v1/chat/conversations/${encodeURIComponent(id)}?version=${version}`, { method: 'DELETE' }),
     createChatRun: (id: string, body: ChatRunInput) => request<{ id: string; replayed: boolean }>(`/api/v1/chat/conversations/${encodeURIComponent(id)}/runs`, { method: 'POST', body: JSON.stringify(body) }),
     chatRun: (id: string, signal?: AbortSignal) => request<ChatRun>(`/api/v1/chat/runs/${encodeURIComponent(id)}`, { signal }),
+    rateChatMessage: (conversationId: string, messageId: string, rating: 0 | 1 | 2, signal?: AbortSignal) =>
+        request<{rating: 0 | 1 | 2}>(`/api/v1/chat/conversations/${encodeURIComponent(conversationId)}/messages/${encodeURIComponent(messageId)}/feedback`,
+            { method: 'PUT', body: JSON.stringify({ rating }), signal }),
     stopChatRun: (id: string) => request<void>(`/api/v1/chat/runs/${encodeURIComponent(id)}/stop`, { method: 'POST' }),
     keyTestContext: (model: string, signal?: AbortSignal) => request<KeyTestContext>(`/api/v1/virtual-key/test-context?model=${encodeURIComponent(model)}`, { signal }),
     async testVirtualKey(secret: string, model: string, maxTokens: number, idempotencyKey: string, signal: AbortSignal): Promise<KeyTestResult> {
@@ -364,6 +371,8 @@ export const api = {
         return request<Paged<EmployeeKey>>(`/api/v1/admin/virtual-keys?${params}`, { signal });
     },
     adminRevokeVirtualKey: (id: string, body: { version: number; reason: string }) => request<void>(`/api/v1/admin/virtual-keys/${encodeURIComponent(id)}/revoke`, { method: 'POST', body: JSON.stringify(body) }),
+    applicationUsage: (page: number, days: 7 | 30, currency: ModelCurrency, signal?: AbortSignal) =>
+        request<Paged<ApplicationUsage>>(`/api/v1/admin/model-usage/by-application?page=${page}&days=${days}&currency=${currency}`, { signal }),
     usageTrend: (scope: 'company' | 'department', days: 7 | 30, currency: ModelCurrency, signal?: AbortSignal) => request<UsageTrend>(`/api/v1/${scope === 'company' ? 'admin' : 'department'}/model-usage/trend?days=${days}&currency=${currency}`, { signal }),
     modelUsage: (scope: 'self' | 'company' | 'department', page: number, signal?: AbortSignal, days?: 7 | 30, currency?: ModelCurrency) => request<Paged<UsageAttempt>>(`/api/v1/${scope === 'company' ? 'admin/' : scope === 'department' ? 'department/' : ''}model-usage?page=${page}${days ? `&days=${days}&currency=${currency}` : ''}`, { signal }),
     reconcileUsage: (id: string, body: { version: number; cost_amount: string; reason: string }) => request<void>(`/api/v1/admin/model-usage/${encodeURIComponent(id)}/reconcile`, { method: 'POST', body: JSON.stringify(body) }),

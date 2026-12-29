@@ -14,6 +14,10 @@ interface Snapshot extends Run {
     events:{sequence:number;type:string;payload:Record<string,unknown>;created_at:string}[];
     answer?:string; costs?:{attempt_id:string;status:number;currency:number;cost:string;reserved:string;tokens:number}[];
 }
+interface VersionCosts {
+    tasks:number;succeeded:number;currencies:{currency:number;settled:string;pending:string;
+        pending_attempts:number;cost_per_success:string|null}[];
+}
 interface Version {id:string;version_no:number}
 interface Page<T> {items:T[];total:number}
 const states:Record<string,string> = {queued:'排队中',running:'执行中',succeeded:'已完成',failed:'失败',cancelled:'已取消',waiting_approval:'等待审批',waiting_external:'等待执行',reconciling:'结果核验中'};
@@ -25,6 +29,7 @@ export const AgentRuns = defineComponent((props:{agentId:string;onBusy:(busy:boo
     const auth=useAuth(), mode=ref<'list'|'submit'|'detail'|'cancel'|'reconcile'>('list');
     const page=ref(1), total=ref(0), status=ref(''), items=ref<Run[]>([]), loading=ref(false), busy=ref(false);
     const error=shallowRef<unknown>(null), detail=ref<Snapshot|null>(null);
+    const versionCosts=ref<VersionCosts|null>(null);
     const versions=ref<Version[]>([]), versionPage=ref(1), versionTotal=ref(0), versionId=ref('');
     const input=ref(''), submissionKey=ref(''), attempted=ref(false);
     let controller:AbortController|undefined, mutation:AbortController|undefined, source:EventSource|undefined;
@@ -61,10 +66,16 @@ export const AgentRuns = defineComponent((props:{agentId:string;onBusy:(busy:boo
         submissionKey.value=requestKey();attempted.value=false;await choices();
     }
     async function show(id:string) {
-        stopStream();mode.value='detail';detail.value=null;
+        stopStream();mode.value='detail';detail.value=null;versionCosts.value=null;
         await read(async signal=>{
             const value=await agentRead<Snapshot>(`${base}/${id}`,signal);
             if(!signal.aborted){detail.value=value;if(active(value))subscribe(id);}
+        });
+    }
+    async function showVersionCosts(versionId:string) {
+        await read(async signal=>{
+            const costs=await agentRead<VersionCosts>(`${base}/cost-summary?version_id=${encodeURIComponent(versionId)}`,signal);
+            if(!signal.aborted)versionCosts.value=costs;
         });
     }
     function subscribe(id:string) {
@@ -163,6 +174,16 @@ export const AgentRuns = defineComponent((props:{agentId:string;onBusy:(busy:boo
             </div>
             {loading.value?<p role="status">正在读取…</p>:detail.value&&<>
                 <p class="break-all">任务：{detail.value.id} · 版本：{detail.value.version_id}</p>
+                {props.formal&&<Button variant="secondary" onClick={()=>void showVersionCosts(detail.value!.version_id)}>查看此版本成本</Button>}
+                {versionCosts.value&&<section class="space-y-1">
+                    <h3>本人正式任务成本</h3>
+                    <p>任务 {versionCosts.value.tasks} 项，成功 {versionCosts.value.succeeded} 项</p>
+                    {versionCosts.value.currencies.map(row=><p key={row.currency}>
+                        {row.currency===1?'CNY':'USD'} 已结算 {row.settled} · 待核对预占 {row.pending}（{row.pending_attempts} 笔）
+                        {row.cost_per_success!==null&&` · 每项成功任务 ${row.cost_per_success}`}
+                    </p>)}
+                    {!versionCosts.value.currencies.length&&<p>暂无模型用量记录。</p>}
+                </section>}
                 <p role="status">状态：{detail.value.cancel_requested&&active(detail.value)?'取消处理中':states[detail.value.status]} · 截止：{shanghaiTime(detail.value.deadline_at)}</p>
                 {detail.value.cancel_requested&&active(detail.value)&&<p>已请求取消，等待 Worker 收尾；Worker 停止时将在恢复运行后处理。</p>}
                 {detail.value.error_code&&<p>结果代码：{detail.value.error_code}</p>}

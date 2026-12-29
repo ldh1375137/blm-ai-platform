@@ -958,6 +958,7 @@ test('Key rotation requires explicit confirmation and closes without issuing', a
     try {
         await navigate('/api-keys','访问密钥');
         const before=businessRequests.filter(v=>v.method==='POST').length;
+        await waitFor("[...document.querySelectorAll('button')].some(button=>button.textContent.trim()==='轮换个人 Key'&&!button.disabled)");
         await click('轮换个人 Key');
         await waitFor("!!document.querySelector('dialog input[name=valid_until]')");
         assert.equal(await evaluate("document.querySelector('dialog input[type=checkbox]').checked"),false);
@@ -1455,7 +1456,7 @@ test('Management acceptance: department and menu queries retain parents and rese
     directorySynced = false;
 });
 
-test('Welcome keeps six shortcuts and sidebar modules, pins home, and preserves Skill for Chat', async () => {
+test('Workbench keeps shortcuts, shows its sidebar entry and tab icon, and preserves Skill for Chat', async () => {
     const previousMenus = [...menus], previousAdmin = user.admin;
     signedIn = true; user.admin = false;
     menus.splice(0, menus.length, previousMenus.find(item => item.path === '/'),
@@ -1469,7 +1470,9 @@ test('Welcome keeps six shortcuts and sidebar modules, pins home, and preserves 
         await command('Page.navigate', {url:origin+'/?skill=801'});
         await waitFor("location.pathname==='/'&&document.body.innerText.includes('欢迎回来，测试员工')");
         assert.equal(await evaluate("document.querySelectorAll('.workspace-entry').length"),6);
-        assert.equal(await evaluate("!!document.querySelector('.app-sidebar a[href=\"/\"],.app-sidebar a[href=\"/chat\"]')"),false);
+        assert.equal(await evaluate("document.querySelector('.app-sidebar a[href=\"/\"]').textContent.trim()"),'工作台');
+        assert.equal(await evaluate("!!document.querySelector('.app-sidebar a[href=\"/chat\"]')"),false);
+        assert.equal(await evaluate("!!document.querySelector('.app-tab a[href=\"/\"] svg.app-tab-icon')"),true);
         assert.deepEqual(await evaluate("[...document.querySelectorAll('.app-menu-group-title')].map(el=>el.textContent.trim())"),['系统管理','集成管理','Agent管理','MCP 管理','Skill管理']);
         assert.equal(await evaluate("document.querySelectorAll('.app-tab a[href=\"/\"]').length"),1);
         assert.equal(await evaluate("document.querySelector('.app-tab a[href=\"/\"]').parentElement.querySelector('button')===null"),true);

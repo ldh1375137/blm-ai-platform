@@ -47,7 +47,7 @@ class MySQLCheckpointSaver(BaseCheckpointSaver[int]):
         return self.serde.loads_typed((value["kind"], base64.b64decode(value["data"], validate=True)))
 
     async def owned(self, db):
-        if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {"20261228_0031", "20261228_0032"}:
+        if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {"20261228_0031", "20261228_0032", "20261229_0033"}:
             raise AppError(503, "agent_checkpoint_migration_required", "检查点需先完成0031迁移")
         return await self.store._owned(db, self.lease)
 

@@ -32,6 +32,16 @@ message = sa.Table(
 )
 sa.UniqueConstraint(message.c.tenant_id, message.c.conversation_id, message.c.sequence, name="uq_chat_message_sequence")
 
+feedback = sa.Table(
+    "od_chat_feedback", metadata,
+    sa.Column("message_id", sa.BigInteger, primary_key=True, comment="回答消息ID"),
+    column("owner_user_id", sa.BigInteger, "反馈人ID"),
+    column("tenant_id", sa.BigInteger, "租户ID"),
+    column("rating", sa.Integer, "反馈：1=有帮助/2=无帮助/0=撤回"),
+    sa.Column("modify_date", sa.DateTime, nullable=False, server_default=sa.text("CURRENT_TIMESTAMP"), comment="反馈更新时间UTC"),
+    comment="会话回答反馈表",
+)
+
 run = sa.Table(
     "od_chat_run", metadata, identity(),
     column("conversation_id", sa.BigInteger, "会话ID"),

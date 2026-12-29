@@ -429,8 +429,23 @@ class ResourceInput(BaseModel):
     code: str = Field(min_length=3,max_length=64,pattern=r"^[a-z][a-z0-9_-]*$")
 
 
+class ApplicationInput(ResourceInput):
+    purpose: str = Field(default="", max_length=300)
+
+
+class ApplicationEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    version: int = Field(ge=0)
+    name: str = Field(min_length=1, max_length=100)
+    purpose: str = Field(default="", max_length=300)
+
+
+def application_resources(actor):
+    return sa.and_(active(resource), resource.c.environment == actor.environment, resource.c.resource_type == "app")
+
+
 @router.post("/applications", summary="创建应用，创建者只获得查看编辑动作")
-async def create_application(body:ResourceInput,actor:CurrentAccount,db:Database,request:Request):
+async def create_application(body:ApplicationInput,actor:CurrentAccount,db:Database,request:Request):
     await lock_admin(db,actor)
     require_capability(actor,"app:create")
     ident=secrets.randbelow(2**63-1)+1
@@ -438,7 +453,8 @@ async def create_application(body:ResourceInput,actor:CurrentAccount,db:Database
     await db.execute(client_application.insert().values(id=ident,name=body.name,code=body.code,
         responsible_user_id=actor.id,department_id=actor.department_id,status=1,**author(actor)))
     await db.execute(resource.insert().values(id=secrets.randbelow(2**63-1)+1,resource_type="app",resource_id=ident,
-        environment=env,name=body.name,responsible_user_id=actor.id,status=1,**author(actor)))
+        environment=env,name=body.name,responsible_user_id=actor.id,status=1,
+        configuration={"purpose": body.purpose.strip()},**author(actor)))
     for action in ("view","edit"):
         await db.execute(resource_access.insert().values(id=secrets.randbelow(2**63-1)+1,subject_type=1,subject_id=actor.id,
             resource_type="app",resource_id=ident,environment=env,action=action,valid_until=datetime(2999,1,1),status=1,reason="creator",**author(actor)))
@@ -461,7 +477,39 @@ async def applications(actor:CurrentAccount,db:Database,page:int=Query(1,ge=1),q
     cond=[active(client_application),client_application.c.id.in_(ids)]
     if query.strip():cond.append(client_application.c.name.startswith(query.strip(),autoescape=True))
     rows=(await db.execute(sa.select(client_application).where(*cond).order_by(client_application.c.id.desc()).offset((page-1)*20).limit(20))).mappings().all()
-    return {"items":[dict(id=str(r["id"]),name=r["name"],code=r["code"],status=r["status"],version=r["lock_version"]) for r in rows],"total":await db.scalar(sa.select(sa.func.count()).select_from(client_application).where(*cond))}
+    configs = {}
+    if rows:
+        configs = dict((await db.execute(sa.select(resource.c.resource_id, resource.c.configuration).where(
+            application_resources(actor),
+            resource.c.resource_id.in_([row["id"] for row in rows])))).all())
+    return {"items": [dict(id=str(row["id"]), name=row["name"], code=row["code"], status=row["status"],
+        version=row["lock_version"], responsible_user_id=str(row["responsible_user_id"]),
+        department_id=str(row["department_id"]), purpose=(configs.get(row["id"]) or {}).get("purpose", ""))
+        for row in rows], "total": await db.scalar(sa.select(sa.func.count()).select_from(client_application).where(*cond))}
+
+
+@router.post("/applications/{app_id}/profile", summary="应用维护人更新名称和用途")
+async def edit_application(app_id: int, body: ApplicationEdit, actor: CurrentAccount, db: Database):
+    await lock_admin(db, actor)
+    require_capability(actor, "app:edit")
+    require_resource(actor, "app", app_id, "edit")
+    row = (await db.execute(sa.select(client_application).where(
+        active(client_application), client_application.c.id == app_id).with_for_update())).mappings().one_or_none()
+    if not row or row["lock_version"] != body.version:
+        raise AppError(409, "app_changed", "应用已变化，请刷新后重试")
+    metadata = (await db.execute(sa.select(resource).where(
+        application_resources(actor), resource.c.resource_id == app_id).with_for_update())).mappings().one_or_none()
+    if not metadata:
+        raise AppError(404, "app_resource_missing", "当前环境没有登记此应用")
+    config = {**(metadata["configuration"] or {}), "purpose": body.purpose}
+    await db.execute(client_application.update().where(client_application.c.id == app_id).values(
+        name=body.name, lock_version=body.version + 1))
+    await db.execute(resource.update().where(resource.c.id == metadata["id"]).values(
+        name=body.name, configuration=config))
+    await log(db, actor, "app:profile", app_id, {"name": body.name, "purpose_changed":
+        (metadata["configuration"] or {}).get("purpose", "") != body.purpose})
+    await db.commit()
+    return {"version": body.version + 1}
 
 
 class StatusInput(BaseModel):

@@ -10,6 +10,7 @@ import sqlalchemy as sa
 from blm_ai_platform.platform_gateway.access import Database, Employee, Page, PathId, author, common_filter, iso_date, modification
 from blm_ai_platform.platform_gateway.agent_delivery_models import eval_suite, evaluation, operation
 from blm_ai_platform.platform_gateway.agent_models import agent, agent_version
+from blm_ai_platform.platform_gateway.agent_policy import verify_readonly_snapshot
 from blm_ai_platform.platform_gateway.agent_runtime_models import agent_run
 from blm_ai_platform.platform_gateway.agent_schemas import AgentSchema
 from blm_ai_platform.platform_gateway.agents import canonical_hash, definition, enabled, record_audit
@@ -122,8 +123,7 @@ async def evaluate(agent_id: PathId, body: EvaluationInput, actor: Employee, db:
         eval_suite.c.id == row["eval_suite_id"], eval_suite.c.agent_id == agent_id))).mappings().one_or_none()
     if not version or not suite or not suite["cases"] or suite["policy_version"] != POLICY_VERSION:
         raise AppError(409, "agent_eval_prerequisite", "候选或当前必测集尚未准备")
-    if version["artifact"].get("graph", {}).get("template") != "readonly-tools-v1" or version["artifact"]["graph"].get("writes_enabled") is not False:
-        raise AppError(409, "agent_eval_template_unsupported", "仅支持固定只读模板评测")
+    verify_readonly_snapshot(version)
     previous = (await db.execute(sa.select(evaluation).where(common_filter(evaluation),
         evaluation.c.executor_user_id == int(actor.id), evaluation.c.request_key == body.request_key))).mappings().one_or_none()
     if previous:
@@ -170,8 +170,9 @@ async def publish(agent_id: PathId, body: ReleaseInput, actor: Employee, db: Dat
         agent_version.c.id == int(body.version_id), agent_version.c.agent_id == agent_id))).mappings().one_or_none()
     suite = (await db.execute(sa.select(eval_suite).where(common_filter(eval_suite), eval_suite.c.id == row["eval_suite_id"],
         eval_suite.c.agent_id == agent_id))).mappings().one_or_none()
-    if not version or not suite or canonical_hash(version["artifact"]) != version["artifact_hash"]:
+    if not version or not suite:
         raise AppError(409, "agent_release_gate_failed", "发布产物或评测集不存在")
+    verify_readonly_snapshot(version)
     now = await clock(db)
     query = sa.select(evaluation).where(common_filter(evaluation), evaluation.c.agent_id == agent_id,
         evaluation.c.version_id == version["id"])
@@ -185,6 +186,10 @@ async def publish(agent_id: PathId, body: ReleaseInput, actor: Employee, db: Dat
     proof = (await db.execute(query.order_by(evaluation.c.id.desc()).limit(1))).mappings().one_or_none()
     require_gate(proof, artifact_hash=version["artifact_hash"], suite_id=suite["id"], suite_hash=suite["suite_hash"],
         environment=actor.environment, now=now)
+    expected_names = [case["name"] for case in suite["cases"]]
+    result_names = [case.get("name") for case in proof["results"]["cases"]]
+    if result_names != expected_names:
+        raise AppError(409, "agent_release_gate_failed", "评测报告未完整覆盖当前用例集")
     executor = await request.app.state.internal_client.get_key_principal(proof["executor_user_id"])
     require_capability(executor, "agent:run")
     require_capability(executor, "model:invoke")
@@ -240,12 +245,14 @@ async def process_evaluations(request, *, limit=10):
                 await db.execute(evaluation.update().where(evaluation.c.id == ident).values(status=3,
                     results={**results, "error_code": "agent_evaluation_expired"}))
                 continue
-            actor = await request.app.state.internal_client.get_key_principal(item["executor_user_id"])
             try:
+                actor = await request.app.state.internal_client.get_key_principal(item["executor_user_id"])
                 authorize(actor, item["agent_id"])
                 require_capability(actor, "agent:run")
                 require_resource(actor, "agent", item["agent_id"], "run")
             except AppError as error:
+                if error.status_code >= 500:
+                    raise
                 await db.execute(evaluation.update().where(evaluation.c.id == ident).values(status=3,
                     results={**results, "error_code": error.code}))
                 continue
@@ -267,9 +274,17 @@ async def process_evaluations(request, *, limit=10):
                     and not call["output"]["more"]]
                 tools = sorted(call["function"]["name"] for value in calls if value["kind"] == "model" and value["status"] == 2
                     for call in value["output"]["calls"])
-                result["passed"] = (run["status"] == 4 and run["error_code"] == case["expected_error"] if case["expected_error"]
-                    else run["status"] == 3 and bool(answers) and case["expected_text"] in answers[-1]) and tools == sorted(case["expected_tools"])
-                result["error_code"] = run["error_code"]
+                expected_tools = sorted(case["expected_tools"])
+                outcome_matches = (
+                    run["status"] == 4 and run["error_code"] == case["expected_error"] if case["expected_error"]
+                    else run["status"] == 3 and bool(answers) and case["expected_text"] in answers[-1]
+                )
+                result.update(passed=outcome_matches and tools == expected_tools, error_code=run["error_code"])
+                if not result["passed"]:
+                    result["assertions"] = {
+                        "outcome_matches": outcome_matches, "expected_error": case["expected_error"],
+                        "expected_tools": expected_tools, "actual_tools": tools,
+                    }
                 break
             status = 2 if all(case.get("passed") is True for case in cases) else 3 if any(case.get("passed") is False for case in cases) else 1
             await db.execute(evaluation.update().where(evaluation.c.id == ident).values(status=status,

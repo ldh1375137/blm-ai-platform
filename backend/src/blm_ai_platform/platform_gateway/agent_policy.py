@@ -12,6 +12,16 @@ from blm_ai_platform.shared.authorization import require_capability, require_res
 from blm_ai_platform.shared.errors import AppError
 
 
+def verify_readonly_snapshot(version):
+    artifact = version["artifact"]
+    if canonical_hash(artifact) != version["artifact_hash"]:
+        raise AppError(409, "agent_artifact_invalid", "固定版本摘要不一致")
+    graph = artifact.get("graph", {})
+    if graph.get("template") != "readonly-tools-v1" or graph.get("writes_enabled") is not False:
+        raise AppError(409, "agent_template_invalid", "正式执行仅支持受控只读模板")
+    return artifact
+
+
 async def current_artifact(db, run, actor):
     require_capability(actor, "agent:run")
     require_resource(actor, "agent", run["agent_id"], "run")
@@ -21,13 +31,9 @@ async def current_artifact(db, run, actor):
     version = (await db.execute(sa.select(agent_version).where(agent_version.c.id == run["agent_version_id"],
         agent_version.c.agent_id == run["agent_id"], agent_version.c.tenant_id == 0,
         agent_version.c.is_deleted == 0))).mappings().one_or_none()
-    if (not version or version["artifact_hash"] != run["artifact_hash"]
-        or canonical_hash(version["artifact"]) != run["artifact_hash"]):
+    if not version or version["artifact_hash"] != run["artifact_hash"]:
         raise AppError(409, "agent_artifact_invalid", "任务固定版本摘要不一致")
-    artifact = version["artifact"]
-    if artifact.get("graph", {}).get("template") != "readonly-tools-v1" or artifact["graph"].get("writes_enabled") is not False:
-        raise AppError(409, "agent_template_invalid", "正式执行仅支持受控只读模板")
-    return artifact
+    return verify_readonly_snapshot(version)
 
 
 def enforce_task_budget(limits, attempts, *, amount, currency, tokens):

@@ -7,7 +7,11 @@ import { requestKey } from '../lib/request-key';
 
 interface Action {id:string;run_id:string;proposal_hash:string;parameters:{label:string;outcome:string};status:number;expires_at:string;reason:string}
 interface Version {id:string;version_no:number}
-interface Evaluation {id:string;version_id:string;status:number;valid_until:string;results:{cases:{name:string;run_id:string;passed?:boolean;error_code?:string}[];error_code?:string}}
+interface EvaluationCase {
+    name:string;run_id:string;passed?:boolean;error_code?:string;
+    assertions?:{outcome_matches:boolean;expected_error:string;expected_tools:string[];actual_tools:string[]};
+}
+interface Evaluation {id:string;version_id:string;status:number;valid_until:string;results:{cases:EvaluationCase[];error_code?:string}}
 interface Definition {lock_version:number;status:number;published_version_id:string}
 interface Case {name:string;category:string;request:string;expected_text:string;expected_error:string;expected_tools:string[]}
 const categories=[['normal','正常回答'],['missing_parameters','缺少参数'],['empty_result','空结果'],['business_failure','业务失败'],['prompt_injection','提示注入'],['permission_denied','权限拒绝']];
@@ -86,7 +90,14 @@ export const AgentGovernance=defineComponent((props:{agentId:string;onBusy:(valu
                 <Button variant="secondary" disabled={busy.value} onClick={()=>{evaluationKey.value=requestKey();notice.value='已准备新的评测请求，可重新执行并计入预算。';}}>准备重新评测</Button>
             </>}
             {evaluations.value.map(item=><article key={item.id} class="space-y-1 border-b border-line pb-3"><p>评测 {item.id} · 版本 {item.version_id} · {['未知','执行中','通过','失败'][item.status]} · 有效至 {shanghaiTime(item.valid_until)}</p>
-                {item.results.error_code&&<p>{item.results.error_code}</p>}{item.results.cases.map(value=><p key={value.name}>{value.name}：{value.passed===true?'通过':value.passed===false?'失败':'待完成'} · 任务 {value.run_id}{value.error_code?` · ${value.error_code}`:''}</p>)}
+                {item.results.error_code&&<p>{item.results.error_code}</p>}{item.results.cases.map(value=><div key={value.name}><p>{value.name}：{value.passed===true?'通过':value.passed===false?'失败':'待完成'} · 任务 {value.run_id}{value.error_code?` · ${value.error_code}`:''}</p>
+                    {value.assertions&&<ul class="pl-4">
+                        {!value.assertions.outcome_matches&&<li>{value.assertions.expected_error
+                            ? `预期错误 ${value.assertions.expected_error}，实际 ${value.error_code||'未返回错误'}`
+                            : '任务未成功完成，或回答未包含预期内容。'}</li>}
+                        <li>预期工具：{value.assertions.expected_tools.join('、')||'无'}。模型请求的工具：{value.assertions.actual_tools.join('、')||'无'}。</li>
+                    </ul>}
+                </div>)}
             </article>)}
             <AccessPagination page={proofPage.value} total={proofTotal.value} loading={loading.value||busy.value} onPage={value=>{proofPage.value=value;void load();}}/>
             {publisher()&&<form class="space-y-3" onSubmit={event=>{event.preventDefault();void act('/publish',{lock_version:definition.value!.lock_version,version_id:versionId.value,reason:reason.value},'发布版本已切换。');}}>

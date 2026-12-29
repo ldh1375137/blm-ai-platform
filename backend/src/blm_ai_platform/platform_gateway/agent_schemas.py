@@ -3,7 +3,7 @@
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 ObjectId = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,18}$")]
 ToolName = Annotated[str, Field(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}$")]
@@ -34,13 +34,27 @@ class AgentLimits(AgentSchema):
         return self
 
 
+class AgentDraftLimits(AgentLimits):
+    max_model_calls: int | None = Field(default=None, ge=1, le=8)
+    max_tool_calls: int | None = Field(default=None, ge=0, le=20)
+    parallel_reads: int | None = Field(default=None, ge=1, le=2)
+    currency: Literal[1, 2] | None = None
+
+
 class AgentDraft(AgentSchema):
     template: Literal["readonly-tools-v1"] = "readonly-tools-v1"
     instructions: str = Field(default="", max_length=8000)
     model_product_id: str = Field(default="0", pattern=r"^(0|[1-9][0-9]{0,18})$")
     skill_version_ids: list[ObjectId] = Field(default_factory=list, max_length=20)
     tools: list[ToolName] = Field(default_factory=list, max_length=20)
-    limits: AgentLimits = Field(default_factory=AgentLimits)
+    limits: AgentDraftLimits = Field(default_factory=AgentDraftLimits)
+
+    @field_validator("limits", mode="before")
+    @classmethod
+    def accept_explicit_limits(cls, value):
+        if isinstance(value, AgentLimits) and not isinstance(value, AgentDraftLimits):
+            return value.model_dump()
+        return value
 
     @model_validator(mode="after")
     def unique_references(self):

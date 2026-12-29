@@ -50,7 +50,7 @@ async def access(request, db, actor, agent_id, *, execute=False):
             raise AppError(503, "agent_runtime_disabled", "正式Agent任务尚未启用")
         require_capability(actor, "agent:run")
         require_resource(actor, "agent", agent_id, "run")
-    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) != "20261228_0032":
+    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {"20261228_0032", "20261229_0033"}:
         raise AppError(503, "agent_delivery_migration_required", "正式Agent需完成0032迁移与授权")
     return await definition(db, agent_id)
 
@@ -162,6 +162,29 @@ async def metrics(agent_id: PathId, actor: Employee, db: Database, request: Requ
         agent_run.c.error_code.in_(["agent_task_limit", "agent_tool_limit", "monthly_budget_exceeded", "budget_not_configured"])))
     return dict(status_counts={STATES[status]: count for status, count in counts}, expired_leases=expired,
         budget_blocks=blocked, operations=[dict(kind=kind, count=count, average_ms=int(duration or 0)) for kind, count, duration in costs])
+
+
+@router.get("/cost-summary", summary="汇总本人指定版本正式任务的成本")
+async def version_cost_summary(agent_id: PathId, version_id: PathId, actor: Employee, db: Database, request: Request):
+    await access(request, db, actor, agent_id)
+    scope = sa.and_(owned(actor, agent_id), agent_run.c.agent_version_id == version_id)
+    tasks, succeeded = (await db.execute(sa.select(sa.func.count(),
+        sa.func.count(sa.case((agent_run.c.status == 3, 1)))).where(scope))).one()
+    attempts = sa.select(operation.c.attempt_id).join(agent_run, agent_run.c.id == operation.c.run_id).where(
+        scope, common_filter(operation), operation.c.attempt_id > 0).distinct()
+    settled = usage_attempt.c.status.in_([2, 3])
+    pending = usage_attempt.c.status == 1
+    rows = (await db.execute(sa.select(usage_attempt.c.currency,
+        sa.func.sum(sa.case((settled, usage_attempt.c.cost_amount), else_=0)).label("settled"),
+        sa.func.sum(sa.case((pending, usage_attempt.c.reserved_amount), else_=0)).label("pending"),
+        sa.func.count(sa.case((pending, 1))).label("pending_attempts"),
+    ).where(common_filter(usage_attempt), usage_attempt.c.user_id == int(actor.id),
+        usage_attempt.c.id.in_(attempts)).group_by(usage_attempt.c.currency))).mappings().all()
+    return dict(version_id=str(version_id), tasks=tasks, succeeded=succeeded, currencies=[
+        dict(currency=row["currency"], settled=str(row["settled"]), pending=str(row["pending"]),
+            pending_attempts=row["pending_attempts"],
+            cost_per_success=str(round(row["settled"] / succeeded, 6)) if succeeded else None)
+        for row in rows])
 
 
 @router.post("/{run_id}/reconcile", summary="费用已核对后关闭未知结果任务，不重发模型或工具")
