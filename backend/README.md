@@ -783,7 +783,7 @@ ID使用字符串传输，避免随机63位整数在浏览器丢失精度。部�
 ```powershell
 # backend；BLM_ACCESS_TEST_MYSQL使用随机隔离库管理配置，PYTHONPATH=tests;src
 .\.venv\Scripts\python.exe -X utf8 -B -m unittest test_system_management test_feishu_auth test_feishu_qr test_feishu_directory test_logical_relations test_department_membership_migration test_storage -q
-# frontend；使用本机Node24运行以下入口
+# web；使用本机Node24运行以下入口
 node node_modules/typescript/bin/tsc --noEmit
 node node_modules/vite/bin/vite.js build
 node --test --test-concurrency=1 tests/vue-runtime.test.mjs
@@ -807,7 +807,7 @@ node --test --test-concurrency=1 tests/vue-runtime.test.mjs
 - 员工Key查询 `/v1/models` 返回200，仅列出该获批逻辑模型；非流式 `/v1/chat/completions` 真实调用1次返回200及 `OK`，输入8、输出1、合计9 Token。
 - 调用编号 `8622578850026338543` 已结算，原始预占0.100000 CNY，估算成本0.000024 CNY。只读数据库核对该员工仅1条调用记录；公司、主部门、员工、员工模型四层预算各记录相同成本，剩余预占均为0，不将四层相加。
 - 重复同一Idempotency-Key返回409 `invocation_already_recorded`，没有新增调用记录；无效Key读取模型返回401 `invalid_virtual_key`。本轮未覆盖预算不足、撤权、停用员工或厂商异常；未核对厂商账单，估算成本不能作为真实扣费凭证。未验收流式、Responses或真实客户端兼容。
-- 修复局域网HTTP页面缺少 `crypto.randomUUID` 导致申请命令失败的问题，申请、审批、Key页面共用安全随机UUID兼容函数。修复后上述三条真实页面流程均完成。`frontend` 执行 `node --test tests/request-key.test.mjs`，2通过、0失败，并纳入npm test入口；本轮未重新执行前端构建或全量测试。
+- 修复局域网HTTP页面缺少 `crypto.randomUUID` 导致申请命令失败的问题，申请、审批、Key页面共用安全随机UUID兼容函数。修复后上述三条真实页面流程均完成。`web` 执行 `node --test tests/request-key.test.mjs`，2通过、0失败，并纳入npm test入口；本轮未重新执行前端构建或全量测试。
 - 临时同源调用页面不保存Key，验收后清空输入并删除页面文件。验收模型、预算、授权及用量历史保留；未提交、推送、部署或追加真实模型调用。
 
 ### 工作台与导航入口

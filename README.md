@@ -21,7 +21,7 @@ Chat 和固定模板 Agent 通过 MCP 调用已授权的业务 API，按用户�
 
 ```text
 blm-ai-platform/
-├── frontend/                     # 管理界面与 Chat
+├── web/                     # 管理界面与 Chat
 ├── backend/
 │   ├── src/blm_ai_platform/
 │   │   ├── platform_gateway/     # 模型、预算、Chat、Skill 与 Agent API
@@ -67,5 +67,5 @@ Agent 功能默认关闭，按环境启用；正式执行限于受控只读模�
 
 - [AI 中台技术方案](技术方案.md) · 整体架构、接入治理、运行发布、三个应用及建设规划。
 - [核心业务时序图分析](核心业务时序图分析.md)：业务流程、权限、事务及异常处理。
-- [前端说明](frontend/README.md)：页面、交互与开发说明。
+- [前端说明](web/README.md)：页面、交互与开发说明。
 - [后端说明](backend/README.md)：服务启动、配置、接口与维护说明。
