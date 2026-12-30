@@ -1,15 +1,12 @@
+import { dictionaryLabel } from '../lib/dictionaries';
 import { defineComponent } from 'vue';
 import { Badge, Button } from './ui';
 import type { ModelRoute } from '../lib/api';
-export const accessStatusNames: Record<string, string> = {
-    pending: '待审批', approved: '审批通过', rejected: '已驳回', cancelled: '已撤回',
-    active: '授权有效', revoked: '已撤销', expired: '已过期', suspended: '已暂停',
-};
 
 export const AccessStatus = defineComponent((props: { status: string }) => {
 
     return () => {
-        return <Badge tone={props.status === 'approved' || props.status === 'active' ? 'success' : props.status === 'pending' || props.status === 'suspended' ? 'warning' : 'neutral'}>{accessStatusNames[props.status] ?? props.status}</Badge>;
+        return <Badge tone={props.status === 'approved' || props.status === 'active' ? 'success' : props.status === 'pending' || props.status === 'suspended' ? 'warning' : 'neutral'}>{dictionaryLabel(['pending', 'approved', 'rejected', 'cancelled'].includes(props.status) ? 'model_application' : 'model_grant', props.status)}</Badge>;
     };
 }, { name: 'AccessStatus', inheritAttrs: false, props: ['status'] });
 export function shanghaiTime(value: string) {

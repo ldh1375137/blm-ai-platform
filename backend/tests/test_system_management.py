@@ -330,6 +330,12 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
             for statement in statements:
                 await connection.execute(sa.text(statement))
             self.assertEqual(await connection.scalar(sa.select(sa.func.count()).select_from(role_menu)), count)
+            merge = (Path(__file__).resolve().parents[1] / 'sql' / '20261230_skill_menu_merge.sql').read_text(encoding='utf-8')
+            await connection.execute(role_menu.update().where(role_menu.c.role_id == 1, role_menu.c.menu_id == 106).values(is_deleted=1))
+            for _ in range(2):
+                for statement in merge.split('START TRANSACTION;')[1].split('COMMIT;')[0].split(';'):
+                    if statement.strip():
+                        await connection.execute(sa.text(statement))
         paths = {row['path'] for row in self.accept(await self.request('GET', '/system/navigation', 'employee'))}
         self.assertFalse({'/skills', '/agents', '/agents/tasks', '/agents/releases'} & paths)
         async with self.root_engine.begin() as connection:
@@ -338,7 +344,9 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         await self.login('employee')
         rows = self.accept(await self.request('GET', '/system/navigation', 'employee'))
         by_id = {int(row['id']): row for row in rows}
-        for parent, children in ((90, (106, 901, 902)), (100, (107, 1001, 1002))):
+        self.assertNotIn(901, by_id)
+        self.assertNotIn(902, by_id)
+        for parent, children in ((90, (106,)), (100, (107, 1001, 1002))):
             self.assertEqual(int(by_id[parent]['parent_id']), 0)
             self.assertTrue(all(int(by_id[child]['parent_id']) == parent for child in children))
         self.accept(await self.request('GET', '/system/menus', 'employee'), 403)

@@ -141,6 +141,8 @@ async def navigation(account: CurrentAccount, session: Database):
             continue
         if row["kind"] != 2 or (not account.admin and row["id"] not in granted and row["path"] not in ("/permissions", "/")):
             continue
+        if row["path"] == "/skills/audits" and not capable(account, "log:metadata:read"):
+            continue
         permission = ROUTES.get(row["path"])
         if permission is None or (permission and not capable(account, permission)):
             continue

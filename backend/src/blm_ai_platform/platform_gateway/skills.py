@@ -112,18 +112,26 @@ async def available(actor: Employee, db: Database, page: Page = 1,
     return dict(items=rows, total=total, page=page, page_size=20)
 
 
+def draft_changed(row, snapshot):
+    return any(row[field] != snapshot.get(field) for field in SkillInput.model_fields)
+
+
 @router.get("", summary="管理员分页查看Skill草稿及发布状态")
 async def management(actor: Employee, db: Database, page: Page = 1,
     query: Annotated[str, Query(max_length=100)] = ""):
     require_capability(actor, "skill:read")
     conditions = [common_filter(skill)]
     if query.strip():
-        conditions.append(skill.c.name.startswith(query.strip(), autoescape=True))
+        conditions.append(skill.c.name.contains(query.strip(), autoescape=True))
     total = await db.scalar(sa.select(sa.func.count()).select_from(skill).where(*conditions))
-    rows = (await db.execute(sa.select(skill).where(*conditions).order_by(skill.c.id.desc())
+    rows = (await db.execute(sa.select(skill, skill_version.c.snapshot).select_from(skill.outerjoin(
+        skill_version, sa.and_(skill_version.c.id == skill.c.published_version_id,
+            skill_version.c.skill_id == skill.c.id, common_filter(skill_version))))
+        .where(*conditions).order_by(skill.c.id.desc())
         .offset((page - 1) * 20).limit(20))).mappings().all()
     return dict(items=[dict(id=str(row["id"]), code=row["code"], name=row["name"], description=row["description"],
         status=row["status"], version=row["lock_version"], published_version=row["version_number"],
+        pending=row["status"] == 1 and draft_changed(row, row["snapshot"] or {}),
         updated_at=iso_date(row["modify_date"])) for row in rows], total=total, page=page, page_size=20)
 
 
@@ -133,18 +141,38 @@ async def available_detail(skill_id: PathId, actor: Employee, db: Database):
 
 
 @router.post("", summary="管理员创建Skill草稿", status_code=201)
-async def create(body: SkillInput, actor: Employee, db: Database, request: Request):
+async def create(body: SkillInput, actor: Employee, db: Database, request: Request, publish_now: bool = False):
     require_capability(actor, "skill:edit")
+    if publish_now:
+        require_capability(actor, "skill:publish")
     await check_tools(request, db, body.tools)
     skill_id = identifier()
     await db.execute(skill.insert().values(id=skill_id, **body.model_dump(), **author(actor)))
     await record_audit(db, request, actor, skill_id, "skill:create", dict(
         changes={key: dict(before=None, after=value) for key, value in body.model_dump().items()}))
+    if publish_now:
+        await publish_version(db, request, actor, skill_id, body, status=0, previous=0)
     await db.commit()
     return dict(id=str(skill_id))
 
 
-@router.get("/{skill_id}", summary="管理员查看草稿和角色授权")
+@router.get("/audits", summary="按可见范围查询全部Skill操作日志")
+async def all_audits(actor: Employee, db: Database, page: Page = 1,
+    request_id: Annotated[str, Query(max_length=100)] = "", action: Annotated[str, Query(max_length=100)] = "",
+    query: Annotated[str, Query(max_length=100)] = ""):
+    require_capability(actor, "skill:read")
+    require_capability(actor, "log:metadata:read")
+    conditions = []
+    if request_id.strip():
+        conditions.append(skill_audit.c.request_id == request_id.strip())
+    if action.strip():
+        conditions.append(skill_audit.c.action == action.strip())
+    if query.strip():
+        conditions.append(skill.c.name.contains(query.strip(), autoescape=True))
+    return await audit_page(db, actor, page, conditions)
+
+
+@router.get("/{skill_id}", summary="管理员查看草稿")
 async def detail(skill_id: PathId, actor: Employee, db: Database):
     require_capability(actor, "skill:read")
     row = await require_skill(db, skill_id)
@@ -154,8 +182,10 @@ async def detail(skill_id: PathId, actor: Employee, db: Database):
 
 
 @router.put("/{skill_id}", summary="管理员修改草稿，不改变已发布内容")
-async def edit(skill_id: PathId, body: SkillEditInput, actor: Employee, db: Database, request: Request):
+async def edit(skill_id: PathId, body: SkillEditInput, actor: Employee, db: Database, request: Request, publish_now: bool = False):
     require_capability(actor, "skill:edit")
+    if publish_now:
+        require_capability(actor, "skill:publish")
     await check_tools(request, db, body.tools)
     row = await require_skill(db, skill_id, version=body.version)
     if body.code != row["code"]:
@@ -165,8 +195,11 @@ async def edit(skill_id: PathId, body: SkillEditInput, actor: Employee, db: Data
     await record_audit(db, request, actor, skill_id, "skill:edit", dict(draft_version=body.version + 1,
         changes={key: dict(before=row[key], after=value) for key, value in body.model_dump(exclude={"version"}).items()
             if row[key] != value}))
+    if publish_now:
+        await publish_version(db, request, actor, skill_id, SkillInput.model_validate(body.model_dump(exclude={"version"})),
+                              status=row["status"], previous=row["version_number"])
     await db.commit()
-    return dict(version=body.version + 1)
+    return dict(version=body.version + (2 if publish_now else 1))
 
 
 @router.post("/{skill_id}/publish", summary="管理员发布不可变版本并启用Skill")
@@ -176,17 +209,26 @@ async def publish(skill_id: PathId, body: SkillVersionInput, actor: Employee, db
     await check_tools(request, db, row["tools"] or [])
     # 种子草稿和在线编辑遵循相同的内容约束
     content = SkillInput.model_validate({key: row[key] for key in SkillInput.model_fields})
-    version_id, number = identifier(), row["version_number"] + 1
+    await publish_version(db, request, actor, skill_id, content, status=row["status"], previous=row["version_number"])
+    await db.commit()
+    return dict(version=body.version + 1, published_version=row["version_number"] + 1)
+
+
+async def publish_version(db, request, actor, skill_id, content, *, status, previous):
+    if status == 1:
+        snapshot = await db.scalar(sa.select(skill_version.c.snapshot).where(common_filter(skill_version),
+            skill_version.c.skill_id == skill_id, skill_version.c.version == previous))
+        if snapshot and not draft_changed(content.model_dump(), snapshot):
+            raise AppError(409, "skill_unchanged", "内容与已发布版本一致，无需重复发布")
+    version_id, number = identifier(), previous + 1
     snapshot = dict(id=str(skill_id), version_id=str(version_id), version=number, **content.model_dump())
     await db.execute(skill_version.insert().values(id=version_id, skill_id=skill_id, version=number,
         snapshot=snapshot, **author(actor)))
     await db.execute(skill.update().where(skill.c.id == skill_id).values(status=1, published_version_id=version_id,
         version_number=number, **modification(actor)))
     await record_audit(db, request, actor, skill_id, "skill:publish", dict(version=number, version_id=str(version_id),
-        changes=dict(status=dict(before=row["status"], after=1),
-            published_version=dict(before=row["version_number"], after=number))))
-    await db.commit()
-    return dict(version=body.version + 1, published_version=number)
+        changes=dict(status=dict(before=status, after=1),
+            published_version=dict(before=previous, after=number))))
 
 
 @router.post("/{skill_id}/disable", summary="停用Skill，禁止新运行，保留历史版本和既有运行")
@@ -220,13 +262,19 @@ async def versions(skill_id: PathId, actor: Employee, db: Database, page: Page =
 async def audits(skill_id: PathId, actor: Employee, db: Database, page: Page = 1):
     require_capability(actor, "log:metadata:read")
     await require_skill(db, skill_id)
-    conditions = [common_filter(skill_audit), skill_audit.c.skill_id == skill_id]
+    return await audit_page(db, actor, page, [skill_audit.c.skill_id == skill_id])
+
+
+async def audit_page(db, actor, page, conditions):
+    # 保留逻辑删除后的历史日志。
+    source = skill_audit.join(skill, sa.and_(skill.c.id == skill_audit.c.skill_id, skill.c.tenant_id == skill_audit.c.tenant_id))
+    conditions.append(common_filter(skill_audit))
     users=log_users(actor,"metadata")
     if "*" not in users:conditions.append(skill_audit.c.create_user_id.in_([int(actor.id)]+[int(v) for v in users if v.isdigit()]))
-    total = await db.scalar(sa.select(sa.func.count()).select_from(skill_audit).where(*conditions))
-    rows = (await db.execute(sa.select(skill_audit).where(*conditions).order_by(skill_audit.c.create_date.desc(),
+    total = await db.scalar(sa.select(sa.func.count()).select_from(source).where(*conditions))
+    rows = (await db.execute(sa.select(skill_audit, skill.c.name).select_from(source).where(*conditions).order_by(skill_audit.c.create_date.desc(),
         skill_audit.c.id.desc()).offset((page - 1) * 20).limit(20))).mappings().all()
-    return dict(items=[dict(id=str(row["id"]), action=row["action"], actor=row["create_user_name"],
+    return dict(items=[dict(id=str(row["id"]), skill_name=row["name"], action=row["action"], actor=row["create_user_name"],
         created_at=iso_date(row["create_date"]), request_id=row["request_id"], details=row["details"] if log_allowed(actor,"content",row["create_user_id"]) else {"redacted":True}) for row in rows],
         total=total, page=page, page_size=20)
 

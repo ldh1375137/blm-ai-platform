@@ -1,3 +1,4 @@
+import { dictionaryLabel } from '../lib/dictionaries';
 import { computed, defineComponent, ref, shallowRef, toRefs, useId, watch } from 'vue';
 import { Plus, Search, RotateCcw } from '@lucide/vue';
 import { RouterLink } from 'vue-router';
@@ -114,7 +115,7 @@ export const ModelPublishingPage = defineComponent(() => {
                     <td><DetailLink onClick={() => { details.value = product; }}>{product.name}</DetailLink></td><td>{product.code}</td>
                     <td>{product.route ? `v${product.route.version}` : '未发布'}</td>
                     <td>{product.route ? `${product.route.provider} / ${product.route.model}` : '—'}</td>
-                    <td class="table-action"><Badge tone={product.available ? 'success' : 'warning'}>{product.status === 0 ? '已停用' : product.available ? '已发布' : '部署不可用'}</Badge></td>
+                    <td class="table-action"><Badge tone={product.available ? 'success' : 'warning'}>{dictionaryLabel('model_release', product.status === 0 ? 'disabled' : product.available ? 'published' : 'unavailable')}</Badge></td>
                     <td class="table-action">
                         {(canPublish.value || canPrice.value && !!product.route) && <Button variant="ghost"
                             disabled={pending.value || loading.value} onClick={() => openEditor(product)}>编辑</Button>}
@@ -131,7 +132,7 @@ export const ModelPublishingPage = defineComponent(() => {
         {details.value && <Modal title={`逻辑模型详情 · ${details.value.name}`} hideHeaderClose onClose={() => { details.value = null; }}>
             <dl class="mb-4 grid gap-3 text-sm md:grid-cols-2">
                 <div><dt class="text-muted">模型编码</dt><dd>{details.value.code}</dd></div>
-                <div><dt class="text-muted">模型状态</dt><dd>{details.value.status === 0 ? '已停用' : details.value.available ? '已发布' : '部署不可用'}</dd></div>
+                <div><dt class="text-muted">模型状态</dt><dd>{dictionaryLabel('model_release', details.value.status === 0 ? 'disabled' : details.value.available ? 'published' : 'unavailable')}</dd></div>
             </dl>
             {details.value.route && <RouteDetails route={details.value.route} />}
             {details.value.route?.system_prompt && <div class="mt-4 text-sm"><h3 class="font-medium">系统提示词</h3><p class="mt-1 whitespace-pre-wrap break-words">{details.value.route.system_prompt}</p></div>}

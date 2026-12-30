@@ -434,7 +434,7 @@ before(async () => {
                 else if (path === '/api/v1/system/catalog') data = { routes: Object.fromEntries(menus.map(menu => [menu.path, menu.name])), icons: ['menu'], permissions: [{ code: 'department:read', name: '部门管理', admin_only: false }] };
                 else if (path === '/api/v1/system/roles') data = [role];
                 else if (path.startsWith('/api/v1/skills')) {
-                    skillRequests.push({ path, method: request.method, body });
+                    skillRequests.push({ path, method: request.method, body, publish: new URL(request.url, 'http://fixture').searchParams.get('publish_now') });
                     const paged = items => ({ items, total: items.length, page: 1, page_size: 20 });
                     if (path === '/api/v1/skills/options') data = { roles: [{ id: '1', name: '测试员工' }],
                         tools: new URL(request.url, 'http://fixture').searchParams.get('include_tools') === 'false' ? [] : Array.from({ length: 45 }, (_, index) => ({ name: `query_${index}`, title: `合成工具${index}` })) };
@@ -445,19 +445,24 @@ before(async () => {
                         data = { id: '801' };
                     } else if (path === '/api/v1/skills') data = paged(skillDraft ? [skillDraft] : []);
                     else if (path === '/api/v1/skills/801' && request.method === 'PUT') {
-                        skillLogs.unshift({ id: 'log-edit', action: 'skill:edit', actor: '测试员工', created_at: '2026-12-24T08:00:00Z', details: { changes: { name: { before: skillDraft.name, after: body.name } } } });
-                        Object.assign(skillDraft, body, { version: body.version + 1 }); data = {};
+                        skillLogs.unshift({ id: 'log-edit', request_id: 'request-edit', skill_name: body.name, action: 'skill:edit', actor: '测试员工', created_at: '2026-12-24T08:00:00Z', details: { changes: { name: { before: skillDraft.name, after: body.name } } } });
+                        Object.assign(skillDraft, body, { pending: true, version: body.version + 1 }); data = {};
                     } else if (path === '/api/v1/skills/801') data = skillDraft;
                     else if (path === '/api/v1/skills/801/roles') { skillDraft.role_ids = body.role_ids; skillDraft.version++; data = {}; }
                     else if (path === '/api/v1/skills/801/publish') {
-                        skillDraft.status = 1; skillDraft.version++; skillDraft.published_version++;
+                        skillDraft.pending = false; skillDraft.status = 1; skillDraft.version++; skillDraft.published_version++;
                         skillPublished = { ...skillDraft, version: skillDraft.published_version, version_id: String(810 + skillDraft.published_version) };
                         skillVersions.unshift(skillPublished); data = {};
                     } else if (path === '/api/v1/skills/801/disable') { skillDraft.status = 2; skillDraft.version++; data = {}; }
                     else if (path === '/api/v1/skills/801/versions') data = paged(skillVersions);
-                    else if (path === '/api/v1/skills/801/audits') data = paged(skillLogs);
+                    else if (path === '/api/v1/skills/audits') data = paged(skillLogs);
                     else { unknownRequests.push(path); status = 404; data = {}; }
                 }
+                else if (path === '/api/v1/system/dictionaries/skill_action') data = [
+                    { value: 2, label: '修改技能草稿' }, { value: 99, label: '未绑定动作' }, { value: 1, label: '创建技能' }
+                ];
+                else if (path === '/api/v1/system/dictionaries/mcp_call_status') data = [{ value: 2, label: '调用完成' }];
+                else if (path.startsWith('/api/v1/system/dictionaries/')) data = [];
                 else if (path === '/api/v1/system/dictionary-types') data = [];
                 else if (path === '/api/v1/departments') data = [department, ...(directorySynced ? [
                     { id: '11', name: '测试下级部门', status: 1, version: 1, parent_id: '10', parent_outside_scope: false },
@@ -1352,10 +1357,13 @@ test('MCP manual call validates JSON locally and renders result as escaped text'
     assert.equal(await evaluate('document.querySelector("dialog textarea").readOnly'), true);
     await evaluate('document.querySelector("dialog button[aria-label=关闭弹窗]").click()');
     await navigate('/mcp/calls', '调用记录'); await waitFor('document.body.innerText.includes("fixture-request")');
+    await waitFor("document.querySelector('main tbody')?.innerText.includes('调用完成')");
+    assert.equal(await evaluate("document.querySelector('select[name=status] option[value=\"2\"]').textContent"), '调用完成');
     await click('fixture-request');
     await waitFor('document.querySelector("dialog[open]")?.innerText.includes("调用详情")');
     const callText = await evaluate('document.querySelector("dialog").innerText');
     assert.match(callText, /外部手动调用/);
+    assert.match(callText, /调用完成/);
     assert.match(callText, /search_public/);
     assert.match(callText, /08:00:00/);
     await evaluate('document.querySelector("dialog button[aria-label=关闭弹窗]").click()');
@@ -1384,14 +1392,13 @@ test('MCP uncertain call only queries same-key state and employee view hides man
     } finally { mcpUncertain = false; user.admin = true; }
 });
 
-test('Skill acceptance: compact edit, permission entry, publish, logs and responsive dialogs', async () => {
+test('Skill acceptance: compact edit, merged release, publish, logs and responsive dialogs', async () => {
     signedIn = true; user.admin = true;
     if (!menus.some(item => item.id === '10')) menus.push({ id: '10', parent_id: '0', name: '工作空间', kind: 1, icon: 'menu', visible: 1, status: 1 });
     if (!menus.some(item => item.id === '105')) menus.push({ id: '105', parent_id: '10', path: '/chat', name: 'Chat 对话', kind: 2, icon: 'menu', visible: 1, status: 1 });
     if (!menus.some(item => item.id === '90')) menus.push({ id:'90', parent_id:'0', name:'Skill管理',kind:1,icon:'book',visible:1,status:1 });
     if (!menus.some(item => item.id === '106')) menus.push({ id: '106', parent_id: '90', path: '/skills', name: 'Skill配置', kind: 2, icon: 'menu', visible: 1, status: 1 });
-    menus.push({id:'901',parent_id:'90',path:'/skills/releases',name:'版本与发布',kind:2,icon:'clipboard',visible:1,status:1},
-        {id:'902',parent_id:'90',path:'/skills/audits',name:'操作日志',kind:2,icon:'audit',visible:1,status:1});
+    menus.push({id:'902',parent_id:'90',path:'/skills/audits',name:'操作日志',kind:2,icon:'audit',visible:1,status:1});
     await navigate('/skills', '新增');
     assert.equal(await evaluate('document.title'), 'Skill配置 · BLM AI');
     await click('新增');
@@ -1404,16 +1411,17 @@ test('Skill acceptance: compact edit, permission entry, publish, logs and respon
     await click('保存草稿', 'document.querySelector("dialog")');
     await waitFor("!document.querySelector('dialog[open]') && document.body.innerText.includes('验收查询')");
     assert.deepEqual(skillRequests.find(item => item.method === 'POST' && item.path === '/api/v1/skills').body.tools, []);
-    assert.equal(await evaluate("!!document.querySelector('a[href=\"/permissions\"]')"),true);
-    assert.equal(await evaluate("[...document.querySelectorAll('main button')].some(v=>v.textContent.trim()==='发布')"),false);
-    await navigate('/skills/releases','版本与发布');
+    await command('Page.navigate', { url: origin + '/skills/releases' });
+    await waitFor("location.pathname === '/skills' && document.body?.innerText.includes('验收查询')");
     await click('发布');
     await waitFor("!!document.querySelector('dialog[open] .skill-dialog-name')");
     assert.equal(await evaluate("document.querySelector('dialog').innerText.includes('继承用户可用工具')"), true);
     await click('确认发布', 'document.querySelector("dialog")');
     await waitFor("!document.querySelector('dialog[open]') && document.body.innerText.includes('已发布')");
-    assert.equal(await evaluate("[...document.querySelectorAll('main button')].some(v=>v.textContent.trim()==='编辑')"),false);
-    await navigate('/skills','Skill配置');
+    assert.equal(await evaluate("[...document.querySelectorAll('main button')].some(v=>v.textContent.trim()==='发布')"),false);
+    await click('v1');
+    await waitFor("!!document.querySelector('dialog details')");
+    await click('关闭', 'document.querySelector("dialog")');
     await click('编辑');
     await waitFor("document.querySelector('#skill-form .ui-input')?.value === '验收查询'");
     await fill('#skill-form .ui-input', '验收查询修改');
@@ -1424,9 +1432,10 @@ test('Skill acceptance: compact edit, permission entry, publish, logs and respon
     await waitFor("!document.querySelector('dialog[open]')");
     await command('Emulation.clearDeviceMetricsOverride');
     await navigate('/skills/audits','操作日志');
-    await click('日志');
-    await waitFor("!!document.querySelector('.skill-log-entry')");
-    await evaluate("document.querySelector('.skill-log-entry summary').click()");
+    await waitFor("document.querySelector('main tbody')?.innerText.includes('修改技能草稿')");
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('select[name=action] option')].map(v=>v.value)"),
+        ['', 'skill:edit', 'skill:create', 'skill:publish', 'skill:disable', 'skill:delete', 'skill:roles']);
+    await click('request-edit');
     await waitFor("document.querySelector('dialog').innerText.includes('验收查询修改')");
     assert.equal(await evaluate("document.querySelector('dialog').innerText.includes('验收查询')"), true);
     await click('关闭', 'document.querySelector("dialog")');
@@ -1477,6 +1486,25 @@ test('Skill acceptance: employee published view and Chat composer preserve versi
     assert.equal(chatRequests.filter(item => item.path.endsWith('/runs')).at(-1).body.skill_id, '801');
     assert.deepEqual(runtimeErrors, []);
     assert.deepEqual(unknownRequests, []);
+});
+
+test('Skill acceptance: read-only controls and combined save and publish', async () => {
+    const permissions = user.permissions;
+    try {
+        user.admin = false;
+        user.permissions = ['skill:read'];
+        await navigate('/skills', '验收查询修改');
+        assert.equal(await evaluate("[...document.querySelectorAll('main button')].some(v=>['新增','编辑','发布','停用','删除'].includes(v.textContent.trim()))"), false);
+    } finally {
+        user.permissions = permissions;
+        user.admin = true;
+    }
+    await navigate('/skills', '待发布');
+    await click('编辑');
+    await waitFor("!!document.querySelector('#skill-form') && !document.querySelector('dialog button[value=publish]')?.disabled");
+    await click('保存并发布', 'document.querySelector("dialog")');
+    await waitFor("!document.querySelector('dialog[open]')");
+    assert.equal(skillRequests.filter(item => item.method === 'PUT').at(-1).publish, 'true');
 });
 
 test('Browser run has no uncaught exceptions or requests outside the isolated fixtures', () => {

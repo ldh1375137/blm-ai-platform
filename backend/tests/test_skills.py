@@ -39,6 +39,24 @@ class SkillMySQLTests(AccessMySQLFixture):
         return self.accept(await self.request("POST",
             f"/skills/{identifier}/{action}", 101, dict(version=item["version"], **values)))
 
+    async def test_publish_now_pending_and_filtered_audit(self):
+        self.identity.people[201].permissions.append("skill:edit")
+        self.accept(await self.request("POST", "/skills?publish_now=true", 201, self.content()), 403)
+        identifier = self.accept(await self.request("POST", "/skills?publish_now=true", 101, self.content()), 201)["id"]
+        item = self.accept(await self.request("GET", "/skills", 101))["items"][0]
+        self.assertFalse(item["pending"])
+        body = dict(self.content(), version=item["version"])
+        self.accept(await self.request("PUT", f"/skills/{identifier}?publish_now=true", 101, body), 409)
+        body["name"] = "更新查询"
+        self.accept(await self.request("PUT", f"/skills/{identifier}", 101, body))
+        self.assertTrue(self.accept(await self.request("GET", "/skills", 101))["items"][0]["pending"])
+        body["version"] += 1
+        self.accept(await self.request("PUT", f"/skills/{identifier}?publish_now=true", 101, body))
+        self.accept(await self.request("GET", "/skills/audits", 201), 403)
+        logs = self.accept(await self.request("GET", "/skills/audits?action=skill:publish&query=更新", 101))
+        self.assertEqual(logs["total"], 2)
+        self.assertEqual(logs["items"][0]["skill_name"], body["name"])
+
     async def test_full_lifecycle_module_visibility_version_isolation_and_logs(self):
         identifier = await self.create_skill()
         self.assertEqual(self.accept(await self.request("GET", "/skills/available"))["total"], 0)

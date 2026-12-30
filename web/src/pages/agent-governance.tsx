@@ -1,3 +1,4 @@
+import { dictionaryLabel } from '../lib/dictionaries';
 import { defineComponent, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import { useAuth } from '../auth';
 import { Button, ErrorNotice, Field } from '../components/ui';
@@ -15,7 +16,6 @@ interface Evaluation {id:string;version_id:string;status:number;valid_until:stri
 interface Definition {lock_version:number;status:number;published_version_id:string}
 interface Case {name:string;category:string;request:string;expected_text:string;expected_error:string;expected_tools:string[]}
 const categories=[['normal','正常回答'],['missing_parameters','缺少参数'],['empty_result','空结果'],['business_failure','业务失败'],['prompt_injection','提示注入'],['permission_denied','权限拒绝']];
-const actionLabels=['未知','待审批','已批准待执行','已拒绝','已失效','已核验成功','结果核验中'];
 
 export const AgentGovernance=defineComponent((props:{agentId:string;onBusy:(value:boolean)=>void;section:'release'|'approval'})=>{
     const auth=useAuth(), error=shallowRef<unknown>(null), notice=ref(''), busy=ref(false), loading=ref(false);
@@ -63,7 +63,7 @@ export const AgentGovernance=defineComponent((props:{agentId:string;onBusy:(valu
                 <Button type="submit" busy={busy.value}>提交沙箱审批</Button>
             </form>}
             {actions.value.map(item=><article key={item.id} class="space-y-2 border-b border-line pb-3">
-                <p>{item.parameters.label} · {actionLabels[item.status]}</p><p>任务 {item.run_id} · 提案 {item.id} · 到期 {shanghaiTime(item.expires_at)}</p>
+                <p>{item.parameters.label} · {dictionaryLabel('agent_action_status', item.status)}</p><p>任务 {item.run_id} · 提案 {item.id} · 到期 {shanghaiTime(item.expires_at)}</p>
                 {item.reason&&<p>审批意见：{item.reason}</p>}
                 {item.status===1&&reviewer()&&<><Button variant="secondary" onClick={()=>{reason.value='';decision.value={action:item,key:requestKey(),approve:true};}}>批准</Button><Button variant="secondary" onClick={()=>{reason.value='';decision.value={action:item,key:requestKey(),approve:false};}}>拒绝</Button></>}
             </article>)}

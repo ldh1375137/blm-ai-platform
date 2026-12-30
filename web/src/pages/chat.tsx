@@ -1,3 +1,4 @@
+import { dictionaryLabel } from '../lib/dictionaries';
 import { formatMoney } from '../lib/money';
 import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
@@ -23,8 +24,7 @@ markdown.renderer.rules.table_close = () => '</table></div>';
 
 const running = (state?: string) => state === 'created' || state === 'running';
 const chatOutputTokenLimit = 1024;
-const stateLabels: Record<string, string> = { created: '准备中', running: '生成中', succeeded: '已完成', failed: '失败', cancelled: '已停止', interrupted: '已中断' };
-const stateName = (state: string) => stateLabels[state] ?? state;
+const stateName = (state: string) => dictionaryLabel('chat_run_status', state);
 
 const StreamingAnswer = defineComponent({
     props: { content: { type: String, required: true }, streaming: Boolean },

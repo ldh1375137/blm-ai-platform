@@ -1,3 +1,4 @@
+import { dictionaryLabel, dictionaryOptions } from '../lib/dictionaries';
 import { computed, defineComponent, ref, shallowRef, toRefs, useId, watch } from 'vue';
 import { Plus } from '@lucide/vue';
 
@@ -12,7 +13,7 @@ function ProviderFields({ overview }: { overview: ProviderOverview }) {
     return <>
         <Field label="厂商名称" name="name" required maxlength={100} defaultValue={overview.name} />
         <Field label="官方基础地址" name="base_url" type="url" required maxlength={300} defaultValue={overview.base_url} hint="仅接受官方白名单地址；千问地址须与Key地域、业务空间一致" />
-        <div><label for="provider-status" class="ui-field-label">厂商状态</label><select id="provider-status" required name="status" v-initialValue={overview.enabled ? '1' : '0'} class="ui-select"><SelectValue /><option value="1">启用</option><option value="0">停用</option></select></div>
+        <div><label for="provider-status" class="ui-field-label">厂商状态</label><select id="provider-status" required name="status" v-initialValue={overview.enabled ? '1' : '0'} class="ui-select"><SelectValue />{dictionaryOptions('common_status').map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select></div>
         <Field label="生成超时（秒）" name="timeout" type="number" required min={5} max={120} defaultValue={overview.timeout_seconds} />
         <PasswordField label="更新 API Key（可选）" name="api_key" maxlength={4096} autocomplete="new-password"
             hint={overview.configured ? '已配置，留空保留当前 Key' : '当前未配置 Key'} />
@@ -100,10 +101,6 @@ const ProviderSettings = defineComponent((props: {
 }, { name: 'ProviderSettings', inheritAttrs: false, props: ['overview', 'busy', 'persist', 'error', 'saved', 'onClose'] });
 
 const providerCodes = ['deepseek', 'qwen'] as const;
-const connectionLabels = {
-    connected: '已验证', unverified: '凭据待验证', not_configured: '未配置',
-    auth_failed: '鉴权失败', unavailable: '请求异常', disabled: '已停用',
-};
 
 export const ModelsPage = defineComponent(() => {
     const { user } = toRefs(useAuth());
@@ -237,10 +234,10 @@ export const ModelsPage = defineComponent(() => {
                     {rows.value.map(({ provider, model }, index) => <tr key={`${provider.provider}:${model.id}`}>
                         <td class="table-index">{index + 1}</td><td><DetailLink onClick={() => { details.value = { provider, model }; }}>{model.name || model.id}</DetailLink></td>
                         <td class="font-mono">{model.id}</td><td>{provider.name}</td>
-                        <td><Badge tone={provider.status === 'connected' ? 'success' : 'neutral'}>{connectionLabels[provider.status]}</Badge></td>
+                        <td><Badge tone={provider.status === 'connected' ? 'success' : 'neutral'}>{dictionaryLabel('model_connection', provider.status)}</Badge></td>
                         <td class="tabular-nums">{model.context_window?.toLocaleString() ?? '未配置'}</td>
                         <td class="tabular-nums">{model.max_output_tokens?.toLocaleString() ?? '未配置'}</td>
-                        <td class="table-action"><Badge tone={model.status === 1 ? 'success' : 'neutral'}>{model.status === 1 ? '启用' : '停用'}</Badge></td>
+                        <td class="table-action"><Badge tone={model.status === 1 ? 'success' : 'neutral'}>{dictionaryLabel('common_status', model.status)}</Badge></td>
                         {canEdit.value && <td class="table-action"><Button variant="ghost" disabled={pending.value}
                             onClick={() => openDialog(provider, model)}>编辑</Button></td>}
                     </tr>)}
@@ -255,12 +252,12 @@ export const ModelsPage = defineComponent(() => {
                 {[
                     ['模型名称', details.value.model.name || details.value.model.id],
                     ['模型标识', details.value.model.id],
-                    ['模型状态', details.value.model.status === 1 ? '启用' : '停用'],
+                    ['模型状态', dictionaryLabel('common_status', details.value.model.status)],
                     ['模型输出上限（Token）', details.value.model.max_output_tokens?.toLocaleString() ?? '未配置'],
                     ['上下文窗口（Token）', details.value.model.context_window?.toLocaleString() ?? '未配置'],
                     ['厂商名称', details.value.provider.name],
-                    ['厂商状态', details.value.provider.enabled ? '启用' : '停用'],
-                    ['连接状态', connectionLabels[details.value.provider.status]],
+                    ['厂商状态', dictionaryLabel('common_status', Number(details.value.provider.enabled))],
+                    ['连接状态', dictionaryLabel('model_connection', details.value.provider.status)],
                     ['官方基础地址', details.value.provider.base_url],
                     ['生成超时（秒）', details.value.provider.timeout_seconds],
                     ['API Key', details.value.provider.configured ? '已配置' : '未配置'],

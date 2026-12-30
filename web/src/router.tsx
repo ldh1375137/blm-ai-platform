@@ -21,7 +21,7 @@ import { OrganizationPage } from './pages/organization';
 import { OverviewPage } from './pages/overview';
 import { SecurityPage } from './pages/security';
 import { PermissionsPage, GovernedResourcesPage } from './pages/permissions';
-import { SkillsPage } from './pages/skills';
+import { SkillsPage, SkillAuditsPage } from './pages/skills';
 import { AgentsPage } from './pages/agents';
 import { DictionariesPage, MenusPage, RolesPage } from './pages/system';
 
@@ -41,8 +41,8 @@ export const router = createRouter({
                 { path: 'agents', component: AgentsPage },
                 { path: 'agents/tasks', component: AgentsPage, props: { section: 'tasks' } },
                 { path: 'agents/releases', component: AgentsPage, props: { section: 'release' } },
-                { path: 'skills/releases', component: SkillsPage, props: { section: 'release' } },
-                { path: 'skills/audits', component: SkillsPage, props: { section: 'audits' } },
+                { path: 'skills/releases', redirect: '/skills' },
+                { path: 'skills/audits', component: SkillAuditsPage },
                 { path: 'skills/manage', redirect: '/skills' },
                 { path: 'chat/:conversationId(\\d+)', component: ChatPage, meta: { menuPath: '/chat' } },
                 { path: 'models', component: ModelsPage },

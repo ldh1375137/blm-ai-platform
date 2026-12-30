@@ -26,7 +26,7 @@ ROUTES = {
     "/skills": "", "/skills/manage": "model:manage",
     "/agents": "agent:read",
     "/agents/tasks": "agent:read", "/agents/releases": "agent:read",
-    "/skills/releases": "skill:read", "/skills/audits": "skill:read",
+    "/skills/audits": "skill:read",
 }
 ICONS = ["dashboard", "boxes", "users", "building", "shield", "menu", "book", "audit", "activity", "settings", "key", "clipboard", "chart", "plug"]
 DEFAULT_MENUS = [
@@ -61,7 +61,6 @@ DEFAULT_MENUS = [
     (90, 0, "Skill管理", "", "book", 1, 24),
     (100, 0, "Agent管理", "", "boxes", 1, 24),
     (106, 90, "Skill配置", "/skills", "book", 2, 10),
-    (901, 90, "版本与发布", "/skills/releases", "clipboard", 2, 20),
     (902, 90, "操作日志", "/skills/audits", "audit", 2, 30),
     (107, 100, "Agent配置", "/agents", "boxes", 2, 10),
     (1001, 100, "任务管理", "/agents/tasks", "activity", 2, 20),

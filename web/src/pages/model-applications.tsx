@@ -1,8 +1,9 @@
+import { dictionaryOptions } from '../lib/dictionaries';
 import { computed, defineComponent, ref, shallowRef, toRefs, watch } from 'vue';
 
 
 import { useAuth } from '../auth';
-import { AccessPagination, AccessStatus, accessStatusNames, endOfDay, inputDate, RouteDetails, shanghaiTime } from '../components/model-access';
+import { AccessPagination, AccessStatus, endOfDay, inputDate, RouteDetails, shanghaiTime } from '../components/model-access';
 import { Button, DetailLink, ErrorNotice, Field, FilterActions, PageHeader, Panel, Modal, SelectValue } from '../components/ui';
 import { formatMoney } from '../lib/money';
 import { api, can } from '../lib/api';
@@ -109,7 +110,7 @@ export const ApplicationRecords = defineComponent((props: { admin: boolean; gran
         <Panel class="pt-4">
             {tab.value === 'applications' && <form class="system-filter-bar" onSubmit={event => { event.preventDefault(); search(draftStatus.value, draftModelCode.value.trim()); }}
                 onReset={event => { event.preventDefault(); draftStatus.value = ''; draftModelCode.value = ''; search('', ''); }}>
-                <label>申请状态<select class="ui-select" value={draftStatus.value} disabled={pending.value || loading.value} onChange={event => { draftStatus.value = (event.target as HTMLSelectElement).value as ApplicationStatus; }}><SelectValue /><option value="">全部状态</option>{(['pending', 'approved', 'rejected', 'cancelled'] as const).map(value => <option key={value} value={value}>{accessStatusNames[value]}</option>)}</select></label>
+                <label>申请状态<select class="ui-select" value={draftStatus.value} disabled={pending.value || loading.value} onChange={event => { draftStatus.value = (event.target as HTMLSelectElement).value as ApplicationStatus; }}><SelectValue /><option value="">全部状态</option>{dictionaryOptions('model_application').map(({value, label}) => <option key={value} value={value}>{label}</option>)}</select></label>
                 <label>模型编码前缀<input class="ui-input" maxlength={64} value={draftModelCode.value} onInput={event => { draftModelCode.value = event.currentTarget.value; }} /></label>
                 <FilterActions disabled={pending.value || loading.value} /></form>}
             <div class="table-scroll">{tab.value === 'applications' ? <table class="ui-table min-w-[1000px]"><caption class="sr-only">模型使用申请</caption><thead><tr>{['序号', ...(props.admin ? ['审批单号', '申请人'] : []), '模型', '申请月度金额', '申请有效期至', '申请时间', '审批状态', ...(props.admin ? ['授权状态'] : []), '操作'].map(title => <th key={title} class={title.endsWith('状态') || title === '操作' ? 'table-action' : undefined}>{title}</th>)}</tr></thead>

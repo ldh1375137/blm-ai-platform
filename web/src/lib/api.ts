@@ -238,13 +238,14 @@ export interface SkillContent {
 }
 export interface SkillSummary {
     id: string; code: string; name: string; description: string; status: number;
-    version: number; published_version: number; updated_at: string;
+    version: number; published_version: number; pending: boolean; updated_at: string;
 }
 export interface SkillDetail extends SkillContent {
     id: string; status: number; version: number; published_version: number; role_ids: string[];
 }
 export interface SkillVersion extends SkillContent, ChatSkill { created_at?: string }
 export interface SkillAudit {
+    skill_name: string;
     id: string; action: string; actor: string; created_at: string; request_id: string;
     details: Record<string, unknown> & { changes?: Record<string, { before: unknown; after: unknown }> };
 }
@@ -336,12 +337,12 @@ export const api = {
     availableSkill: (id: string, signal?: AbortSignal) => request<SkillVersion>(`/api/v1/skills/available/${encodeURIComponent(id)}`, { signal }),
     skillOptions: (signal?: AbortSignal, includeTools = true) => request<SkillOptions>(`/api/v1/skills/options?include_tools=${includeTools}`, { signal }),
     skillDetail: (id: string, signal?: AbortSignal) => request<SkillDetail>(`/api/v1/skills/${encodeURIComponent(id)}`, { signal }),
-    createSkill: (body: SkillContent) => request<{ id: string }>('/api/v1/skills', { method: 'POST', body: JSON.stringify(body) }),
-    editSkill: (id: string, body: SkillContent & { version: number }) => request<void>(`/api/v1/skills/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(body) }),
+    createSkill: (body: SkillContent, publish = false) => request<{ id: string }>(publish ? '/api/v1/skills?publish_now=true' : '/api/v1/skills', { method: 'POST', body: JSON.stringify(body) }),
+    editSkill: (id: string, body: SkillContent & { version: number }, publish = false) => request<void>(`/api/v1/skills/${encodeURIComponent(id)}${publish ? "?publish_now=true" : ""}`, { method: 'PUT', body: JSON.stringify(body) }),
     skillAction: (id: string, action: 'publish' | 'disable' | 'delete', version: number) => request<void>(`/api/v1/skills/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: JSON.stringify({ version }) }),
     skillRoles: (id: string, version: number, role_ids: string[]) => request<void>(`/api/v1/skills/${encodeURIComponent(id)}/roles`, { method: 'PUT', body: JSON.stringify({ version, role_ids }) }),
     skillVersions: (id: string, page: number, signal?: AbortSignal) => request<Paged<SkillVersion>>(`/api/v1/skills/${encodeURIComponent(id)}/versions?page=${page}`, { signal }),
-    skillAudits: (id: string, page: number, signal?: AbortSignal) => request<Paged<SkillAudit>>(`/api/v1/skills/${encodeURIComponent(id)}/audits?page=${page}`, { signal }),
+    skillAudits: (page: number, filters: Record<string, string>, signal?: AbortSignal) => request<Paged<SkillAudit>>(`/api/v1/skills/audits?${new URLSearchParams({ page: String(page), ...filters })}`, { signal }),
     chatConversations: (page: number, signal?: AbortSignal) => request<Paged<ChatConversation>>(`/api/v1/chat/conversations?page=${page}`, { signal }),
     createChat: (title: string) => request<{ id: string }>('/api/v1/chat/conversations', { method: 'POST', body: JSON.stringify({ title }) }),
     chatDetail: (id: string, signal?: AbortSignal, before = 0) => request<ChatDetail>(`/api/v1/chat/conversations/${encodeURIComponent(id)}?before=${before}`, { signal }),

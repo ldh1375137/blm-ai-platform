@@ -1,3 +1,4 @@
+import { dictionaryLabel, dictionaryOptions } from '../lib/dictionaries';
 import { defineComponent, onBeforeUnmount, ref, shallowRef, toRefs, watch } from 'vue';
 
 import { Plus, Search, RotateCcw } from '@lucide/vue';
@@ -30,7 +31,6 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
     let controller: AbortController | undefined;
     let alive = true;
     const currentCall = shallowRef<McpCall | null>(null);
-    const sources = { manual: '外部手动调用', chat: 'Chat', agent: 'Agent', direct: '业务接口', history: '历史业务调用' };
     const duration = (item: McpCall) => item.elapsed_ms == null ? '—' : item.elapsed_ms + ' ms';
     const failureReasons: Record<string, string> = {
         business_authorization_required: '业务授权缺失或已过期，请在个人资料中重新授权',
@@ -49,13 +49,13 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
         const fields = [
             ['请求 ID', item.request_id], ['调用时间', shanghaiTime(item.created_at)],
             ['调用人', item.user_name || item.user_id], ['员工 ID', item.user_id],
-            ['调用来源', sources[item.source]], ['业务系统', item.business_system],
+            ['调用来源', dictionaryLabel('mcp_call_source', item.source)], ['业务系统', item.business_system],
             ['工具名称', item.tool_name], [item.source === 'manual' ? '工具版本' : '工具编码', item.tool_id],
             ['状态', callStatus(item.status)], ['耗时', duration(item)],
             ['返回条数', item.returned], ['结果字节数', item.result_bytes],
             ['会话 ID', item.conversation_id], ['运行 ID', item.run_id],
             ['请求参数（值已隐藏）', item.argument_names?.join('、') || '—'], ['参数摘要（SHA-256）', item.arguments_digest],
-            ['错误码', item.error_code || '—'], ['失败原因', failureReasons[item.error_code] || (item.status >= 4 ? states[item.status] : '—')],
+            ['错误码', item.error_code || '—'], ['失败原因', failureReasons[item.error_code] || (item.status >= 4 ? dictionaryLabel('mcp_call_status', item.status) : '—')],
         ] as const;
         return <dl class="grid gap-4 text-sm sm:grid-cols-2">
             {fields.map(([label, value]) => <div key={label} class="min-w-0">
@@ -63,11 +63,10 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
             </div>)}
         </dl>;
     }
-    const states: Record<number, string> = { 1: '执行中', 2: '成功', 3: '空结果', 4: '拒绝', 5: '超时', 6: '上游失败', 7: '契约异常', 8: '中断，状态未知' };
     function callStatus(status: number) {
         const tone = status === 1 ? 'info' : status === 2 ? 'success'
             : [4, 5].includes(status) ? 'warning' : [6, 7].includes(status) ? 'danger' : 'neutral';
-        return <Badge tone={tone}>{states[status] ?? '未知'}</Badge>;
+        return <Badge tone={tone}>{dictionaryLabel('mcp_call_status', status)}</Badge>;
     }
 
     async function load() {
@@ -201,7 +200,7 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
                 logFilters.value = { request_id: requestId, ...(status ? { status } : {}), ...(action ? { action } : {}) };
             }} onReset={() => { page.value = 1; logFilters.value = {}; }}>
                 <label>请求 ID<input class="ui-input" name="request_id" maxlength={100} /></label>
-                {tab.value === 'calls' ? <label>状态<select class="ui-select" name="status"><option value="">全部</option>{Object.entries(states).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+                {tab.value === 'calls' ? <label>状态<select class="ui-select" name="status"><option value="">全部</option>{dictionaryOptions('mcp_call_status').map(({value, label}) => <option key={value} value={value}>{label}</option>)}</select></label>
                     : <label>动作前缀<input class="ui-input" name="action" maxlength={128} /></label>}
                 <FilterActions disabled={loading.value || pending.value} />
             </form>}
@@ -237,7 +236,7 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
                     <thead><tr><th>请求 ID</th><th>调用人</th><th>调用来源</th><th>业务系统</th><th>工具名称</th><th>耗时</th><th class="text-center">状态</th><th>调用时间</th></tr></thead>
                     <tbody>{calls.value.map(item => <tr key={item.source + ':' + item.id}>
                         <td><DetailLink onClick={() => { currentCall.value = item; open('callDetail'); }}>{item.request_id || item.id}</DetailLink></td>
-                        <td>{item.user_name || item.user_id}</td><td>{sources[item.source]}</td><td>{item.business_system || '—'}</td>
+                        <td>{item.user_name || item.user_id}</td><td>{dictionaryLabel('mcp_call_source', item.source)}</td><td>{item.business_system || '—'}</td>
                         <td>{item.tool_name || item.tool_id}</td><td>{duration(item)}</td>
                         <td class="text-center whitespace-nowrap">{callStatus(item.status)}</td><td>{shanghaiTime(item.created_at)}</td>
                     </tr>)}</tbody></> : <><thead><tr><th>请求 ID</th><th>序号</th><th>动作</th><th>目标</th><th>时间</th></tr></thead>

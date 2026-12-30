@@ -1,3 +1,4 @@
+import { dictionaryLabel } from '../lib/dictionaries';
 import { computed, defineComponent, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { useAuth } from '../auth';
 import { AccessPagination, shanghaiTime } from '../components/model-access';
@@ -169,7 +170,7 @@ export const AgentsPage = defineComponent((props:{section?:'config'|'tasks'|'rel
             <div class="table-scroll"><table class="ui-table"><thead><tr><th>序号</th><th>名称</th><th>编码</th><th>用途</th><th>更新时间</th><th>状态</th><th>操作</th></tr></thead>
                 <tbody>{items.value.map((item,index)=><tr key={item.id}>
                     <td class="table-index">{(page.value-1)*20+index+1}</td><td><DetailLink onClick={()=>void open('detail',item)}>{item.name}</DetailLink></td><td>{item.code}</td><td>{item.description||'—'}</td><td>{shanghaiTime(item.updated_at)}</td>
-                    <td class="table-status"><Badge>{['草稿','已发布','已停用'][item.status]??'未知'}</Badge></td>
+                    <td class="table-status"><Badge>{dictionaryLabel('agent_status', item.status)}</Badge></td>
                     <td class="table-action"><div class="inline-flex gap-1">
                         {(!props.section||props.section==='config')&&<>
                         {can(auth.user,'agent:edit')&&canResource(auth.user,'agent',item.id,'edit')&&

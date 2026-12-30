@@ -1,10 +1,10 @@
+import { dictionaryLabel, dictionaryOptions } from '../lib/dictionaries';
 import { defineComponent, ref, toRefs, watch } from 'vue';
 import { useAuth } from '../auth';
 import { api, can, type EmployeeKey, type Paged } from '../lib/api';
 import { AccessPagination, shanghaiTime } from '../components/model-access';
 import { Badge, Button, DetailLink, ErrorNotice, Field, FilterActions, Modal, PageHeader, Panel, SelectValue } from '../components/ui';
 
-const statusNames = { active: '有效', revoked: '已撤销', expired: '已过期' };
 
 export const EmployeeKeysPage = defineComponent(() => {
     const { user } = toRefs(useAuth());
@@ -57,7 +57,7 @@ export const EmployeeKeysPage = defineComponent(() => {
                 <form onSubmit={search} class="system-filter-bar" onReset={() => { filters.value = { user_id: '', public_id: '', status: '' }; page.value = 1; }}>
                     <label class="text-sm">员工 ID<input class="ui-input" name="user_id" pattern="[1-9][0-9]{0,18}" maxlength={19} placeholder="输入完整员工 ID" disabled={busy.value} /></label>
                     <label class="text-sm">密钥公开标识<input class="ui-input" name="public_id" pattern="[a-f0-9]{0,32}" maxlength={32} placeholder="支持公开标识前缀" disabled={busy.value} /></label>
-                    <label class="text-sm">密钥状态<select name="status" class="ui-select" disabled={busy.value}><SelectValue /><option value="">全部状态</option>{Object.entries(statusNames).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label>
+                    <label class="text-sm">密钥状态<select name="status" class="ui-select" disabled={busy.value}><SelectValue /><option value="">全部状态</option>{dictionaryOptions('employee_key_status').map(({value, label: name}) => <option key={value} value={value}>{name}</option>)}</select></label>
                     <FilterActions disabled={busy.value || loading.value} />
 
                 </form>
@@ -68,7 +68,7 @@ export const EmployeeKeysPage = defineComponent(() => {
                         <td>{item.employee?.display_name || '员工资料不可用'}<div class="text-xs text-muted">{item.employee?.username || '账号名称不可用'}{item.employee && item.employee.status !== 1 && ' · 账号不可用'}</div></td>
                         <td>{item.employee?.department_name || '未分配 / 不可用'}</td><td class="font-mono"><DetailLink disabled={busy.value || loading.value} onClick={() => open(item, 'detail')}>{item.key.public_id}</DetailLink></td>
                         <td>{shanghaiTime(item.created_at)}</td><td>{item.last_used_at ? shanghaiTime(item.last_used_at) : '暂无调用'}</td><td>{shanghaiTime(item.key.valid_until)}</td>
-                        <td class="table-action"><Badge tone={item.key.status === 'active' ? 'success' : 'neutral'}>{statusNames[item.key.status]}</Badge></td>
+                        <td class="table-action"><Badge tone={item.key.status === 'active' ? 'success' : 'neutral'}>{dictionaryLabel('employee_key_status', item.key.status)}</Badge></td>
                         <td class="table-action"><Button variant="ghost" disabled={busy.value || loading.value || item.key.status !== 'active'} onClick={() => open(item, 'revoke')}>撤销</Button></td>
                     </tr>)}{!data.value?.items.length && <tr><td colspan={9} class="p-8 text-center">{loading.value ? '正在加载…' : error.value ? '读取失败，请重试' : '当前条件暂无已领取密钥'}</td></tr>}</tbody>
                 </table></div>
@@ -82,7 +82,7 @@ export const EmployeeKeysPage = defineComponent(() => {
                     <div><dt class="text-muted">账号</dt><dd>{selected.value.employee?.username || '—'}</dd></div>
                     <div><dt class="text-muted">部门</dt><dd>{selected.value.employee?.department_name || '—'}</dd></div>
                     <div><dt class="text-muted">公开标识</dt><dd class="break-all font-mono">{selected.value.key.public_id}</dd></div>
-                    <div><dt class="text-muted">密钥状态</dt><dd>{statusNames[selected.value.key.status]}</dd></div>
+                    <div><dt class="text-muted">密钥状态</dt><dd>{dictionaryLabel('employee_key_status', selected.value.key.status)}</dd></div>
                     <div><dt class="text-muted">有效期至</dt><dd>{shanghaiTime(selected.value.key.valid_until)}</dd></div>
                     <div><dt class="text-muted">权限范围</dt><dd>已授权模型调用</dd></div>
                 </dl>
