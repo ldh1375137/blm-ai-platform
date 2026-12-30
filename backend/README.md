@@ -326,6 +326,8 @@ python -m uv run --locked --no-sync python -m uvicorn blm_ai_platform.business_m
 
 业务 MCP 不连接 MySQL 和 Redis，`/readyz` 仅表明进程完成启动，不代表目录回查和上游业务 API 可用。其他三个 HTTP 服务的 `GET /readyz` 在应用、MySQL、Redis 和迁移版本全部就绪后返回 HTTP 200；未完成启动、缺少配置、连接失败或版本不匹配时返回 HTTP 503
 
+`GET /api/v1/system/host-metrics` 由认证服务校验登录和服务监控权限（`model:manage`），使用 psutil 采样该节点 CPU、逻辑核心数、物理内存、工作目录所在盘和系统运行时间。容量单位为字节，运行时间单位为秒。多机部署时仅反映处理请求的认证节点，容器内以系统可见资源为准。
+
 存储就绪响应示例：
 
 ```json

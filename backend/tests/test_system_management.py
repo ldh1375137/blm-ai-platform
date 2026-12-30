@@ -301,6 +301,16 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         rows = self.accept(await self.request("GET", "/system/navigation", "employee"))
         self.assertNotIn('/chat', {row['path'] for row in rows})
 
+    async def test_host_metrics_permission_and_capacity(self):
+        self.accept(await self.request("GET", "/system/host-metrics", "employee"), 403)
+        metrics = self.accept(await self.request("GET", "/system/host-metrics"))
+        self.assertTrue(0 <= metrics["cpu_percent"] <= 100)
+        self.assertGreater(metrics["uptime_seconds"], 0)
+        for name in ("memory", "disk"):
+            item = metrics[name]
+            self.assertTrue(0 <= item["available"] <= item["total"])
+            self.assertTrue(0 <= item["percent"] <= 100)
+
     async def test_employee_role_can_use_welcome_without_admin_capabilities(self):
         body = self.role_body() | {"menu_ids": [101], "permissions": [], "version": 0}
         role = self.accept(await self.request("POST", "/system/roles", body=body), 201)['id']

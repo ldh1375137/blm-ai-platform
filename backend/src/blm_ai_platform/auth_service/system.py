@@ -1,10 +1,15 @@
 """用户复用身份模块，提供数据库角色、导航及字典管理，所有变更保留审计"""
 
+import os
+import platform
 import secrets
+import time
+from pathlib import Path
 from typing import Literal
 
+import psutil
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.dialects.mysql import insert
 from sqlalchemy.exc import IntegrityError
@@ -126,6 +131,23 @@ async def catalog(account: CurrentAccount, session: Database):
     known = {**PERMISSIONS, **await tool_permissions(session)}
     return {"routes": ROUTES, "icons": ICONS,
             "permissions": [{"code": code, "name": name, "admin_only": code in ADMIN_ONLY} for code, name in known.items()]}
+
+
+@router.get("/host-metrics", summary="读取认证服务所在部署节点的即时资源使用情况")
+def host_metrics(account: CurrentAccount, response: Response):
+    require_permission(account, ROUTES["/services"])
+    response.headers["Cache-Control"] = "no-store"
+    # 在 FastAPI 工作线程内采样，避免阻塞事件循环或首次读取时返回虚假的零值。
+    try:
+        cpu = psutil.cpu_percent(interval=0.25)
+        memory = psutil.virtual_memory()
+        disk = psutil.disk_usage(Path.cwd().anchor)
+        return dict(os=platform.system(), logical_cpus=os.cpu_count(), cpu_percent=cpu,
+            uptime_seconds=max(0, int(time.time() - psutil.boot_time())),
+            memory=dict(total=memory.total, available=memory.available, percent=memory.percent),
+            disk=dict(total=disk.total, available=disk.free, percent=disk.percent))
+    except (OSError, psutil.Error):
+        raise AppError(503, "metrics_unavailable", "暂时无法采集服务器指标") from None
 
 
 @router.get("/navigation", summary="读取当前账号启用角色可见的导航树，页面菜单不替代后端权限")

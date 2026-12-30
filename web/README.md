@@ -27,7 +27,7 @@ Vue 3 + TypeScript + Vite + Tailwind CSS 的独立前端工程，使用 Vue Rout
 | 部门管理 | `/organization` | 只读展示飞书随登录同步的部门，按当前身份控制可见范围 |
 | 操作审计 | `/identity-audits` | 有审计权限的账号分页查看身份管理变更记录 |
 | 个人资料 | `/security` | 当前员工资料、账号安全和本人业务系统授权 |
-| 服务监控 | `/services` | 三服务 `/healthz` 和 `/readyz`，显示真实的数据库、Redis及迁移就绪状态 |
+| 服务监控 | `/services` | 四个 HTTP 服务的存活与就绪检查，以及认证服务所在节点的 CPU、内存、磁盘和运行时间。页面可见时每 15 秒刷新，也可手动刷新 |
 | 模型接入 | `/models` | 在同一列表查看各厂商的模型资源，支持按模型名称、标识或厂商查询。编辑权限控制新增和编辑，模型名称打开详情 |
 | 逻辑模型 | `/model-catalog` | 查看已发布模型及使用授权。管理视图支持新增、编辑、启停和删除，模型名称打开详情。旧地址 `/model-publishing` 跳转到此页 |
 | Skill管理 | `/skills`、`/skills/audits` | Skill配置按权限展示新增、编辑、发布、停用和删除。点击名称看详情，点击版本看历史。操作日志按请求 ID、Skill 名称和动作查询，点击请求 ID 查看详情 |
@@ -93,6 +93,7 @@ Vite开发代理：
 | `/services/auth/healthz`、`readyz` | `127.0.0.1:9001` | 去掉 `/services/auth` 前缀 |
 | `/services/platform/healthz`、`readyz` | `127.0.0.1:9000` | 去掉 `/services/platform` 前缀 |
 | `/services/mcp/healthz`、`readyz` | `127.0.0.1:9002` | 去掉 `/services/mcp` 前缀 |
+| `/services/business/healthz`、`readyz` | `127.0.0.1:9004` | 去掉 `/services/business` 前缀 |
 
 服务诊断代理仅允许明确的健康路径，不向浏览器开放内部诊断接口。所有写请求携带 `X-Requested-With: XMLHttpRequest`；`changeOrigin: false` 保留前端Host，使后端识别的来源与浏览器Origin一致，不移除或绕过Origin校验。三个目标可通过 `.env.local` 中 `BLM_AUTH_TARGET`、`BLM_PLATFORM_TARGET`、`BLM_MCP_TARGET` 调整；它们仅由Vite服务端读取，不使用 `VITE_` 前缀，不存放凭据。
 
@@ -106,7 +107,7 @@ Vite开发代理：
 
 生产使用HTTPS并将静态页面与认证接口放在同一来源。部署服务器须对页面路由回退到 `index.html`，对 `/api/v1/*` 保留路径转发至认证服务，并保留外部Host、Origin、Cookie、Set-Cookie、状态码及防缓存头；禁止把API失败响应回退成HTML。后端必须正确配置可信反向代理及HTTPS协议识别，以兼容Secure Cookie和Origin检查。不要通过扩大CORS、清除Origin或前端保存Token解决会话问题。
 
-如需上线服务状态页，为三组明确的 `/services/{auth,platform,mcp}/{healthz,readyz}` 路径配置相同的目标及前缀改写；不要创建可任意访问内部路径的通配代理。是否对员工开放就绪明细应按实际部署要求决定。
+如需上线服务状态页，为四组明确的 `/services/{auth,platform,mcp,business}/{healthz,readyz}` 路径配置相同的目标及前缀改写；不要创建可任意访问内部路径的通配代理。是否对员工开放就绪明细应按实际部署要求决定。
 
 参考：[Vite服务端代理](https://vite.dev/config/server-options.html#server-proxy)、[Tailwind Vite接入](https://tailwindcss.com/docs/installation/using-vite)。
 

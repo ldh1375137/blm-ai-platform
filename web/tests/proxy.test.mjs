@@ -10,7 +10,7 @@ let vite;
 let origin;
 
 before(async () => {
-    for (const name of ['auth', 'platform', 'mcp']) {
+    for (const name of ['auth', 'platform', 'mcp', 'business']) {
         const server = createHttpServer(async (request, response) => {
             const chunks = [];
             for await (const chunk of request) chunks.push(chunk);
@@ -116,7 +116,7 @@ test('MCP call uses platform proxy and preserves same-origin payload', async () 
     assert.equal(data.requestedWith, 'XMLHttpRequest');
 });
 
-for (const service of ['auth', 'platform', 'mcp']) {
+for (const service of ['auth', 'platform', 'mcp', 'business']) {
     test(`${service} readiness proxy rewrites path`, async () => {
         const data = await (await fetch(`${origin}/services/${service}/readyz`)).json();
         assert.equal(data.service, service);

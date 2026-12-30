@@ -14,6 +14,7 @@ dependencies = [
     "cryptography==51.0.1",
     "fastapi==0.168.3",
     "httpx==0.29.0",
+    "psutil==7.2.2",
     "pydantic==2.14.4",
     "pydantic-settings==2.16.4",
     "PyJWT==2.15.1",

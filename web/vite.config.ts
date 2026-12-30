@@ -8,6 +8,7 @@ export default defineConfig(({ mode }) => {
         auth: env.BLM_AUTH_TARGET || 'http://127.0.0.1:9001',
         platform: env.BLM_PLATFORM_TARGET || 'http://127.0.0.1:9000',
         mcp: env.BLM_MCP_TARGET || 'http://127.0.0.1:9002',
+        business: env.BLM_BUSINESS_TARGET || 'http://127.0.0.1:9004',
     };
 
     return {

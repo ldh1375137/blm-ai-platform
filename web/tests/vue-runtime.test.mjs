@@ -352,7 +352,15 @@ before(async () => {
                 let status = 200, data;
                 if (/model-|virtual-key|\/admin\/(deepseek|qwen)(?:\/|$)/.test(path)) businessRequests.push({ path, method: request.method, search: new URL(request.url, 'http://fixture').search, body });
                 if (path.startsWith('/api/v1/chat/')) chatRequests.push({ path, method: request.method, body });
-                if (/^\/services\/(auth|platform|mcp)\/(healthz|readyz)$/.test(path)) data={status:'ready',checks:{mysql:'ok',schema:'ok',redis:'ok'}};
+                if (/^\/services\/(auth|platform|mcp|business)\/(healthz|readyz)$/.test(path)) {
+                    const service = {auth:'auth-service',platform:'platform-gateway',mcp:'mcp-gateway',business:'business-mcp'}[path.split('/')[2]];
+                    data = { service, status: path.endsWith('healthz') ? 'ok' : 'ready',
+                        checks: service === 'business-mcp' ? {} : {mysql:'ok',schema:'ok',redis:'ok'} };
+                } else if (path === '/api/v1/system/host-metrics') {
+                    data = { os: 'Linux', logical_cpus: 8, cpu_percent: 23.5, uptime_seconds: 90060,
+                        memory: {total: 8589934592, available: 4294967296, percent: 50},
+                        disk: {total: 107374182400, available: 10737418240, percent: 90} };
+                }
                 else if (path.startsWith('/api/v1/agents')) {
                     agentRequests.push({path, method: request.method, body});
                     if (path === '/api/v1/agents' && request.method === 'POST') {
@@ -698,6 +706,23 @@ test('Vue login lands on the fixed welcome page and mounts dynamic navigation', 
     qrComplete = false;
     assert.equal(await evaluate("document.querySelector('.app-user').textContent.includes('测试员工')"), true);
     await navigate('/organization', '测试部门');
+});
+
+test('Service monitor shows four services, resource metrics and stateless checks', async () => {
+    menus.push({ id: '307', parent_id: '0', name: '服务监控', path: '/services', kind: 2, icon: 'activity', visible: 1, status: 1 });
+    try {
+        await navigate('/', '业务 MCP 服务');
+        await waitFor("document.body.innerText.split('已就绪').length === 5");
+        assert.equal(await evaluate("document.body.innerText.includes('CPU 使用率')"), false);
+        await navigate('/services', '部署服务器');
+        await waitFor("document.body.innerText.includes('23.5%') && document.body.innerText.includes('最近检查')");
+        const text = await evaluate("document.body.innerText");
+        assert.match(text, /可用 4.0 GiB/);
+        assert.match(text, /90.0%/);
+        assert.equal(text.split('不适用').length, 4);
+        await click('刷新');
+        await waitFor("document.querySelector('[aria-live=polite][aria-busy=false]') !== null");
+    } finally { menus.pop(); }
 });
 
 test('Feishu departments are read only even for a platform administrator', async () => {
