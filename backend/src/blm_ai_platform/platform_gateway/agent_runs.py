@@ -103,8 +103,8 @@ async def listing(agent_id: PathId, actor: Employee, db: Database, page: Page = 
         conditions.append(agent_run.c.status == status)
     total = await db.scalar(sa.select(sa.func.count()).select_from(agent_run).where(*conditions))
     rows = (await db.execute(sa.select(agent_run).where(*conditions)
-        .order_by(agent_run.c.create_date.desc(), agent_run.c.id.desc()).offset((page - 1) * 20).limit(20))).mappings().all()
-    return dict(items=[summary(row) for row in rows], total=total, page=page, page_size=20)
+        .order_by(agent_run.c.create_date.desc(), agent_run.c.id.desc()).offset((page - 1) * 10).limit(10))).mappings().all()
+    return dict(items=[summary(row) for row in rows], total=total, page=page, page_size=10)
 
 
 @router.get("/{run_id}", summary="读取本人沙箱任务、已完成步骤与最近100条事件")

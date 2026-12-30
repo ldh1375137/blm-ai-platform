@@ -4,7 +4,7 @@ import { defineComponent, onBeforeUnmount, ref, shallowRef, toRefs, watch } from
 import { Plus, Search, RotateCcw } from '@lucide/vue';
 
 import { useAuth } from '../auth';
-import { AccessPagination, shanghaiTime } from '../components/model-access';
+import { PAGE_SIZE, AccessPagination, shanghaiTime } from '../components/model-access';
 import { Badge, Button, DetailLink, ErrorNotice, Field, FilterActions, Modal, PageHeader, Panel } from '../components/ui';
 import { api,can,canResource } from '../lib/api';
 import type { McpAudit, McpCall, McpServer, McpServerInput, McpTool } from '../lib/api';
@@ -54,6 +54,7 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
             ['状态', callStatus(item.status)], ['耗时', duration(item)],
             ['返回条数', item.returned], ['结果字节数', item.result_bytes],
             ['会话 ID', item.conversation_id], ['运行 ID', item.run_id],
+            ['业务账号 ID', item.business_user_id || '—'], ['货主 ID', item.owner_id || '—'],
             ['请求参数（值已隐藏）', item.argument_names?.join('、') || '—'], ['参数摘要（SHA-256）', item.arguments_digest],
             ['错误码', item.error_code || '—'], ['失败原因', failureReasons[item.error_code] || (item.status >= 4 ? dictionaryLabel('mcp_call_status', item.status) : '—')],
         ] as const;
@@ -240,7 +241,7 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
                         <td>{item.tool_name || item.tool_id}</td><td>{duration(item)}</td>
                         <td class="text-center whitespace-nowrap">{callStatus(item.status)}</td><td>{shanghaiTime(item.created_at)}</td>
                     </tr>)}</tbody></> : <><thead><tr><th>请求 ID</th><th>序号</th><th>动作</th><th>目标</th><th>时间</th></tr></thead>
-                    <tbody>{audits.value.map((item, index) => <tr key={item.id}><td><DetailLink onClick={() => { open('detail'); detail.value = item; }}>{item.request_id || item.id}</DetailLink></td><td>{(page.value - 1) * 20 + index + 1}</td><td>{item.action}</td><td>{item.target_id}</td><td>{shanghaiTime(item.created_at)}</td></tr>)}</tbody></>}
+                    <tbody>{audits.value.map((item, index) => <tr key={item.id}><td><DetailLink onClick={() => { open('detail'); detail.value = item; }}>{item.request_id || item.id}</DetailLink></td><td>{(page.value - 1) * PAGE_SIZE + index + 1}</td><td>{item.action}</td><td>{item.target_id}</td><td>{shanghaiTime(item.created_at)}</td></tr>)}</tbody></>}
             </table></div>
             {!loading.value && !(tab.value === 'tools' ? tools.value.length : tab.value === 'servers' ? servers.value.length : tab.value === 'calls' ? calls.value.length : audits.value.length) && <p class="p-6 text-center text-sm text-muted">暂无可查看的记录。</p>}
             {['calls', 'audits'].includes(tab.value) && <AccessPagination page={page.value} total={total.value} loading={loading.value} onPage={value => page.value = value} />}
@@ -261,7 +262,7 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
                     <label class="grid gap-1 text-sm">环境<select class="ui-select" value={draft.value.environment} onChange={event => draft.value.environment = Number((event.target as HTMLSelectElement).value) as 1 | 2}><option value="1">测试</option><option value="2">生产</option></select></label>
                     <Field label="凭据引用（可选）" hint="填写服务端凭据引用名称，不填令牌" maxlength={100} onInput={event => draft.value.credential_ref = (event.target as HTMLInputElement).value} />
                 </> : dialog.value === 'publish' ? <>
-                    <p class="text-sm">{selected.value?.name} · 版本 {selected.value?.id}。发布仅更新版本；使用授权统一在权限中心配置。</p>
+                    <p class="text-sm">{selected.value?.name} · 版本 {selected.value?.id}。发布仅更新版本；使用授权统一在系统管理的角色管理中配置。</p>
                     <Field label="核查依据" defaultValue={review.value} required minlength={5} maxlength={1000} onInput={event => review.value = (event.target as HTMLInputElement).value} />
                     <label class="flex items-start gap-2 text-sm"><input type="checkbox" required checked={confirmed.value} onChange={event => confirmed.value = (event.target as HTMLInputElement).checked} />已核查工具只访问公司公共资源且无写入副作用；不能只依据远端只读注解。</label>
                 </> : <>

@@ -1,3 +1,4 @@
+import { AccessPagination, PAGE_SIZE } from '../components/model-access';
 import { defineComponent, ref, toRefs, watch } from 'vue';
 
 import { formatMoney } from '../lib/money';
@@ -9,7 +10,7 @@ export const InvocationSettingsPage = defineComponent((props: { currency: ModelC
     const { user } = toRefs(useAuth());
     const budgets = ref<InvocationBudget[]>([]);
     const budget = ref<InvocationBudget | null>(null);
-    const page = ref(1);
+    const page = ref(1), total = ref(0);
     const revision = ref(0);
     const busy = ref(false);
     const loading = ref(false);
@@ -22,7 +23,7 @@ export const InvocationSettingsPage = defineComponent((props: { currency: ModelC
         loading.value = true;
         error.value = null;
         budgets.value = [];
-        const read = api.invocationBudgets(page.value, controller.signal).then(data => { if (!controller.signal.aborted) budgets.value = data.items; });
+        const read = api.invocationBudgets(page.value, controller.signal).then(data => { if (!controller.signal.aborted) { budgets.value = data.items; total.value = data.total; } });
         read.catch(failure => { if (!controller.signal.aborted) error.value = failure; }).finally(() => { if (!controller.signal.aborted) loading.value = false; });
         onCleanup(() => controller.abort());
     }, { immediate: true, flush: 'post' });
@@ -43,9 +44,9 @@ export const InvocationSettingsPage = defineComponent((props: { currency: ModelC
         <ErrorNotice error={error.value} />{success.value && <p role="status" class="mb-3 p-3 text-sm text-brand">{success.value}</p>}
         <div class="page-actions mb-3 flex"><Button disabled={busy.value || loading.value} onClick={() => { budget.value = null; editing.value = true; }}>新增</Button></div>
         <Panel class="mb-3"><div class="table-scroll"><table class="ui-table min-w-[850px]"><caption class="sr-only">调用配置</caption><thead><tr>{['序号', '员工、部门或应用名称', '范围', '月度上限', '币种', '状态', '操作'].map(title => <th key={title}>{title}</th>)}</tr></thead><tbody>
-            {budgets.value.map((item, index) => <tr key={item.id}><td>{(page.value - 1) * 20 + index + 1}</td><td><span>{item.subject_name || (item.scope === 2 ? '部门不存在或已删除' : item.scope===5?'应用不存在或已删除':'员工不存在或已删除')}</span></td><td>{item.scope === 2 ? '部门' : item.scope===5?'应用':'员工'}</td><td>{formatMoney(item.monthly_limit)}</td><td>{item.currency}</td><td>{item.status === 1 ? '启用' : '停用'}</td><td><Button type="button" variant="ghost" disabled={busy.value} onClick={() => { budget.value = item; editing.value = true; }}>编辑</Button></td></tr>)}
+            {budgets.value.map((item, index) => <tr key={item.id}><td>{(page.value - 1) * PAGE_SIZE + index + 1}</td><td><span>{item.subject_name || (item.scope === 2 ? '部门不存在或已删除' : item.scope===5?'应用不存在或已删除':'员工不存在或已删除')}</span></td><td>{item.scope === 2 ? '部门' : item.scope===5?'应用':'员工'}</td><td>{formatMoney(item.monthly_limit)}</td><td>{item.currency}</td><td>{item.status === 1 ? '启用' : '停用'}</td><td><Button type="button" variant="ghost" disabled={busy.value} onClick={() => { budget.value = item; editing.value = true; }}>编辑</Button></td></tr>)}
             {!budgets.value.length && <tr><td colspan={7} class="text-center">{loading.value ? '正在加载…' : error.value ? '读取失败，请重新打开页面' : '暂无配置'}</td></tr>}
-        </tbody></table></div><div class="table-pagination"><span>第 {page.value} 页 · 每页20条</span><div class="flex gap-2"><Button type="button" variant="secondary" disabled={busy.value || loading.value || page.value <= 1} onClick={() => page.value = page.value - 1}>上一页</Button><Button type="button" variant="secondary" disabled={busy.value || loading.value || budgets.value.length < 20} onClick={() => page.value = page.value + 1}>下一页</Button></div></div></Panel>
+        </tbody></table></div><AccessPagination page={page.value} total={total.value} loading={busy.value || loading.value} onPage={v=>page.value=v}/></Panel>
         {editing.value && <Modal title={budget.value ? "编辑配置" : "新增"} busy={busy.value} error={error.value} onClose={() => editing.value = false}><form key={`${budget.value?.id ?? 'new'}-${revision.value}`} onSubmit={event => void save(event)}><fieldset disabled={busy.value || loading.value} class="space-y-4">
             {budget.value && <p class="text-sm">预算对象：{budget.value.subject_name || '名称不可用'}（{budget.value.scope === 2 ? '部门' : budget.value.scope===5?'应用':'员工'}）</p>}<div class="grid gap-4 md:grid-cols-2">
                 {<><div><label for="budget-scope" class="ui-field-label">预算范围</label><select id="budget-scope" required name="scope" class="ui-select" v-initialValue={budget.value?.scope ?? 3} disabled={!!budget.value}><SelectValue /><option value="3">员工跨模型预算</option><option value="2">部门跨模型预算</option><option value="5">应用跨模型预算</option></select>{budget.value && <input type="hidden" name="scope" value={budget.value.scope} />}</div><Field label="员工、部门或应用ID" name="subject_id" required pattern="[0-9]+" readonly={!!budget.value} defaultValue={budget.value?.subject_id} /><Field label="月度金额上限" name="amount" required pattern="[0-9]+([.][0-9]{1,2})?" defaultValue={budget.value ? Number(budget.value.monthly_limit).toFixed(2) : undefined} /><Field label="调整原因" name="reason" maxlength={2000} /></>}

@@ -2,7 +2,7 @@ import { dictionaryLabel, dictionaryOptions } from '../lib/dictionaries';
 import { defineComponent, ref, toRefs, watch } from 'vue';
 import { useAuth } from '../auth';
 import { api, can, type EmployeeKey, type Paged } from '../lib/api';
-import { AccessPagination, shanghaiTime } from '../components/model-access';
+import { PAGE_SIZE, AccessPagination, shanghaiTime } from '../components/model-access';
 import { Badge, Button, DetailLink, ErrorNotice, Field, FilterActions, Modal, PageHeader, Panel, SelectValue } from '../components/ui';
 
 
@@ -64,7 +64,7 @@ export const EmployeeKeysPage = defineComponent(() => {
                 <div class="table-scroll"><table class="ui-table min-w-[1200px]"><caption class="sr-only">员工当前密钥</caption>
                     <thead><tr>{['序号', '员工', '部门', '公开标识', '领取 / 轮换时间', '最近调用', '有效期至', '状态', '操作'].map(title => <th key={title} class={title === '状态' || title === '操作' ? 'table-action' : undefined}>{title}</th>)}</tr></thead>
                     <tbody>{data.value?.items.map((item, index) => <tr key={item.user_id}>
-                        <td class="table-index">{(page.value - 1) * 20 + index + 1}</td>
+                        <td class="table-index">{(page.value - 1) * PAGE_SIZE + index + 1}</td>
                         <td>{item.employee?.display_name || '员工资料不可用'}<div class="text-xs text-muted">{item.employee?.username || '账号名称不可用'}{item.employee && item.employee.status !== 1 && ' · 账号不可用'}</div></td>
                         <td>{item.employee?.department_name || '未分配 / 不可用'}</td><td class="font-mono"><DetailLink disabled={busy.value || loading.value} onClick={() => open(item, 'detail')}>{item.key.public_id}</DetailLink></td>
                         <td>{shanghaiTime(item.created_at)}</td><td>{item.last_used_at ? shanghaiTime(item.last_used_at) : '暂无调用'}</td><td>{shanghaiTime(item.key.valid_until)}</td>

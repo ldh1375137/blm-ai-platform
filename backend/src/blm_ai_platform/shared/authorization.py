@@ -17,6 +17,17 @@ def require_capability(actor, code):
 
 
 def resource_allowed(actor, resource_type, resource_id, action, environment=None):
+    if resource_type in {"model","agent","skill","mcp_server","tool"}:
+        if getattr(actor, "admin", False):
+            return True
+        if resource_type in {"agent","mcp_server"} and action in {"edit","approve","publish"}:
+            return capable(actor, ("agent" if resource_type=="agent" else "mcp") + ":" + action)
+        if resource_type == "agent" and action == "view" and capable(actor, "agent:edit"):
+            return True
+        if resource_type == "mcp_server" and action == "view":
+            return capable(actor, "mcp:read")
+    if resource_type == "connector" and action == "use_credential" and getattr(actor, "admin", False):
+        return True
     return any(item["resource_type"] == resource_type and str(item["resource_id"]) == str(resource_id)
         and item["action"] == action and item["environment"] == (environment or actor.environment) for item in actor.resource_access)
 

@@ -1,5 +1,5 @@
 import { dictionaryLabel } from '../lib/dictionaries';
-import { defineComponent } from 'vue';
+import { defineComponent, ref } from 'vue';
 import { Badge, Button } from './ui';
 import type { ModelRoute } from '../lib/api';
 
@@ -31,12 +31,29 @@ export const RouteDetails = defineComponent((props: { route: ModelRoute }) => {
     };
 }, { name: 'RouteDetails', inheritAttrs: false, props: ['route'] });
 
-export const AccessPagination = defineComponent((props: { page: number; total: number; loading: boolean; onPage: (page: number) => void }) => {
+export const PAGE_SIZE = 10;
 
+export const AccessPagination = defineComponent((props: { page: number; total: number; loading: boolean; onPage: (page: number) => void }) => {
+    const input = ref<HTMLInputElement>();
+    function jump() {
+        const field = input.value;
+        if (!field || props.loading || !field.value || !field.reportValidity()) return;
+        if (field.valueAsNumber !== props.page) props.onPage(field.valueAsNumber);
+    }
     return () => {
-        return <div class="table-pagination"><span>共 {props.total} 条 · 第 {props.page} 页 · 20 条/页</span><div class="flex gap-2">
-        <Button type="button" variant="secondary" disabled={props.loading || props.page <= 1} onClick={() => props.onPage(props.page - 1)}>上一页</Button>
-        <Button type="button" variant="secondary" disabled={props.loading || props.page * 20 >= props.total} onClick={() => props.onPage(props.page + 1)}>下一页</Button>
-    </div></div>;
+        const last = Math.max(1, Math.ceil(props.total / PAGE_SIZE));
+        return <div class="table-pagination">
+            <span>共 {props.total} 条 · 第 {props.page}/{last} 页 · {PAGE_SIZE} 条/页</span>
+            <div class="flex items-center gap-2">
+                <Button type="button" variant="secondary" disabled={props.loading || props.page <= 1} onClick={() => props.onPage(props.page - 1)}>上一页</Button>
+                <Button type="button" variant="secondary" disabled={props.loading || props.page >= last} onClick={() => props.onPage(props.page + 1)}>下一页</Button>
+            </div>
+            <div class="flex items-center gap-2">
+                <input ref={input} key={props.page} aria-label="跳转页码" class="ui-input" style={{width:'72px'}} type="number"
+                    min={1} max={last} step={1} value={props.page} disabled={props.loading || !props.total}
+                    onKeydown={event=>{ if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); jump(); } }}/>
+                <Button type="button" variant="secondary" disabled={props.loading || !props.total} onClick={jump}>跳转</Button>
+            </div>
+        </div>;
     };
-}, { name: 'AccessPagination', inheritAttrs: false, props: ['page', 'total', 'loading', 'onPage'] });
+}, { name: 'AccessPagination', props: ['page', 'total', 'loading', 'onPage'] });

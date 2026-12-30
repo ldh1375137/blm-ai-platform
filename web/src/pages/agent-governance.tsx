@@ -2,7 +2,7 @@ import { dictionaryLabel } from '../lib/dictionaries';
 import { defineComponent, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import { useAuth } from '../auth';
 import { Button, ErrorNotice, Field } from '../components/ui';
-import { AccessPagination, shanghaiTime } from '../components/model-access';
+import { PAGE_SIZE, AccessPagination, shanghaiTime } from '../components/model-access';
 import { agentRead, agentSave, can, canResource } from '../lib/api';
 import { requestKey } from '../lib/request-key';
 
@@ -20,6 +20,7 @@ const categories=[['normal','正常回答'],['missing_parameters','缺少参数'
 export const AgentGovernance=defineComponent((props:{agentId:string;onBusy:(value:boolean)=>void;section:'release'|'approval'})=>{
     const auth=useAuth(), error=shallowRef<unknown>(null), notice=ref(''), busy=ref(false), loading=ref(false);
     const actions=ref<Action[]>([]), versions=ref<Version[]>([]), evaluations=ref<Evaluation[]>([]);
+    const versionPage=ref(1), versionTotal=ref(0);
     const definition=ref<Definition|null>(null), versionId=ref('');
     const suite=ref<Case[]>(categories.filter(([category])=>['normal','permission_denied'].includes(category)).map(([category,name])=>({category,name,request:'',expected_text:'',expected_error:'',expected_tools:[]})));
     const reason=ref(''), decision=ref<{action:Action;key:string;approve:boolean}|null>(null);
@@ -38,9 +39,9 @@ export const AgentGovernance=defineComponent((props:{agentId:string;onBusy:(valu
             const [current,proposals]=await Promise.all([agentRead<Definition>(base,controller.signal),props.section==='approval'?agentRead<{items:Action[]}>(`${base}/actions`,controller.signal):Promise.resolve({items:[] as Action[]})]);
             if(!alive)return;definition.value=current;actions.value=proposals.items;
             if(props.section==='release'&&(editor()||publisher())){
-                const [history,proofs,cases]=await Promise.all([agentRead<{items:Version[]}>(`${base}/versions?page=1`,controller.signal),
+                const [history,proofs,cases]=await Promise.all([agentRead<{items:Version[];total:number}>(`${base}/versions?page=${versionPage.value}`,controller.signal),
                     agentRead<{items:Evaluation[];total:number}>(`${base}/evaluations?page=${proofPage.value}`,controller.signal),agentRead<{cases:Case[]}|null>(`${base}/eval-suites/current`,controller.signal)]);
-                if(!alive)return;versions.value=history.items;evaluations.value=proofs.items;proofTotal.value=proofs.total;if(cases)suite.value=cases.cases;
+                if(!alive)return;versions.value=history.items;versionTotal.value=history.total;evaluations.value=proofs.items;proofTotal.value=proofs.total;if(cases)suite.value=cases.cases;
                 if(!versionId.value)versionId.value=history.items[0]?.id||'';
             }
         }catch(failure){if(alive)error.value=failure;}finally{if(alive)loading.value=false;}
@@ -75,6 +76,8 @@ export const AgentGovernance=defineComponent((props:{agentId:string;onBusy:(valu
         </>:<>
             <p>当前发布版本：{definition.value?.published_version_id==='0'?'未发布':definition.value?.published_version_id}。发布和回滚均要求当前有效评测，已有任务固定原版本。</p>
             {(editor()||publisher())&&<label class="block">版本<select class="ui-select" value={versionId.value} onChange={event=>{versionId.value=(event.target as HTMLSelectElement).value;evaluationKey.value=requestKey();}}>{versions.value.map(item=><option key={item.id} value={item.id}>v{item.version_no}</option>)}</select></label>}
+            {(editor()||publisher())&&versionTotal.value>PAGE_SIZE&&<AccessPagination page={versionPage.value} total={versionTotal.value}
+                loading={loading.value||busy.value} onPage={v=>{versionPage.value=v;versionId.value='';evaluationKey.value=requestKey();void load();}}/>}
             {editor()&&<>
                 <details><summary>维护核心用例集</summary><form class="space-y-4 pt-3" onSubmit={event=>{event.preventDefault();void act('/eval-suites',{lock_version:definition.value!.lock_version,cases:suite.value},'必测集已固化，旧评测不能用于发布。');}}>
                     {suite.value.map((item,index)=><fieldset key={index} disabled={busy.value} class="space-y-2 rounded border border-line p-3"><legend>{item.name}</legend><Field label="用例名称" required value={item.name} onInput={event=>item.name=(event.target as HTMLInputElement).value}/><label>场景<select class="ui-select" value={item.category} onChange={event=>item.category=(event.target as HTMLSelectElement).value}>{categories.map(([value,label])=><option value={value}>{label}</option>)}</select></label>

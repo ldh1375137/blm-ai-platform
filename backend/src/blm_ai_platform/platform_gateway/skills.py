@@ -46,20 +46,11 @@ class SkillVersionInput(BaseModel):
     version: int = Field(ge=0)
 
 
-class SkillRolesInput(SkillVersionInput):
-    role_ids: list[Annotated[str, Field(pattern=r"^[1-9][0-9]{0,18}$")]] = Field(max_length=100)
-
-    @model_validator(mode="after")
-    def unique_roles(self):
-        if len(set(self.role_ids)) != len(self.role_ids):
-            raise ValueError("角色不能重复")
-        if any(int(value) >= 2**63 for value in self.role_ids):
-            raise ValueError("角色ID超出范围")
-        return self
-
-
 def visible_to(actor):
-    return sa.true() if capable(actor, "skill:read") else sa.false()
+    if actor.admin:
+        return sa.true()
+    return skill.c.id.in_([int(item["resource_id"]) for item in actor.resource_access
+        if item["resource_type"] == "skill" and item["action"] == "use" and item["environment"] == actor.environment])
 
 
 async def require_skill(db, skill_id, *, version=None):
@@ -108,8 +99,8 @@ async def available(actor: Employee, db: Database, page: Page = 1,
         conditions.append(skill_version.c.snapshot["name"].as_string().startswith(query.strip(), autoescape=True))
     total = await db.scalar(sa.select(sa.func.count()).select_from(published).where(*conditions))
     rows = (await db.execute(sa.select(skill_version.c.snapshot).select_from(published).where(*conditions)
-        .order_by(skill.c.id.desc()).offset((page - 1) * 20).limit(20))).scalars().all()
-    return dict(items=rows, total=total, page=page, page_size=20)
+        .order_by(skill.c.id.desc()).offset((page - 1) * 10).limit(10))).scalars().all()
+    return dict(items=rows, total=total, page=page, page_size=10)
 
 
 def draft_changed(row, snapshot):
@@ -128,11 +119,11 @@ async def management(actor: Employee, db: Database, page: Page = 1,
         skill_version, sa.and_(skill_version.c.id == skill.c.published_version_id,
             skill_version.c.skill_id == skill.c.id, common_filter(skill_version))))
         .where(*conditions).order_by(skill.c.id.desc())
-        .offset((page - 1) * 20).limit(20))).mappings().all()
+        .offset((page - 1) * 10).limit(10))).mappings().all()
     return dict(items=[dict(id=str(row["id"]), code=row["code"], name=row["name"], description=row["description"],
         status=row["status"], version=row["lock_version"], published_version=row["version_number"],
         pending=row["status"] == 1 and draft_changed(row, row["snapshot"] or {}),
-        updated_at=iso_date(row["modify_date"])) for row in rows], total=total, page=page, page_size=20)
+        updated_at=iso_date(row["modify_date"])) for row in rows], total=total, page=page, page_size=10)
 
 
 @router.get("/available/{skill_id}", summary="员工查看有权使用的Skill发布内容")
@@ -242,10 +233,6 @@ async def disable(skill_id: PathId, body: SkillVersionInput, actor: Employee, db
     return dict(version=body.version + 1)
 
 
-@router.put("/{skill_id}/roles", summary="替换Skill使用角色，空列表仅管理员可使用")
-async def roles(skill_id: PathId, body: SkillRolesInput, actor: Employee, db: Database, request: Request):
-    raise AppError(410, "skill_role_grants_retired", "Skill已改为模块动作授权，请到权限中心管理")
-
 @router.get("/{skill_id}/versions", summary="管理员分页查看不可变发布内容")
 async def versions(skill_id: PathId, actor: Employee, db: Database, page: Page = 1):
     require_capability(actor, "skill:read")
@@ -253,9 +240,9 @@ async def versions(skill_id: PathId, actor: Employee, db: Database, page: Page =
     conditions = [common_filter(skill_version), skill_version.c.skill_id == skill_id]
     total = await db.scalar(sa.select(sa.func.count()).select_from(skill_version).where(*conditions))
     rows = (await db.execute(sa.select(skill_version).where(*conditions).order_by(skill_version.c.version.desc())
-        .offset((page - 1) * 20).limit(20))).mappings().all()
+        .offset((page - 1) * 10).limit(10))).mappings().all()
     return dict(items=[dict(**row["snapshot"], created_at=iso_date(row["create_date"])) for row in rows],
-        total=total, page=page, page_size=20)
+        total=total, page=page, page_size=10)
 
 
 @router.get("/{skill_id}/audits", summary="管理员分页查看Skill修改日志")
@@ -273,14 +260,16 @@ async def audit_page(db, actor, page, conditions):
     if "*" not in users:conditions.append(skill_audit.c.create_user_id.in_([int(actor.id)]+[int(v) for v in users if v.isdigit()]))
     total = await db.scalar(sa.select(sa.func.count()).select_from(source).where(*conditions))
     rows = (await db.execute(sa.select(skill_audit, skill.c.name).select_from(source).where(*conditions).order_by(skill_audit.c.create_date.desc(),
-        skill_audit.c.id.desc()).offset((page - 1) * 20).limit(20))).mappings().all()
+        skill_audit.c.id.desc()).offset((page - 1) * 10).limit(10))).mappings().all()
     return dict(items=[dict(id=str(row["id"]), skill_name=row["name"], action=row["action"], actor=row["create_user_name"],
         created_at=iso_date(row["create_date"]), request_id=row["request_id"], details=row["details"] if log_allowed(actor,"content",row["create_user_id"]) else {"redacted":True}) for row in rows],
-        total=total, page=page, page_size=20)
+        total=total, page=page, page_size=10)
 
 
 async def execution_skill(db, actor, skill_id):
     """提交运行时固定已发布内容，草稿编辑和后续发布不改变本次任务"""
+    from blm_ai_platform.shared.authorization import require_resource
+    require_resource(actor, "skill", skill_id, "use")
     require_capability(actor, "skill:read")
     await require_skill(db, skill_id)
     row = (await db.execute(sa.select(skill_version.c.snapshot).select_from(skill.join(skill_version,

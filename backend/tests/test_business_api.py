@@ -22,8 +22,8 @@ class BusinessApiTests(IsolatedAsyncioTestCase):
             "https://ams-test.uparcel.cn", "https://wms-test.uparcel.cn", "https://oms-test.uparcel.cn"])
         self.settings.environment = "local"
         self.tools = {tool.name: tool for tool in api_tools(self.settings)}
-        self.scope = dict(binding={"id": "301"}, source_changed=False)
-        self.user = dict(id="301", status=0)
+        self.scope = dict(binding={"id": "301"}, source_changed=False, oms_owner_id="11")
+        self.user = dict(id="301", status=0, ownerId="11")
         self.page = dict(total="45", current="2", size="20", rows=[
             dict(ownerId="11", ownerName="合成货主", privateField="must not reach model")])
         self.calls = []
@@ -31,7 +31,10 @@ class BusinessApiTests(IsolatedAsyncioTestCase):
     async def invoke(self, name="list_owners", arguments=None, scope=None, response=None):
         def handle(request):
             self.calls.append(request)
-            data = {"user": self.user} if request.url.path == "/wms/user/getInfo" else self.page
+            user = self.user
+            if user and request.headers["x-system-code"] == "OMS":
+                user = {"hasProxyOwnerLogin": True, **user}
+            data = {"user": user} if request.url.path == "/wms/user/getInfo" else self.page
             if "/base/dict/data/type/" in request.url.path:
                 data = [dict(dictValue="1", dictLabel="示例状态")]
             return response or httpx.Response(200, json=dict(code=1, data=data))
@@ -57,7 +60,10 @@ class BusinessApiTests(IsolatedAsyncioTestCase):
         tool = self.tools["list_owners"]
         async def upstream(request):
             self.calls.append(request)
-            data = {"user": self.user} if request.url.path == "/wms/user/getInfo" else self.page
+            user = self.user
+            if user and request.headers["x-system-code"] == "OMS":
+                user = {"hasProxyOwnerLogin": True, **user}
+            data = {"user": user} if request.url.path == "/wms/user/getInfo" else self.page
             return httpx.Response(200, json=dict(code=1, data=data))
 
         async with (
@@ -203,6 +209,20 @@ class BusinessApiTests(IsolatedAsyncioTestCase):
             await self.invoke("list_warehouses", {"page": 1, "userId": "301"})
         self.assertEqual(self.calls, [])
 
+    async def test_oms_rejects_wrong_owner_and_non_proxy_before_query(self):
+        for changes in (dict(ownerId="0"), dict(ownerId="22"), dict(ownerId="11", hasProxyOwnerLogin=False)):
+            self.user.update(changes)
+            self.calls.clear()
+            with self.assertRaises(AppError):
+                await self.invoke("oms_query_products")
+            self.assertEqual(len(self.calls), 1)
+
+    async def test_oms_rejects_foreign_rows(self):
+        self.page["rows"] = [dict(ownerId="22")]
+        with self.assertRaises(AppError) as caught:
+            await self.invoke("oms_query_products")
+        self.assertEqual(caught.exception.code, "oms_owner_mismatch")
+
     async def test_oms_identity_uses_ams_with_oms_system_then_oms_query(self):
         await self.invoke("oms_query_products")
         self.assertEqual([r.url.host for r in self.calls], ["ams-test.uparcel.cn", "oms-test.uparcel.cn"])
@@ -294,6 +314,39 @@ class BusinessApiTests(IsolatedAsyncioTestCase):
                 method="tools/call", params=dict(name="list_owners", arguments={})), None, SimpleNamespace(scalar=AsyncMock(return_value="20261229_0033")), request, "oms")
         self.assertEqual(result["error"]["code"], -32602)
         scope.assert_not_awaited()
+
+    async def test_agent_order_owner_matched_only_in_same_run(self):
+        cache = {}
+        redis = SimpleNamespace(get=AsyncMock(side_effect=cache.get),
+            set=AsyncMock(side_effect=lambda k, v, ex: cache.update({k: v})))
+        storage = SimpleNamespace(redis=redis, redis_key=lambda k: k)
+        request = SimpleNamespace(headers={}, app=SimpleNamespace(state=SimpleNamespace(
+            settings=self.settings, storage=storage, internal_client=None, mcp_http=None)))
+        actor = BrowserPrincipal(id="201", username="fixture", display_name="fixture", admin=True,
+            permissions=["tool:outbound_progress:call", "tool:oms_outbound_progress:call", "credential:use"],
+            resource_access=[dict(resource_type="connector", resource_id=i, action="use_credential", environment=1)
+                for i in ("2", "3")])
+        scope = dict(binding={"id": "301"}, source_changed=False, version=1, source_digest="fixture",
+            proxy_owners=["11", "12"])
+        db = SimpleNamespace(commit=AsyncMock())
+        with (
+            patch.object(business, "effective_scope", new=AsyncMock(return_value=scope)),
+            patch.object(business, "authorized_token", new=AsyncMock(return_value=SecretStr("Bearer operator"))),
+            patch.object(business_sessions, "api_request", new=AsyncMock(side_effect=[
+                dict(user=dict(id=301, status=0)), dict(ownerId=12, tokenPrefix="Bearer", expireIn=60, accessToken="proxy")])),
+            patch.object(business, "call_api_tool", new=AsyncMock(return_value=dict(
+                rows=[dict(orderNo="ORDER", ownerId="12")]))) as query,
+            patch.object(business, "audit_action", new=AsyncMock()) as audit,
+        ):
+            for name in ("outbound_progress", "oms_outbound_progress"):
+                await business.execute_business_tool(request, db, actor, self.tools[name], dict(order_no="ORDER"), agent_run=42)
+            self.assertEqual(query.call_args.args[3]["binding"]["id"], "301")
+            self.assertEqual(audit.call_args.args[-1]["owner_id"], "12")
+            with self.assertRaises(AppError) as caught:
+                await business.execute_business_tool(request, db, actor, self.tools["oms_outbound_progress"],
+                    dict(order_no="ORDER"), agent_run=43)
+            self.assertEqual(caught.exception.code, "oms_selection_required")
+            self.assertEqual(query.await_count, 2)
 
     async def test_mcp_business_error_is_audited_without_raw_arguments_or_credentials(self):
         request = SimpleNamespace(headers={"X-Chat-Run": "22", "X-Chat-Conversation": "33"},

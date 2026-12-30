@@ -5,7 +5,7 @@ import { RouterLink, useRoute, useRouter } from 'vue-router';
 import { Plus, ArrowUp, ChevronDown, Settings2, Square, Pencil, Trash2, RotateCcw, PanelLeft, MessageSquare, Copy, Check, X, Sparkles, ArrowDown, Plug, Search, Atom } from '@lucide/vue';
 
 import { Badge, Button, ErrorNotice, Field, Modal } from '../components/ui';
-import { shanghaiTime } from '../components/model-access';
+import { AccessPagination, PAGE_SIZE, shanghaiTime } from '../components/model-access';
 import { api, ApiError } from '../lib/api';
 import type { ChatConversation, ChatDetail, ChatMessage, ChatModel, ChatRun, ChatRunInput, Paged, SkillVersion } from '../lib/api';
 import { requestKey } from '../lib/request-key';
@@ -105,14 +105,14 @@ export const ChatPage = defineComponent(() => {
             }
         }
     }
-    async function moreSkills() {
+    async function loadSkills(target: number) {
         if (skillLoading.value) return;
         skillLoading.value = true; skillError.value = null;
         try {
-            const data = await api.availableSkills(skillPage.value + 1, modelController.signal);
+            const data = await api.availableSkills(target, modelController.signal);
             if (!modelController.signal.aborted) {
-                const loaded = new Set(skills.value.map(item => item.id));
-                skills.value = [...skills.value, ...data.items.filter(item => !loaded.has(item.id))];
+                const selected = selectedSkill.value;
+                skills.value = selected && !data.items.some(item => item.id === selected.id) ? [selected, ...data.items] : data.items;
                 skillPage.value = data.page; skillTotal.value = data.total;
             }
         } catch (failure) { if (!modelController.signal.aborted) skillError.value = failure; }
@@ -187,7 +187,7 @@ export const ChatPage = defineComponent(() => {
         onCleanup(() => { controller.abort(); closeStream(); });
     }, { immediate: true });
     onMounted(() => {
-        void moreSkills();
+        void loadSkills(1);
         void api.chatModels(modelController.signal).then(data => {
             if (modelController.signal.aborted) return;
             models.value = data.items;
@@ -417,7 +417,7 @@ export const ChatPage = defineComponent(() => {
                     </div>)}
                     {!history.value?.items.length && <p class="chat-history-empty">{listLoading.value ? '正在加载…' : '你的对话会保存在这里'}</p>}
                 </nav>
-                <div class="chat-history-pagination"><Button variant="ghost" disabled={page.value <= 1 || listLoading.value} onClick={() => page.value--}>上一页</Button><span>{page.value}</span><Button variant="ghost" disabled={!history.value || page.value * 20 >= history.value.total || listLoading.value} onClick={() => page.value++}>下一页</Button></div>
+                <div class="chat-history-pagination"><AccessPagination page={page.value} total={history.value?.total ?? 0} loading={listLoading.value} onPage={v=>page.value=v}/></div>
                 <p class="chat-history-note">会话仅本人可见</p>
             </aside>
             <div class="chat-stage">
@@ -474,7 +474,7 @@ export const ChatPage = defineComponent(() => {
                         {activeRun.value && <p role="status" class="chat-generation-state">{snapshot.value?.cancel_requested ? '已请求停止，正在保存回答及处理用量…' : '正在生成回答，离开页面后仍会继续。'}</p>}
                         {snapshot.value && !running(snapshot.value.status) && snapshot.value.error_message && <ErrorNotice error={snapshot.value.error_message} />}
                         {uncertain.value?.conversationId === selectedId.value && <div class="chat-recovery"><p>提交结果尚未确认。恢复会沿用原提交，不新增调用。</p><Button variant="secondary" busy={pending.value} onClick={() => void send(false, true)}>恢复本轮提交</Button></div>}
-                        {!models.value.length && <p class="chat-model-notice">{auth.user?.admin ? '暂无可用模型，请检查发布、启用状态及费率。' : <>请先在 <RouterLink to="/model-catalog?view=usage" class="text-brand">逻辑模型</RouterLink> 申请使用，由管理员配置费率及预算。</>}</p>}
+                        {!models.value.length && <p class="chat-model-notice">{auth.user?.admin ? '暂无可用模型，请检查发布、启用状态及费率。' : <>暂无可用模型，请联系管理员配置角色的 <RouterLink to="/model-catalog?view=usage" class="text-brand">逻辑模型</RouterLink> 权限及预算。</>}</p>}
                         <form class="chat-composer" onSubmit={event => { event.preventDefault(); if (!activeRun.value && !uncertain.value) void send(); }}>
                             <label for="chat-content" class="sr-only">发送给模型的文本</label><textarea id="chat-content" class="chat-textarea" rows={2} value={draft.value} maxlength={16000} required placeholder="向 BLM AI 提问…" disabled={!!activeRun.value || pending.value || !!uncertain.value} onInput={event => draft.value = (event.target as HTMLTextAreaElement).value}
                                 onKeydown={event => {
@@ -483,6 +483,8 @@ export const ChatPage = defineComponent(() => {
                                     if (!event.repeat && !activeRun.value && !pending.value && !uncertain.value && selectedModel.value && draft.value.trim()) (event.currentTarget as HTMLTextAreaElement).form?.requestSubmit();
                                 }} />
                             <div class="chat-composer-toolbar">
+                                {skillTotal.value > PAGE_SIZE && <AccessPagination page={skillPage.value} total={skillTotal.value}
+                                    loading={skillLoading.value || !!activeRun.value || pending.value || !!uncertain.value} onPage={v=>void loadSkills(v)}/>}
                                 <div class="chat-skill-controls">
                                     <fieldset disabled={!!activeRun.value || pending.value || !!uncertain.value} class="chat-model-field">
                                         <label for="chat-skill" class="sr-only">选择Skill</label>
@@ -496,7 +498,7 @@ export const ChatPage = defineComponent(() => {
                                             <ChevronDown size={13} aria-hidden="true" />
                                         </div>
                                     </fieldset>
-                                    {(skillPage.value * 20 < skillTotal.value || skillPage.value === 0) && <button type="button" class="chat-text-action chat-skill-more" disabled={skillLoading.value || !!activeRun.value || pending.value || !!uncertain.value} onClick={() => void moreSkills()}>{skillLoading.value ? '加载中…' : '更多Skill'}</button>}
+                                    {skillPage.value === 0 && <button type="button" class="chat-text-action chat-skill-more" disabled={skillLoading.value} onClick={() => void loadSkills(1)}>{skillLoading.value ? '加载中…' : '重试加载Skill'}</button>}
                                     <RouterLink to="/skills" class="chat-icon chat-skill-manage" title="Skill管理" aria-label="Skill管理"><Settings2 size={16} /></RouterLink>
                                 </div>
                                 <div class="chat-composer-controls">

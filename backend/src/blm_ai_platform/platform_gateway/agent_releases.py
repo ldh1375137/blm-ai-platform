@@ -77,9 +77,7 @@ def authorize(actor, agent_id, *, publish=False):
 
 def read_evidence(actor, agent_id):
     from blm_ai_platform.shared.authorization import capable
-    if capable(actor, "agent:edit") and any(item["resource_type"] == "agent"
-        and str(item["resource_id"]) == str(agent_id) and item["action"] == "edit"
-        and item["environment"] == actor.environment for item in actor.resource_access):
+    if capable(actor, "agent:edit"):
         authorize(actor, agent_id)
     else:
         authorize(actor, agent_id, publish=True)
@@ -146,7 +144,7 @@ async def evaluate(agent_id: PathId, body: EvaluationInput, actor: Employee, db:
 async def evaluations(agent_id: PathId, actor: Employee, db: Database, page: Page = 1):
     read_evidence(actor, agent_id)
     rows = (await db.execute(sa.select(evaluation).where(common_filter(evaluation), evaluation.c.agent_id == agent_id)
-        .order_by(evaluation.c.create_date.desc(), evaluation.c.id.desc()).offset((page - 1) * 20).limit(20))).mappings().all()
+        .order_by(evaluation.c.create_date.desc(), evaluation.c.id.desc()).offset((page - 1) * 10).limit(10))).mappings().all()
     total = await db.scalar(sa.select(sa.func.count()).select_from(evaluation).where(common_filter(evaluation), evaluation.c.agent_id == agent_id))
     return dict(items=[dict(id=str(row["id"]), version_id=str(row["version_id"]), status=row["status"],
         artifact_hash=row["artifact_hash"], suite_hash=row["suite_hash"], results=row["results"],

@@ -25,6 +25,19 @@ system_menu = sa.Table(
     *audit_columns(), comment="菜单表",
 )
 sa.Index("idx_system_menu_parent", system_menu.c.tenant_id, system_menu.c.parent_id, system_menu.c.sort_order)
+operation_resource = sa.Table(
+    "sys_operation_resource", metadata, identity(),
+    column("code", sa.String(100), "权限标识", ""),
+    column("name", sa.String(100), "资源名称", ""),
+    column("menu_id", sa.BigInteger, "所属菜单ID"),
+    column("remark", sa.String(500), "说明", ""),
+    column("builtin", sa.Integer, "内置：0=否/1=是"),
+    column("status", sa.Integer, "状态：0=停用/1=启用", "1"),
+    *audit_columns(),
+    sa.UniqueConstraint("tenant_id", "code", name="uq_operation_code"),
+    comment="操作资源表",
+)
+
 role_menu = sa.Table(
     "sys_role_menu", metadata, identity(), column("role_id", sa.BigInteger, "角色ID"),
     column("menu_id", sa.BigInteger, "菜单ID"), *audit_columns(),

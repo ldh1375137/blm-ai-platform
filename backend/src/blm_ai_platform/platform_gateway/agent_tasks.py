@@ -101,7 +101,7 @@ async def listing(agent_id: PathId, actor: Employee, db: Database, request: Requ
         conditions = sa.and_(conditions, agent_run.c.status == status)
     total = await db.scalar(sa.select(sa.func.count()).select_from(agent_run).where(conditions))
     rows = (await db.execute(sa.select(agent_run).where(conditions).order_by(agent_run.c.create_date.desc(),
-        agent_run.c.id.desc()).offset((page - 1) * 20).limit(20))).mappings().all()
+        agent_run.c.id.desc()).offset((page - 1) * 10).limit(10))).mappings().all()
     return dict(items=[summary(row) for row in rows], total=total, page=page)
 
 
@@ -112,14 +112,14 @@ async def conversation_tasks(conversation_id: PathId, actor: Employee, db: Datab
     require_capability(actor, "agent:read")
     visible = {int(scope["resource_id"]) for scope in actor.resource_access
         if scope["resource_type"] == "agent" and scope["action"] == "view" and scope["environment"] == actor.environment}
-    if not visible:
+    if not visible and not actor.admin:
         return dict(items=[], total=0)
     conditions = sa.and_(common_filter(agent_run), agent_run.c.run_mode == 1,
         agent_run.c.conversation_id == conversation_id, agent_run.c.initiator_user_id == int(actor.id),
-        agent_run.c.agent_id.in_(visible))
+        sa.true() if actor.admin else agent_run.c.agent_id.in_(visible))
     total = await db.scalar(sa.select(sa.func.count()).select_from(agent_run).where(conditions))
     rows = (await db.execute(sa.select(agent_run).where(conditions).order_by(agent_run.c.create_date.desc(),
-        agent_run.c.id.desc()).offset((page - 1) * 20).limit(20))).mappings().all()
+        agent_run.c.id.desc()).offset((page - 1) * 10).limit(10))).mappings().all()
     return dict(items=[await snapshot(db, actor, row["agent_id"], row["id"]) for row in rows], total=total)
 
 

@@ -1,6 +1,7 @@
 import { computed, defineComponent, inject, ref, toRefs } from 'vue';
 import type { Ref } from 'vue';
-import { ArrowRight, ArrowUpRight, BookOpen, Boxes, Fingerprint, Plug, Settings2 } from '@lucide/vue';
+import { menuIcon } from '../components/menu-icons';
+import { ArrowRight, ArrowUpRight, Fingerprint } from '@lucide/vue';
 import { RouterLink, useRoute } from 'vue-router';
 import { useAuth } from '../auth';
 import { ServiceStatus } from '../components/service-status';
@@ -21,7 +22,6 @@ export const OverviewPage = defineComponent(() => {
         return shortcuts.filter(item => item.id !== modelGroup.id).map(item => item === catalog ? modelGroup : item);
     });
     const chat = computed(() => navigation.value.find(item => item.path === '/chat'));
-    const icons = {book:BookOpen,boxes:Boxes,settings:Settings2,plug:Plug};
     return () => {
         return <>
         <PageHeader eyebrow="WORKBENCH" title="工作台"
@@ -35,7 +35,7 @@ export const OverviewPage = defineComponent(() => {
         </section>
         <div class="mb-3 grid gap-3 md:grid-cols-2 xl:grid-cols-3">
             {entries.value.map(entry => {
-                const Icon = icons[entry.icon as keyof typeof icons] || Boxes;
+                const Icon = menuIcon(entry.icon).component;
                 return <Panel key={entry.id} class="workspace-entry">
                     <div class="mb-4 flex items-center gap-2"><Icon size={20} strokeWidth={1.6} class="text-brand" aria-hidden="true" /><h2>{entry.name}</h2></div>
                     {entry.kind===2?<RouterLink to={entry.path} class="ui-button ui-button--secondary">查看模型<ArrowRight size={14} aria-hidden="true" /></RouterLink>

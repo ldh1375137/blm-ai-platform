@@ -110,6 +110,7 @@ class ServiceSettings(BaseSettings):
     business_api_tools_file: str = ""
     business_api_allowed_origins: list[str] = Field(default_factory=lambda: [
         "https://ams-test.uparcel.cn", "https://wms-test.uparcel.cn", "https://oms-test.uparcel.cn"])
+    business_password_master_key: SecretStr | None = Field(default=None, repr=False)
     business_token_master_key: SecretStr | None = Field(default=None, repr=False)
 
     @model_validator(mode="after")

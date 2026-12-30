@@ -1,6 +1,6 @@
 import { defineComponent, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import { useAuth } from '../auth';
-import { AccessPagination, shanghaiTime } from '../components/model-access';
+import { PAGE_SIZE, AccessPagination, shanghaiTime } from '../components/model-access';
 import { Badge, Button, DetailLink, ErrorNotice, FilterActions } from '../components/ui';
 import { agentRead, agentSave, can, canResource } from '../lib/api';
 import { requestKey } from '../lib/request-key';
@@ -142,7 +142,7 @@ export const AgentRuns = defineComponent((props:{agentId:string;onBusy:(busy:boo
                 <FilterActions disabled={loading.value}/>
             </form>
             <div class="table-scroll"><table class="ui-table"><thead><tr><th>序号</th><th>任务ID</th><th>创建时间</th><th>状态</th></tr></thead>
-                <tbody>{items.value.map((run,index)=><tr key={run.id}><td class="table-index">{(page.value-1)*20+index+1}</td><td><DetailLink onClick={()=>void show(run.id)}>{run.id}</DetailLink></td><td>{shanghaiTime(run.created_at)}</td>
+                <tbody>{items.value.map((run,index)=><tr key={run.id}><td class="table-index">{(page.value-1)*PAGE_SIZE+index+1}</td><td><DetailLink onClick={()=>void show(run.id)}>{run.id}</DetailLink></td><td>{shanghaiTime(run.created_at)}</td>
                     <td class="table-status"><Badge>{run.cancel_requested&&active(run)?'取消处理中':states[run.status]}</Badge></td></tr>)}</tbody></table></div>
             {!items.value.length&&<p role="status">{loading.value?'正在读取…':error.value?'读取失败，请重试':'暂无本人任务'}</p>}
             <AccessPagination page={page.value} total={total.value} loading={loading.value} onPage={value=>{page.value=value;void list();}}/>

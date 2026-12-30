@@ -114,8 +114,8 @@ async def models(actor: Employee, session: Database):
 async def conversations(actor: Employee, session: Database, page: Page = 1):
     total = await session.scalar(sa.select(sa.func.count()).select_from(conversation).where(owned(conversation, actor)))
     rows = (await session.execute(sa.select(conversation).where(owned(conversation, actor)).order_by(
-        conversation.c.modify_date.desc(), conversation.c.id.desc()).offset((page - 1) * 20).limit(20))).mappings().all()
-    return dict(items=[conversation_view(row) for row in rows], total=total, page=page, page_size=20)
+        conversation.c.modify_date.desc(), conversation.c.id.desc()).offset((page - 1) * 10).limit(10))).mappings().all()
+    return dict(items=[conversation_view(row) for row in rows], total=total, page=page, page_size=10)
 
 
 @router.post("/conversations", summary="创建本人的空会话，不调用模型")

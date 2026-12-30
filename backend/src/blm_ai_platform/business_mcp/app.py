@@ -41,6 +41,7 @@ class Rpc(BaseModel):
 
 class Delegation(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+    oms_owner_id: str | None = Field(default=None, pattern=r"^[1-9][0-9]{0,18}$")
     binding_id: str = Field(min_length=1)
     contract_hash: str = Field(pattern="^[0-9a-f]{64}$")
     token: SecretStr = Field(min_length=1, repr=False)
@@ -88,7 +89,7 @@ async def rpc(system: Literal["ams", "wms", "oms"], body: Rpc, request: Request,
         tools = await catalog(request, system, call.name)
         if not tools or hashlib.sha256(encoded(tools[0].model_dump(mode="json"))).hexdigest() != meta.contract_hash:
             raise AppError(409, "business_tool_changed", "工具已停用或契约已变化，请重新发现工具")
-        scope = dict(binding=dict(id=meta.binding_id), source_changed=False, **meta.resources)
+        scope = dict(oms_owner_id=meta.oms_owner_id, binding=dict(id=meta.binding_id), source_changed=False, **meta.resources)
         try:
             data = await call_api_tool(request.app.state.business_http, request.app.state.settings,
                 tools[0], call.arguments, scope, meta.token)

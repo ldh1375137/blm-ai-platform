@@ -278,7 +278,7 @@ export const ModelsPage = defineComponent(() => {
                     <div class="grid gap-4 md:grid-cols-2">
                     <div><label class="ui-field-label" for="new-model-provider">模型厂商</label>
                         <select id="new-model-provider" class="ui-select" name="provider" required value={createProvider.value?.provider}
-                            onChange={event => { createProvider.value = providers.value.find(item => item.provider === event.currentTarget.value); }}>
+                            onChange={event => { createProvider.value = providers.value.find(item => item.provider === (event.currentTarget as HTMLSelectElement).value); }}>
                             <SelectValue />{providers.value.map(provider => <option key={provider.provider} value={provider.provider}>{provider.name}</option>)}
                         </select>
                     </div>

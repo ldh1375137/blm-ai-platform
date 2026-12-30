@@ -89,11 +89,11 @@ async def account_page(settings, page, query):
         await cursor.execute(f"SELECT COUNT(*) AS total FROM sys_user WHERE {where}", parameters)
         total = (await cursor.fetchone())["total"]
         await cursor.execute("SELECT id,tenant_id,user_name,nick_name,status FROM sys_user "
-            f"WHERE {where} ORDER BY tenant_id,id LIMIT %s OFFSET %s", [*parameters, 20, (page - 1) * 20])
+            f"WHERE {where} ORDER BY tenant_id,id LIMIT %s OFFSET %s", [*parameters, 10, (page - 1) * 10])
         rows = await cursor.fetchall()
     return dict(items=[dict(id=str(row["id"]), username=row["user_name"],
         display_name=row["nick_name"], status=int(row["status"])) for row in rows],
-        total=total, page=page, page_size=20)
+        total=total, page=page, page_size=10)
 
 
 async def resolve_user_scope(cursor, binding):
@@ -148,7 +148,8 @@ async def resolve_user_scope(cursor, binding):
     granted = {"owner_id": set(), "warehouse_id": set()}
     await cursor.execute("SELECT owner_id FROM sys_user_owner WHERE user_id=%s AND is_deleted=0 "
         "AND owner_id>0 AND owner_id<10000000", [user_id])
-    granted["owner_id"].update(row["owner_id"] for row in await cursor.fetchall())
+    direct_owners = {row["owner_id"] for row in await cursor.fetchall()}
+    granted["owner_id"].update(direct_owners)
     await cursor.execute("SELECT suw.warehouse_id FROM sys_user_warehouse suw JOIN md_warehouse mw "
         "ON mw.warehouse_id=suw.warehouse_id AND mw.is_deleted=0 AND mw.opt_status=0 "
         "WHERE suw.user_id=%s AND suw.is_deleted=0 AND mw.tenant_id=%s", [user_id, tenant_id])
@@ -183,8 +184,24 @@ async def resolve_user_scope(cursor, binding):
             username=user["user_name"], display_name=user["nick_name"]),
         business_admin=business_admin, all_resources=all(unrestricted.values()),
         owners_all=unrestricted["owner_id"], warehouses_all=unrestricted["warehouse_id"],
+        proxy_owners=[str(value) for value in sorted(direct_owners & granted["owner_id"])],
         owners=[dict(tenant_id=str(tenant_id), id=str(value)) for value in sorted(granted["owner_id"])],
         warehouses=[dict(tenant_id=str(tenant_id), id=str(value)) for value in sorted(granted["warehouse_id"])])
+
+
+async def owner_options(settings, binding, source_digest, owner_ids):
+    """按授权范围批量读取 AMS 货主名称与展示编号，保留内部 ID 用于选择。"""
+    if not owner_ids:
+        return []
+    async with readonly_connection(settings, source_digest) as cursor:
+        slots = ",".join("%s" for _ in owner_ids)
+        await cursor.execute("SELECT o.owner_id, o.owner_name, o.owner_no FROM md_owner o "
+            "JOIN sys_user u ON u.tenant_id=o.tenant_id AND u.id=%s AND u.is_deleted=0 AND u.status=0 "
+            f"WHERE o.is_deleted=0 AND o.owner_id IN ({slots}) ORDER BY o.owner_id",
+            [int(binding["id"]), *(int(value) for value in owner_ids)])
+        rows = await cursor.fetchall()
+    return [dict(id=str(row["owner_id"]), name=row["owner_name"] or "未命名货主",
+        uid=str(row["owner_no"] or row["owner_id"])) for row in rows]
 
 
 async def account_summaries(settings, account_ids, source_digest):

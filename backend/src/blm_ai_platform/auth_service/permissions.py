@@ -1,10 +1,11 @@
-"""从启用角色加载动作权限，数据范围保留内置边界，管理员不隐式获得模型授权"""
+"""从启用角色汇总操作权限和 AI 使用范围，独立保留应用、业务连接与日志边界"""
 
 from __future__ import annotations
 
 import secrets
 from datetime import UTC, datetime
-from blm_ai_platform.auth_service.governance_models import user_permission, resource_access, delegation, log_scope, resource
+from blm_ai_platform.auth_service.role_ai import links
+from blm_ai_platform.auth_service.governance_models import resource_access, delegation, log_scope, resource
 from blm_ai_platform.shared.authorization import matches
 from typing import TYPE_CHECKING
 
@@ -15,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from blm_ai_platform.auth_service.models import (
     auth_audit, auth_department, auth_managed_department, auth_role, auth_user_role, feishu_identity, local_credential, platform_user,
 )
-from blm_ai_platform.auth_service.system_models import role_permission
+from blm_ai_platform.auth_service.system_models import operation_resource, role_permission
 from blm_ai_platform.shared.context import request_context
 from blm_ai_platform.shared.errors import AppError
 
@@ -34,7 +35,7 @@ class RoleAccess(BaseModel):
     permission_sources: list[dict] = []
 
 
-async def load_access(session: AsyncSession, user_id: int) -> RoleAccess:
+async def load_access(session: AsyncSession, user_id: int, environment: int = 1) -> RoleAccess:
     now = datetime.now(UTC).replace(tzinfo=None)
     valid_delegations = sa.select(delegation.c.id).where(delegation.c.status == 1, delegation.c.is_deleted == 0,
         delegation.c.tenant_id == 0, delegation.c.valid_until > now)
@@ -55,10 +56,39 @@ async def load_access(session: AsyncSession, user_id: int) -> RoleAccess:
     def live(table):
         return sa.and_(table.c.tenant_id == 0, table.c.is_deleted == 0,
             table.c.status == 1, table.c.valid_until > now)
-    direct = (await session.execute(sa.select(user_permission).where(live(user_permission),
-        user_permission.c.user_id == user_id))).mappings().all()
+    selected = set((await session.execute(sa.select(links.c.resource_type, links.c.resource_id)
+        .where(links.c.role_id.in_(roles)))).all())
+    enabled = set(await session.scalars(sa.select(operation_resource.c.code).where(
+        operation_resource.c.tenant_id == 0, operation_resource.c.is_deleted == 0, operation_resource.c.status == 1)))
+    # 自动派生的使用资格同样受操作资源启停控制
+    required = {"model":"model:invoke", "skill":"skill:read", "agent":"agent:run", "tool":"credential:use"}
+    if 4 not in roles:
+        selected = {(kind, key) for kind, key in selected if kind not in required or required[kind] in enabled}
+    ai = []
+    extra = set()
+    for kind, key in selected:
+        if kind == "tool":
+            server, name = key.split(":", 1)
+            if ("mcp_server", server) not in selected:
+                continue
+            if server in {"AMS", "WMS", "OMS"}:
+                extra.add(f"tool:{name}:call")
+        actions = {"model":["invoke"], "agent":["run","view"], "skill":["use"],
+                   "tool":["call"], "mcp_server":["use_credential"]}[kind]
+        for action in actions:
+            ai.append(dict(resource_type=kind, resource_id=key, environment=environment, action=action, source_id="role"))
+        if kind == "mcp_server" and key in {"AMS","WMS","OMS"}:
+            ai.append(dict(resource_type="connector", resource_id={"AMS":"1","WMS":"2","OMS":"3"}[key],
+                environment=environment, action="use_credential", source_id="role"))
+    if any(k=="model" for k,_ in selected):
+        extra.add("model:invoke")
+    if any(k=="agent" for k,_ in selected):
+        extra.update(["agent:run","agent:read"])
+    if any(k=="skill" for k,_ in selected):
+        extra.add("skill:read")
+    if any(k=="tool" for k,_ in selected):
+        extra.add("credential:use")
     active_delegations = set((await session.scalars(sa.select(delegation.c.id).where(live(delegation)))).all())
-    direct = [row for row in direct if not row["delegation_id"] or row["delegation_id"] in active_delegations]
     scopes = (await session.execute(sa.select(resource_access).where(live(resource_access), sa.exists(sa.select(resource.c.id).where(
         resource.c.tenant_id == 0, resource.c.is_deleted == 0, sa.or_(resource.c.status == 1,
         resource_access.c.action.in_(["view","edit","view_metadata","edit_connection","manage_access"])),
@@ -72,6 +102,8 @@ async def load_access(session: AsyncSession, user_id: int) -> RoleAccess:
     role_grants = sorted(set((await session.scalars(sa.select(role_permission.c.permission).where(
         role_permission.c.tenant_id == 0, role_permission.c.is_deleted == 0,
         role_permission.c.role_id.in_(roles)))).all()))
+    role_grants = sorted(enabled.intersection(role_grants))
+    extra = {code for code in extra if code.startswith("tool:") or code in enabled}
     boundaries=(await session.execute(sa.select(delegation).where(live(delegation),delegation.c.admin_user_id==user_id))).mappings().all()
     management_departments=sorted({int(v) for b in boundaries for v in (b["departments"] or []) if str(v).isdigit()})
     management_users={int(v) for b in boundaries for v in (b["subjects"] or []) if str(v).isdigit()}
@@ -81,16 +113,16 @@ async def load_access(session: AsyncSession, user_id: int) -> RoleAccess:
     return RoleAccess(
         management_user_ids=sorted(management_users),
         management_department_ids=management_departments,
-        resource_access=[dict(resource_type=row["resource_type"], resource_id=str(row["resource_id"]),
+        resource_access=ai + [dict(resource_type=row["resource_type"], resource_id=str(row["resource_id"]),
             environment=row["environment"], action=row["action"], source_id=str(row["id"])) for row in scopes
-            if not row["delegation_id"] or row["delegation_id"] in active_delegations],
+            if row["resource_type"] not in {"agent","model","skill","mcp_server","tool"}
+            and not (row["resource_type"] == "connector" and row["action"] == "use_credential")
+            and (not row["delegation_id"] or row["delegation_id"] in active_delegations)],
         log_access=[dict(data_kind=row["data_kind"], departments=row["departments"] or [],
             users=row["users"] or []) for row in logs],
-        permission_sources=[dict(permission=row["permission"], source="personal", id=str(row["id"]),
-            valid_until=row["valid_until"].isoformat()+"Z") for row in direct]
-            + [dict(permission=code, source="role") for code in role_grants],
+        permission_sources=[dict(permission=code, source="role") for code in role_grants],
         role_ids=sorted(roles), managed_department_ids=sorted(departments),
-        permissions=sorted(set(role_grants) | {row["permission"] for row in direct}),
+        permissions=sorted({code for code in role_grants if not code.startswith("tool:")} | extra),
     )
 
 
@@ -105,7 +137,7 @@ async def lock_admin(session: AsyncSession, account: Account) -> None:
             .outerjoin(local_credential,
                 (platform_user.c.id == local_credential.c.user_id) & (local_credential.c.tenant_id == 0) & (local_credential.c.is_deleted == 0)))
         .where(platform_user.c.id == account.id, platform_user.c.tenant_id == 0, platform_user.c.is_deleted == 0).with_for_update())).mappings().one_or_none()
-    access = await load_access(session, account.id)
+    access = await load_access(session, account.id, account.environment)
     if (current is None or current["status"] != 1 or current["credential_status"] != 1
             or current["session_version"] != account.session_version
             or any(not matches(access.permissions, code) for code in account.permissions)):

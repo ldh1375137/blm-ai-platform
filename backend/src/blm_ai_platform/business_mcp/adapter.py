@@ -68,8 +68,11 @@ async def call_api_tool(client, settings, tool, arguments, scope, token):
         identity = await api_request(client, settings, tool.identity_site or tool, token, "/wms/user/getInfo")
         user = identity.get("user") if isinstance(identity, dict) else None
         if (not isinstance(user, dict) or str(user.get("id")) != scope["binding"]["id"]
-            or str(user.get("status")) != "0" or user.get("hasProxyOwnerLogin") is True):
+            or str(user.get("status")) != "0" or (tool.business_system != "OMS" and user.get("hasProxyOwnerLogin") is True)):
             raise AppError(403, "business_api_identity_mismatch", "业务授权账号与绑定账号不一致、已停用或为代登录身份，请重新授权")
+        if tool.business_system == "OMS" and (not scope.get("oms_owner_id")
+                or str(user.get("ownerId")) != scope["oms_owner_id"] or user.get("hasProxyOwnerLogin") is not True):
+            raise AppError(403, "oms_owner_mismatch", "OMS 货主身份不匹配，请重新授权")
         data = await api_request(client, settings, tool, token, tool.path, method=tool.method, parameters=parameters, query=query)
         if tool.name in STATUS_TOOLS:
             if not isinstance(data, list) or any(not isinstance(row, dict) for row in data):
@@ -94,6 +97,10 @@ async def call_api_tool(client, settings, tool, arguments, scope, token):
             for row in result["rows"]
         ):
             raise AppError(502, "business_scope_mismatch", "业务清单与指定仓库或货主不符")
+        if tool.business_system == "OMS" and any(
+            "ownerId" in row and str(row["ownerId"]) != scope["oms_owner_id"] for row in data["rows"]
+        ):
+            raise AppError(403, "oms_owner_mismatch", "OMS 返回数据与授权货主不符")
         if tool.name == "wms_return_receipts":
             for source, target in zip(data["rows"], result["rows"]):
                 target["media_refs"] = return_media_refs(source.get("attachmentList"))

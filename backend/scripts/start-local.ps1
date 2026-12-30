@@ -118,6 +118,10 @@ foreach ($service in $serviceDefinitions) {
         $variables[$prefix + 'WMS_TEST_PROPERTIES_FILE'] = $WmsTestPropertiesFile
     }
     $masterCredentialFile = Join-Path $CredentialDirectory 'models.master.credential.xml'
+    $passwordMasterFile = Join-Path $CredentialDirectory 'business-password.master.credential.xml'
+    if ($service.Name -eq 'mcp-gateway' -and (Test-Path -LiteralPath $passwordMasterFile)) {
+        $variables[$prefix + 'BUSINESS_PASSWORD_MASTER_KEY'] = (Import-Clixml -LiteralPath $passwordMasterFile).GetNetworkCredential().Password
+    }
     $businessMasterFile = Join-Path $CredentialDirectory 'business-token.master.credential.xml'
     if ($service.Name -eq 'mcp-gateway' -and (Test-Path -LiteralPath $businessMasterFile)) {
         $businessMaster = Import-Clixml -LiteralPath $businessMasterFile

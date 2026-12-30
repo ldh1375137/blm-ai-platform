@@ -11,11 +11,12 @@ from pydantic import ValidationError
 from blm_ai_platform.platform_gateway.access import (
     Database, Employee, Page, PathId, author, common_filter, iso_date, modification, available_route,
 )
-from blm_ai_platform.platform_gateway.access_models import grant_budget, model_grant, model_product
+from blm_ai_platform.platform_gateway.access_models import model_product
 from blm_ai_platform.platform_gateway.agent_models import agent, agent_audit, agent_version
 from blm_ai_platform.platform_gateway.agent_runtime_models import agent_run
 from blm_ai_platform.platform_gateway.agent_schemas import AgentCandidate, AgentCreate, AgentDelete, AgentDraft, AgentEdit, AgentLimits
 from blm_ai_platform.platform_gateway.invocation import identifier
+from blm_ai_platform.platform_gateway.skills import visible_to
 from blm_ai_platform.platform_gateway.skill_models import skill, skill_version
 from blm_ai_platform.shared.authorization import capable, require_capability, require_resource
 from blm_ai_platform.shared.browser_auth import protect_browser_request
@@ -66,10 +67,10 @@ def summary(row):
 
 
 @router.get("", summary="按对象查看授权过滤后分页列出Agent")
-async def listing(actor: Employee, db: Database, request: Request, page: Page = 1, page_size: PageSize = 20,
+async def listing(actor: Employee, db: Database, request: Request, page: Page = 1, page_size: PageSize = 10,
     name: Annotated[str, Query(max_length=100)] = "", status: Annotated[int | None, Query(ge=0, le=2)] = None):
     require_capability(actor, "agent:read")
-    conditions = [common_filter(agent), agent.c.id.in_(visible_ids(actor))]
+    conditions = [common_filter(agent), sa.true() if actor.admin or capable(actor, "agent:edit") else agent.c.id.in_(visible_ids(actor))]
     if name.strip():
         conditions.append(agent.c.name.startswith(name.strip(), autoescape=True))
     if status is not None:
@@ -87,9 +88,9 @@ async def registration_options(actor: Employee, db: Database, page: Page = 1):
     conditions = [common_filter(agent), agent.c.create_user_id == int(actor.id)]
     total = await db.scalar(sa.select(sa.func.count()).select_from(agent).where(*conditions))
     rows = (await db.execute(sa.select(agent.c.id, agent.c.code, agent.c.name).where(*conditions)
-        .order_by(agent.c.id.desc()).offset((page - 1) * 20).limit(20))).mappings().all()
+        .order_by(agent.c.id.desc()).offset((page - 1) * 10).limit(10))).mappings().all()
     return dict(items=[dict(id=str(row["id"]), code=row["code"], name=row["name"]) for row in rows],
-        total=total, page=page, page_size=20)
+        total=total, page=page, page_size=10)
 
 
 @router.get("/options", summary="读取候选版本允许引用的模型、Skill版本和只读工具")
@@ -102,7 +103,7 @@ async def options(actor: Employee, db: Database, request: Request):
     if capable(actor, "skill:read"):
         skills = (await db.execute(sa.select(skill_version.c.id, skill.c.name, skill_version.c.version)
             .select_from(skill.join(skill_version, skill.c.published_version_id == skill_version.c.id))
-            .where(common_filter(skill), common_filter(skill_version), skill.c.status == 1,
+            .where(common_filter(skill), common_filter(skill_version), skill.c.status == 1, visible_to(actor),
                 skill_version.c.skill_id == skill.c.id))).mappings().all()
     from blm_ai_platform.mcp_gateway.business_api import active_api_tools
     tools = [tool for tool in await active_api_tools(db, request.app.state.settings) if capable(actor, "tool:" + tool.name + ":call")]
@@ -122,7 +123,7 @@ async def create(body: AgentCreate, actor: Employee, db: Database, request: Requ
     await record_audit(db, request, actor, ident, "agent:create", None,
         dict(code=body.code, lock_version=0, draft_hash=canonical_hash(draft)))
     await db.commit()
-    return dict(id=str(ident), lock_version=0, registration_required=True)
+    return dict(id=str(ident), lock_version=0)
 
 
 @router.get("/{agent_id}", summary="读取获准Agent草稿，不授予运行权限")
@@ -183,7 +184,7 @@ async def artifact(db, actor, request, row):
         limits[key] is None for key in ("max_tokens", "max_cost", "run_timeout_seconds", "node_timeout_seconds", "approval_ttl_seconds")):
         raise AppError(422, "agent_candidate_incomplete", "请填写任务说明、模型以及token、金额、任务/节点时限和审批有效期")
     if draft.model_product_id not in await reference_model_ids(db, actor):
-        raise AppError(403, "resource_access_denied", "模型缺少当前发布版本的有效订阅或显式对象授权")
+        raise AppError(403, "resource_access_denied", "当前角色未授权此模型")
     product = (await db.execute(sa.select(model_product).where(common_filter(model_product),
         model_product.c.id == int(draft.model_product_id)).with_for_update())).mappings().one_or_none()
     if product is None:
@@ -201,7 +202,7 @@ async def artifact(db, actor, request, row):
         require_capability(actor, "skill:read")
         versions = (await db.execute(sa.select(skill_version.c.id, skill_version.c.snapshot)
             .select_from(skill_version.join(skill, skill.c.id == skill_version.c.skill_id)).where(
-                common_filter(skill), common_filter(skill_version), skill.c.status == 1,
+                common_filter(skill), common_filter(skill_version), skill.c.status == 1, visible_to(actor),
                 skill.c.published_version_id == skill_version.c.id,
                 skill_version.c.id.in_([int(value) for value in draft.skill_version_ids])).with_for_update(read=True))).mappings().all()
         if len(versions) != len(draft.skill_version_ids):
@@ -257,7 +258,7 @@ async def candidate(agent_id: PathId, body: AgentCandidate, actor: Employee, db:
 
 
 @router.get("/{agent_id}/versions", summary="分页读取不可变候选摘要")
-async def versions(agent_id: PathId, actor: Employee, db: Database, page: Page = 1, page_size: PageSize = 20):
+async def versions(agent_id: PathId, actor: Employee, db: Database, page: Page = 1, page_size: PageSize = 10):
     require_capability(actor, "agent:read")
     require_resource(actor, "agent", agent_id, "view")
     await definition(db, agent_id)
@@ -300,22 +301,17 @@ async def audits(agent_id: PathId, actor: Employee, db: Database, page: Page = 1
         conditions.append(agent_audit.c.actor_user_id.in_([int(value) for value in users]))
     total = await db.scalar(sa.select(sa.func.count()).select_from(agent_audit).where(*conditions))
     rows = (await db.execute(sa.select(agent_audit).where(*conditions).order_by(
-        agent_audit.c.create_date.desc(), agent_audit.c.id.desc()).offset((page - 1) * 20).limit(20))).mappings().all()
+        agent_audit.c.create_date.desc(), agent_audit.c.id.desc()).offset((page - 1) * 10).limit(10))).mappings().all()
     return dict(items=[dict(id=str(row["id"]), action=row["action"], actor=row["create_user_name"],
         version_id=str(row["version_id"]), request_id=row["request_id"], before=row["before_summary"],
         after=row["after_summary"], created_at=iso_date(row["create_date"])) for row in rows],
-        total=total, page=page, page_size=20)
+        total=total, page=page, page_size=10)
 
 
 async def reference_model_ids(db, actor):
-    # 引用资格复用已批准订阅；只接受当前发布路由，不将旧路由订阅升级为新版本资格
-    subscribed = await db.scalars(sa.select(model_grant.c.product_id).select_from(model_grant
-        .join(grant_budget, grant_budget.c.grant_id == model_grant.c.id)
-        .join(model_product, model_product.c.id == model_grant.c.product_id)).where(
-            common_filter(model_grant), common_filter(grant_budget), common_filter(model_product),
-            model_grant.c.user_id == int(actor.id), model_grant.c.status == 1, model_product.c.status == 1,
-            model_grant.c.valid_from <= sa.func.utc_timestamp(), model_grant.c.valid_until > sa.func.utc_timestamp(),
-            model_grant.c.route_id == model_product.c.published_route_id))
+    if actor.admin:
+        return {str(v) for v in await db.scalars(sa.select(model_product.c.id).where(
+            common_filter(model_product), model_product.c.status == 1))}
     explicit = {item["resource_id"] for item in actor.resource_access if item["resource_type"] == "model"
         and item["action"] == "invoke" and item["environment"] == actor.environment}
-    return explicit | {str(value) for value in subscribed}
+    return explicit

@@ -60,7 +60,7 @@ export const ApiKeysPage = defineComponent(() => {
             <Field label="有效期至" type="date" name="valid_until" required hint="有效期最长366天；轮换后旧 Key 立即失效。" />
             <Field label="允许模型编码" name="models" hint="逗号分隔；留空继承本人可用模型，不增加授权。" />
             <Field label="月度额度" name="limit" type="number" min="0.01" step="0.01" hint="留空沿用本人预算上限；仍受公司、部门和模型预算约束。" />
-            <Field label="访问组ID（可选）" name="access_group_id" hint="权限中心查看本人访问组；只会进一步收窄允许模型。" />
+            <Field label="访问组ID（可选）" name="access_group_id" hint="只会进一步收窄允许模型。" />
             <label class="flex items-center gap-2 text-sm"><input type="checkbox" required />我已了解轮换会立即替换旧 Key；新 Key 仅本次展示，请妥善保存。</label>
             <div class="flex flex-wrap gap-2"><Button type="submit" busy={busy.value}>{info.value?.key ? '立即轮换' : '领取个人 Key'}</Button>
                 <Button type="button" variant="secondary" onClick={() => { command.value = null; secret.value = null; message.value = ''; error.value = null; void api.virtualKey().then((value => { info.value = value; })).catch((value => { error.value = value; })); }}>重新读取 / 开始新操作</Button></div>

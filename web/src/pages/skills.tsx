@@ -4,7 +4,7 @@ import { RouterLink } from 'vue-router';
 import { Plus, RotateCcw, Search } from '@lucide/vue';
 
 import { useAuth } from '../auth';
-import { AccessPagination, shanghaiTime } from '../components/model-access';
+import { PAGE_SIZE, AccessPagination, shanghaiTime } from '../components/model-access';
 import { Badge, Button, DetailLink, ErrorNotice, Field, FilterActions, Modal, PageHeader, Panel } from '../components/ui';
 import { api, can } from '../lib/api';
 import type { SkillAudit, SkillContent, SkillDetail, SkillOptions, SkillSummary, SkillVersion } from '../lib/api';
@@ -46,7 +46,7 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
         const keyword = toolQuery.value.trim().toLowerCase();
         return options.value.tools.filter(tool => `${tool.title} ${tool.name}`.toLowerCase().includes(keyword));
     });
-    const pageTools = computed(() => filteredTools.value.slice((toolPage.value - 1) * 20, toolPage.value * 20));
+    const pageTools = computed(() => filteredTools.value.slice((toolPage.value - 1) * PAGE_SIZE, toolPage.value * PAGE_SIZE));
     const published = ref<SkillVersion | null>(null), versions = ref<SkillVersion[]>([]);
     const detailPage = ref(1), detailTotal = ref(0);
     let controller: AbortController | null = null, dialogController: AbortController | null = null;
@@ -165,7 +165,7 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
                 <thead><tr>{['序号', 'Skill名称', '编码', '用途', '发布版本', ...(props.manage ? ['状态'] : []), '操作'].map(title =>
                     <th key={title} class={title === '操作' || title === '状态' ? 'table-action' : undefined}>{title}</th>)}</tr></thead>
                 <tbody>{props.manage ? items.value.map((item, index) => <tr key={item.id}>
-                    <td class="table-index">{(page.value - 1) * 20 + index + 1}</td><td><DetailLink onClick={() => void open('detail',item.id)}>{item.name}</DetailLink></td><td>{item.code}</td><td>{item.description}</td>
+                    <td class="table-index">{(page.value - 1) * PAGE_SIZE + index + 1}</td><td><DetailLink onClick={() => void open('detail',item.id)}>{item.name}</DetailLink></td><td>{item.code}</td><td>{item.description}</td>
                     <td>{item.published_version ? <DetailLink onClick={() => void open('versions', item.id)}>v{item.published_version}</DetailLink> : '未发布'}</td>
                     <td class="table-action"><Badge tone={item.pending ? 'warning' : item.status === 1 ? 'success' : 'neutral'}>
                         {dictionaryLabel('skill_status', item.pending ? 'pending' : item.status)}</Badge></td>
@@ -178,7 +178,7 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
                         {can(auth.user,'skill:delete') && <Button variant="ghost" onClick={() => void open('delete', item.id)}>删除</Button>}
                     </div></td>
                 </tr>) : available.value.map((item, index) => <tr key={item.id}>
-                    <td class="table-index">{(page.value - 1) * 20 + index + 1}</td><td><DetailLink onClick={() => void open('detail', item.id)}>{item.name}</DetailLink></td><td>{item.code}</td><td>{item.description}</td><td>v{item.version}</td>
+                    <td class="table-index">{(page.value - 1) * PAGE_SIZE + index + 1}</td><td><DetailLink onClick={() => void open('detail', item.id)}>{item.name}</DetailLink></td><td>{item.code}</td><td>{item.description}</td><td>v{item.version}</td>
                     <td class="table-action">
                         <RouterLink class="ui-button ui-button--ghost" to={{ path: '/', query: { skill: item.id } }}>前往工作台使用</RouterLink></td>
                 </tr>)}</tbody>

@@ -21,7 +21,8 @@ from blm_ai_platform.shared.authorization import capable, require_capability, re
 from blm_ai_platform.mcp_gateway.business_api import active_api_tools
 from blm_ai_platform.shared.business_contracts import WINDOW_TOOLS, window_resources
 from blm_ai_platform.shared.tool_schema import encoded, validate_value
-from blm_ai_platform.mcp_gateway.business_sessions import authorized_token
+from blm_ai_platform.mcp_gateway.business_sessions import check_identity, proxy_token, selection_key, session_storage
+from blm_ai_platform.mcp_gateway.business_renewal import clear as clear_credential, pause_rejected, tool_token as authorized_token
 from blm_ai_platform.shared.agent_contracts import AgentToolInput
 from blm_ai_platform.shared.service_auth import ServiceClaims, require_service_scope
 
@@ -57,7 +58,7 @@ async def call_api_tool(client, tool, arguments, scope, token):
     validate_value(arguments, tool.inputSchema)
     resources = window_resources(arguments, scope) if tool.name in WINDOW_TOOLS else {}
     rpc_id = uuid4().hex
-    delegation = dict(binding_id=scope["binding"]["id"], resources=resources,
+    delegation = dict(oms_owner_id=scope.get("oms_owner_id"), binding_id=scope["binding"]["id"], resources=resources,
         contract_hash=hashlib.sha256(encoded(tool.model_dump(mode="json"))).hexdigest(),
         token=token.get_secret_value())
     body = dict(jsonrpc="2.0", id=rpc_id, method="tools/call",
@@ -74,8 +75,19 @@ async def call_api_tool(client, tool, arguments, scope, token):
     return data
 
 
+ORDER_LOOKUPS = {
+    "outbound_progress": ("outbound", "order_no", "orderNo"),
+    "oms_outbound_progress": ("outbound", "order_no", "orderNo"),
+    "wms_inbound_progress": ("inbound", "order_no", "orderNo"),
+    "oms_inbound_progress": ("inbound", "order_no", "orderNo"),
+    "wms_query_returns": ("return", "return_no", "returnNo"),
+    "oms_query_returns": ("return", "return_no", "returnNo"),
+}
+
+
 async def execute_business_tool(request, db, actor, tool, arguments, *, agent_run=None):
     started = time.monotonic()
+    employee_token = None
     source = "agent" if agent_run else "chat" if request.headers.get("X-Chat-Run") else "direct"
     details = dict(tool=tool.name, title=tool.title, system=tool.business_system, source=source,
         arguments_digest=hashlib.sha256(encoded(arguments)).hexdigest(), status="interrupted")
@@ -90,9 +102,32 @@ async def execute_business_tool(request, db, actor, tool, arguments, *, agent_ru
         require_capability(actor, "credential:use")
         require_resource(actor, "connector", {"AMS": 1, "WMS": 2, "OMS": 3}[tool.business_system],
             "use_credential", environment_id(request.app.state.settings))
-        scope = await effective_scope(db, request.app.state.settings, actor, resolve=tool.name in WINDOW_TOOLS)
-        token = await authorized_token(request, actor, scope)
+        scope = await effective_scope(db, request.app.state.settings, actor, resolve=tool.name in WINDOW_TOOLS or tool.business_system == "OMS")
+        if scope.get("binding"):
+            details["business_user_id"] = scope["binding"]["id"]
+        employee_token = token = await authorized_token(request, actor, scope)
+        # 只接受同一次运行内、已授权 WMS 精确查询返回的货主，不接受模型指定身份。
+        lookup = ORDER_LOOKUPS.get(tool.name)
+        evidence = None
+        if lookup and details.get("run_id") and isinstance(arguments, dict) and scope.get("binding"):
+            kind, argument, field = lookup
+            number = arguments.get(argument)
+            if isinstance(number, str) and number.strip():
+                digest = hashlib.sha256(encoded([source, details["run_id"], kind, number])).hexdigest()
+                evidence = selection_key(request, actor, scope, token) + ":order:" + digest
+        if tool.business_system == "OMS":
+            validate_value(arguments, tool.inputSchema)
+            owner = await session_storage(request).get(evidence) if evidence else None
+            owner, token = await proxy_token(request, actor, scope, token, owner)
+            details["owner_id"] = owner
+            scope = dict(scope, oms_owner_id=owner)
         data = await call_api_tool(request.app.state.internal_client, tool, arguments, scope, token)
+        if evidence and tool.business_system == "WMS":
+            rows = data.get("rows", [])
+            if len(rows) == 1 and not data.get("has_more") and rows[0].get(field) == number and rows[0].get("ownerId"):
+                await session_storage(request).set(evidence, str(rows[0]["ownerId"]), ex=1800)
+            else:
+                await session_storage(request).delete(evidence)
         raw = encoded(data)
         details.update(status="succeeded", result_bytes=len(raw))
         if "rows" in data or "groups" in data:
@@ -100,6 +135,14 @@ async def execute_business_tool(request, db, actor, tool, arguments, *, agent_ru
         return dict(content=[dict(type="text", text=raw.decode())], structuredContent=data, isError=False)
     except (AppError, TimeoutError) as exc:
         error = exc if isinstance(exc, AppError) else AppError(504, "business_api_timeout", "业务API查询超时，不自动重试")
+        if employee_token and error.code in {"business_api_identity_mismatch", "business_authorization_identity_mismatch",
+                "business_api_denied", "business_api_rejected"}:
+            # 工具本身无权调用不等于登录失效。仅在原员工身份也被拒绝时暂停。
+            try:
+                await check_identity(request, employee_token, scope)
+            except AppError as check:
+                if check.status_code == 403:
+                    await pause_rejected(request, actor, scope, employee_token)
         details.update(status="timeout" if error.status_code == 504 else "rejected" if error.status_code < 500 else "failed",
                        error_code=error.code)
         if agent_run or error.code in {"permission_denied", "resource_access_denied"}:
@@ -252,6 +295,7 @@ async def save_scope(user_id: PathId, body: ScopeInput, actor: Actor, db: Databa
         business_scope.c.id == user_id).with_for_update())).mappings().one_or_none()
     if body.version != (row["lock_version"] if row else 0):
         raise AppError(409, "business_scope_changed", "用户业务绑定已变化，请重新打开窗口")
+    await clear_credential(db, user_id)
     values = dict(source_digest=digest, owners=None, warehouses=None,
         business_user_id=int(binding["id"]) if binding else 0,
         business_tenant_id=resolved["business_tenant_id"] if resolved else 0,

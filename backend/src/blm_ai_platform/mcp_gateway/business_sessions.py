@@ -1,6 +1,8 @@
 """业务授权Token仅在服务端加密保存，绑定版本变化即无法继续使用旧授权"""
 
+import hashlib
 import json
+import re
 import time
 
 from pydantic import SecretStr
@@ -8,6 +10,10 @@ from cryptography.fernet import InvalidToken
 
 from blm_ai_platform.platform_gateway.credentials import credential_cipher
 from blm_ai_platform.shared.errors import AppError
+from blm_ai_platform.shared.business_contracts import ApiSite
+from blm_ai_platform.shared.business_http import api_request
+
+site = ApiSite(origin="https://ams-test.uparcel.cn", system="AMS")
 
 
 def session_keys(request, actor, scope):
@@ -68,3 +74,51 @@ async def authorized_token(request, actor, scope):
         return SecretStr(session_cipher(request).decrypt(ciphertext.encode()).decode())
     except (InvalidToken, ValueError, UnicodeError):
         raise AppError(503, "business_authorization_decryption_failed", "业务授权无法解密，请重新授权或联系管理员") from None
+
+
+def selection_key(request, actor, scope, token):
+    fingerprint = hashlib.sha256(token.get_secret_value().encode()).hexdigest()
+    return session_keys(request, actor, scope)[1] + ":proxy-owner:" + fingerprint
+
+
+def check_owner(scope, owner_id):
+    if (scope.get("binding_error") or not isinstance(owner_id, str) or not owner_id.isascii()
+            or not owner_id.isdecimal() or owner_id.startswith("0") or len(owner_id) > 19 or int(owner_id) >= 2**63
+            or not (scope.get("business_admin") or owner_id in scope.get("proxy_owners", []))):
+        raise AppError(403, "oms_owner_denied", "货主不在本人 AMS 直接授权范围内，请核对业务权限")
+    return owner_id
+
+
+async def check_identity(request, token, scope):
+    data = await api_request(request.app.state.mcp_http, request.app.state.settings, site, token, "/wms/user/getInfo")
+    user = data.get("user") if isinstance(data, dict) else None
+    if (not isinstance(user, dict) or str(user.get("id")) != scope["binding"]["id"]
+            or str(user.get("status")) != "0" or user.get("hasProxyOwnerLogin") is True):
+        raise AppError(403, "business_authorization_identity_mismatch", "请使用已绑定的有效 AMS 员工账号重新授权")
+    permissions = data.get("permissions")
+    return isinstance(permissions, list) and any(p in ("system:owner:proxy", "*:*:*", "*") for p in permissions)
+
+
+async def proxy_token(request, actor, scope, token, owner_id):
+    # 每次使用员工会话向 AMS 申请当前货主身份，不落库、不跨请求复用。
+    if scope.get("binding_error") or not (scope.get("business_admin") or scope.get("proxy_owners")):
+        raise AppError(403, "oms_owner_denied", "当前员工没有可代登录的直接关联货主，请核对 AMS 权限")
+    if not owner_id:
+        owner_id = await session_storage(request).get(selection_key(request, actor, scope, token))
+        owners = scope.get("proxy_owners", [])
+        if not owner_id and len(owners) == 1 and not scope.get("business_admin"):
+            owner_id = owners[0]
+        if not owner_id:
+            raise AppError(409, "oms_selection_required", "请在个人资料的业务系统授权中选择 OMS 货主")
+    check_owner(scope, owner_id)
+    await check_identity(request, token, scope)
+    data = await api_request(request.app.state.mcp_http, request.app.state.settings, site, token,
+        "/wms/user/proxyOwnerLogin", parameters={"ownerId": owner_id},
+        rejection_message="AMS 未允许代登录，请核对货主状态、代登录权限和货主范围")
+    if (not isinstance(data, dict) or str(data.get("ownerId")) != owner_id
+            or str(data.get("tokenPrefix", "")).strip().lower() != "bearer"
+            or not re.fullmatch(r"[1-9][0-9]{0,11}", str(data.get("expireIn")))
+            or not isinstance(data.get("accessToken"), str)
+            or not re.fullmatch(r"[!-~]{1,8192}", data["accessToken"])):
+        raise AppError(403, "oms_proxy_invalid", "AMS 返回的货主授权无效")
+    return owner_id, SecretStr("Bearer " + data["accessToken"])

@@ -179,7 +179,7 @@ async def application_keys(app_id: Annotated[int,Query(gt=0,le=2**63-1)],actor:E
     response.headers["Cache-Control"]="no-store"
     cond=[common_filter(virtual_key),virtual_key.c.app_id==app_id]
     rows=(await session.execute(sa.select(virtual_key).where(*cond).order_by(virtual_key.c.id.desc())
-        .offset((page-1)*20).limit(20))).mappings().all()
+        .offset((page-1)*10).limit(10))).mappings().all()
     return dict(items=[dict(**key_view(v),user_id=str(v["user_id"]),version=v["lock_version"]) for v in rows],
         total=await session.scalar(sa.select(sa.func.count()).select_from(virtual_key).where(*cond)),page=page)
 
@@ -275,7 +275,7 @@ async def company_keys(actor: Administrator, session: Database, request: Request
         virtual_key.c.secret_ciphertext.is_not(None).label("retrievable"),
         virtual_key.c.create_date, last_used.label("last_used_at"),
     ).select_from(source).where(*conditions).order_by(virtual_key.c.create_date.desc(), virtual_key.c.id.desc())
-        .offset((page - 1) * 20).limit(20))).mappings().all()
+        .offset((page - 1) * 10).limit(10))).mappings().all()
     cookie = request.cookies.get(session_cookie_name(request.app.state.settings.environment), "")
     owners = await request.app.state.internal_client.get_key_owners(SecretStr(cookie),
         [row["user_id"] for row in rows]) if rows else []
@@ -283,7 +283,7 @@ async def company_keys(actor: Administrator, session: Database, request: Request
     return dict(items=[dict(user_id=str(row["user_id"]), version=row["account_version"], key=key_view(row),
         employee=by_user.get(str(row["user_id"])), created_at=iso_date(row["create_date"]),
         last_used_at=iso_date(row["last_used_at"]))
-                       for row in rows], total=total, page=page, page_size=20)
+                       for row in rows], total=total, page=page, page_size=10)
 
 
 @router.post("/admin/virtual-keys/{user_id}/revoke", summary="管理员带原因撤销指定员工当前Key，不读取其明文")
@@ -311,8 +311,9 @@ async def list_subject_budgets(actor: Administrator, session: Database, request:
     if not actor.admin:cond.append(sa.or_(sa.and_(subject_budget.c.scope==2,subject_budget.c.subject_id.in_(actor.management_department_ids)),
         sa.and_(subject_budget.c.scope==3,subject_budget.c.subject_id.in_(actor.management_user_ids)),
         sa.and_(subject_budget.c.scope==5,subject_budget.c.subject_id.in_([int(v["resource_id"]) for v in actor.resource_access if v["resource_type"]=="app" and v["action"]=="manage_access" and v["environment"]==actor.environment]))))
+    total = await session.scalar(sa.select(sa.func.count()).select_from(subject_budget).where(*cond))
     rows = (await session.execute(sa.select(subject_budget).where(*cond)
-        .order_by(subject_budget.c.id.desc()).offset((page - 1) * 20).limit(20))).mappings().all()
+        .order_by(subject_budget.c.id.desc()).offset((page - 1) * 10).limit(10))).mappings().all()
     cookie = request.cookies.get(session_cookie_name(request.app.state.settings.environment), "")
     names = await request.app.state.internal_client.get_budget_subjects(SecretStr(cookie),
         [row["subject_id"] for row in rows if row["scope"] == 3],
@@ -323,7 +324,7 @@ async def list_subject_budgets(actor: Administrator, session: Database, request:
     return dict(items=[dict(id=str(row["id"]), scope=row["scope"], subject_id=str(row["subject_id"]),
         subject_name=(app_names if row["scope"]==5 else names.get("departments" if row["scope"] == 2 else "users", {})).get(str(row["subject_id"]), ""),
         currency={1: "CNY", 2: "USD"}[row["currency"]], monthly_limit=str(row["monthly_limit"]),
-        status=row["status"], version=row["lock_version"]) for row in rows], page=page)
+        status=row["status"], version=row["lock_version"]) for row in rows], total=total, page=page, page_size=10)
 
 
 @router.get("/budget-currency", summary="读取统一预算币种及自动获取的ECB最新参考汇率")
@@ -371,7 +372,7 @@ async def save_subject_budget(body: SubjectBudgetInput, actor: Administrator, se
 @router.get("/admin/invocation-prices", summary="查看当前发布路由费率，不提供默认费率")
 async def list_prices(actor: Administrator, session: Database, page: Page = 1):
     rows = (await session.execute(sa.select(price_rule).where(common_filter(price_rule))
-        .order_by(price_rule.c.id.desc()).offset((page - 1) * 20).limit(20))).mappings().all()
+        .order_by(price_rule.c.id.desc()).offset((page - 1) * 10).limit(10))).mappings().all()
     return dict(items=[dict(id=str(row["id"]), route_id=str(row["route_id"]),
         currency={1: "CNY", 2: "USD"}[row["currency"]], input_per_million=str(row["input_per_million"]),
         output_per_million=str(row["output_per_million"]), reserve_per_call=str(row["reserve_per_call"]),
@@ -409,7 +410,8 @@ async def save_price(route_id: PathId, body: PriceInput, actor: Administrator, s
 
 
 async def resolve_grant(session, actor, product, *, locked=False):
-    if actor.admin:
+    from blm_ai_platform.shared.authorization import resource_allowed
+    if resource_allowed(actor, "model", product["id"], "invoke"):
         route = (await session.execute(sa.select(model_route).where(
             common_filter(model_route), model_route.c.id == product["published_route_id"],
             model_route.c.product_id == product["id"],
@@ -424,25 +426,19 @@ async def resolve_grant(session, actor, product, *, locked=False):
         ))).mappings().one_or_none()
         if price is None:
             raise AppError(403, "price_not_configured", "模型费率未配置或已停用")
-        return dict(id=0, currency=(await load_currency(session))["currency"]), route
-    statement = sa.select(model_grant, grant_budget.c.currency, grant_budget.c.monthly_limit).select_from(
-        model_grant.join(grant_budget, model_grant.c.id == grant_budget.c.grant_id)).where(
-        common_filter(model_grant), common_filter(grant_budget), model_grant.c.user_id == int(actor.id),
-        model_grant.c.product_id == product["id"], model_grant.c.status == 1,
-        model_grant.c.valid_from <= now_utc(), model_grant.c.valid_until > now_utc(),
-    )
-    grant = (await session.execute(statement.with_for_update() if locked else statement)).mappings().one_or_none()
-    if grant is None or product["status"] != 1:
-        raise AppError(403, "model_not_authorized", "模型未获批、授权已到期或模型已停用")
-    route = (await session.execute(sa.select(model_route).where(
-        common_filter(model_route), model_route.c.id == grant["route_id"], model_route.c.product_id == product["id"],
-    ))).mappings().one_or_none()
-    if route is None:
-        raise AppError(403, "model_not_authorized", "授权发布版本不可用")
-    source = await resource_snapshot(session, route["resource_id"], locked=locked)
-    if not route_matches(route, source):
-        raise AppError(403, "model_not_authorized", "授权部署已变化，需重新申请")
-    return grant, route
+        grant = dict(id=0, currency=(await load_currency(session))["currency"])
+        # 历史额度只收窄角色授权，不能独立授予模型资格
+        if not actor.admin:
+            previous = sa.select(model_grant.c.id, grant_budget.c.monthly_limit, grant_budget.c.currency).join(
+                grant_budget, grant_budget.c.grant_id == model_grant.c.id).where(
+                common_filter(model_grant), common_filter(grant_budget), model_grant.c.user_id == int(actor.id),
+                model_grant.c.product_id == product["id"], model_grant.c.status == 1,
+                model_grant.c.valid_from <= now_utc(), model_grant.c.valid_until > now_utc())
+            cap = (await session.execute(previous.with_for_update() if locked else previous)).mappings().one_or_none()
+            if cap:
+                grant.update(cap)
+        return grant, route
+    raise AppError(403, "model_not_authorized", "当前角色未授权此模型")
 
 
 async def budget_limits(session, actor, product, grant, *, locked=False):
@@ -460,7 +456,7 @@ async def budget_limits(session, actor, product, grant, *, locked=False):
         if row is None or row["status"] != 1 or row["monthly_limit"] <= 0:
             raise AppError(403, "budget_not_configured", "公司同币种预算未配置或已停用" if actor.admin else "公司、当前部门或员工同币种预算未配置或已停用")
         limits.append(row["monthly_limit"])
-    if not actor.admin:
+    if "monthly_limit" in grant:
         limits.append(grant["monthly_limit"])
     return limits
 
@@ -488,7 +484,9 @@ async def key_test_context(actor: Employee, session: Database, response: Respons
         raise AppError(403, "unsupported_model_mode", "当前仅开放明确关闭思考的文本资源")
     period = datetime.now(timezone(timedelta(hours=8))).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     period = period.astimezone(UTC).replace(tzinfo=None)
-    scopes = [(1, 0, 0)] if actor.admin else [(1, 0, 0), (2, int(actor.department_id), 0), (3, int(actor.id), 0), (4, int(actor.id), product["id"])]
+    scopes = [(1, 0, 0)] if actor.admin else [(1, 0, 0), (2, int(actor.department_id), 0), (3, int(actor.id), 0)]
+    if "monthly_limit" in grant:
+        scopes.append((4, int(actor.id), product["id"]))
     remaining = []
     for (scope, subject, product_id), limit in zip(scopes, limits):
         bucket = (await session.execute(sa.select(quota_bucket).where(common_filter(quota_bucket),
@@ -652,7 +650,9 @@ async def reserve(session, actor, key, body, request_key, request, *, fallback=F
     period = datetime.now(timezone(timedelta(hours=8))).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     period = period.astimezone(UTC).replace(tzinfo=None)
     bucket_ids = []
-    scopes = [(1, 0, 0)] if actor.admin else [(1, 0, 0), (2, int(actor.department_id), 0), (3, int(actor.id), 0), (4, int(actor.id), product["id"])]
+    scopes = [(1, 0, 0)] if actor.admin else [(1, 0, 0), (2, int(actor.department_id), 0), (3, int(actor.id), 0)]
+    if "monthly_limit" in grant:
+        scopes.append((4, int(actor.id), product["id"]))
     policy = await load_currency(session, locked=True)
     multiplier = exchange_multiplier(policy, price["currency"])
     source_amount = automatic_reservation(messages, body.max_tokens, price)
@@ -834,10 +834,10 @@ async def application_usage_breakdown(actor: Administrator, session: Database, p
     ).where(*scope, usage_attempt.c.app_id > 0).group_by(usage_attempt.c.app_id).subquery()
     total = await session.scalar(sa.select(sa.func.count()).select_from(grouped))
     rows = (await session.execute(sa.select(grouped).order_by(grouped.c.settled.desc(), grouped.c.app_id)
-        .offset((page - 1) * 20).limit(20))).mappings().all()
+        .offset((page - 1) * 10).limit(10))).mappings().all()
     return dict(items=[dict(app_id=str(row["app_id"]), attempts=row["attempts"],
         settled=str(row["settled"]), reserved=str(row["reserved"]), pending_attempts=row["pending_attempts"])
-        for row in rows], total=total, page=page, page_size=20)
+        for row in rows], total=total, page=page, page_size=10)
 
 
 @router.get("/department/model-usage/trend", summary="管理部门近7或30天按日统计")
@@ -854,7 +854,7 @@ async def usage_page(actor, session, page, request, *, admin, department_ids=Non
     total = await session.scalar(sa.select(sa.func.count()).select_from(usage_attempt).where(*conditions))
     rows = (await session.execute(sa.select(usage_attempt).where(*conditions).order_by(
         usage_attempt.c.create_date.desc(), usage_attempt.c.id.desc())
-        .offset((page - 1) * 20).limit(20))).mappings().all()
+        .offset((page - 1) * 10).limit(10))).mappings().all()
     cookie = request.cookies.get(session_cookie_name(request.app.state.settings.environment), "")
     user_names = await request.app.state.internal_client.get_usage_user_names(SecretStr(cookie),
         list({row["user_id"] for row in rows})) if rows else {}
@@ -872,7 +872,7 @@ async def usage_page(actor, session, page, request, *, admin, department_ids=Non
         exchange=(row["price_snapshot"] or {}).get("exchange"), prompt_tokens=row["prompt_tokens"], completion_tokens=row["completion_tokens"],
         routing=(row["price_snapshot"] or {}).get("routing"),
         error_code=row["error_code"], version=row["lock_version"], created_at=iso_date(row["create_date"])) for row in rows],
-        total=total, page=page, page_size=20)
+        total=total, page=page, page_size=10)
 
 
 @router.get("/model-usage", summary="本人用量元数据，费用为估算，不保存聊天正文")

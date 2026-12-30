@@ -62,10 +62,11 @@ let testGrantAvailable = false;
 const modelTestRequests = [];
 const passwordRequests = [];
 const businessRequests = [];
+let operation;
 const fixtureKey = { id: '700', public_id: 'a'.repeat(32), status: 'active', valid_until: '2027-01-01T00:00:00Z', scope: 'models:invoke', retrievable: false };
 const unknownRequests = [];
 const runtimeErrors = [];
-let agentDraft, agentRegistrationFailed = false;
+let agentDraft;
 const agentRequests = [];
 let agentSandboxEnabled = false, agentSubmissionFailed = false, agentSandboxRun;
 let agentSuite, agentEvaluations=[], agentActions=[];
@@ -236,12 +237,12 @@ test('Agent sandbox view permission does not expose task submission', async () =
     }
 });
 
-test('Agent M1 creation retries registration without duplicating the draft', async () => {
+test('Agent creation saves one draft without individual permission registration', async () => {
     const previous = [...user.permissions];
     signedIn = true;
     user.permissions.push('agent:read', 'agent:create');
     menus.push({id:'9900',parent_id:'0',path:'/agents',name:'Agent管理',kind:2,icon:'menu',visible:1,status:1});
-    agentDraft = undefined; agentRequests.length = 0; agentRegistrationFailed = true;
+    agentDraft = undefined; agentRequests.length = 0;
     try {
         await navigate('/agents', 'Agent管理');
         await click('新增', 'document.querySelector(".page-actions")');
@@ -250,20 +251,17 @@ test('Agent M1 creation retries registration without duplicating the draft', asy
         await fill('dialog input:not([name])', '浏览器合成Agent');
         await evaluate("const select = document.querySelector('dialog select[required]'); select.value = '42'; select.dispatchEvent(new Event('change', { bubbles: true }));");
         await click('保存', 'document.querySelector("dialog")');
-        await waitFor("document.querySelector('dialog').innerText.includes('登记暂不可用')");
+
         assert.equal(agentRequests.filter(v=>v.path==='/api/v1/agents'&&v.method==='POST').length, 1);
         assert.equal(agentRequests.find(v=>v.path==='/api/v1/agents'&&v.method==='POST').body.draft.model_product_id, '42');
-        agentRegistrationFailed = false;
-        await click('重试权限配置', 'document.querySelector("dialog")');
         await waitFor("!document.querySelector('dialog') && document.body.innerText.includes('Agent已新增')");
         assert.equal(agentRequests.filter(v=>v.path==='/api/v1/agents'&&v.method==='POST').length, 1);
-        assert.equal(agentRequests.filter(v=>v.path==='/api/v1/permissions/resources/agent').length, 2);
+        assert.equal(agentRequests.filter(v=>v.path==='/api/v1/permissions/resources/agent').length, 0);
         assert.equal(await evaluate("!!document.querySelector('tbody') && ![...document.querySelectorAll('tbody button')].some(v=>v.textContent.includes('编辑'))"), true);
         assert.deepEqual(runtimeErrors, []);
     } finally {
         user.permissions = previous;
         menus.splice(menus.findIndex(v=>v.id==='9900'),1);
-        agentRegistrationFailed = false;
     }
 });
 test('Agent menus separate configuration, tasks and release actions', async () => {
@@ -365,7 +363,7 @@ before(async () => {
                     agentRequests.push({path, method: request.method, body});
                     if (path === '/api/v1/agents' && request.method === 'POST') {
                         status = 201; agentDraft = {id:'9901', ...body, status:0, lock_version:0, updated_at:'2026-12-28T06:00:00Z'};
-                        data = {id:'9901', lock_version:0, registration_required:true};
+                        data = {id:'9901', lock_version:0};
                     } else if (path === '/api/v1/agents') data = {items:agentDraft ? [agentDraft] : [], total:agentDraft ? 1 : 0,sandbox_enabled:agentSandboxEnabled};
                     else if(path==='/api/v1/agents/options') data={models:[{id:'42',name:'合成模型'}],skills:[],tools:[]};
                     else if(path==='/api/v1/agents/9901') data=agentDraft;
@@ -403,11 +401,6 @@ before(async () => {
                     else if(path==='/api/v1/agents/9901/sandbox-runs/9920') data=agentSandboxRun;
                     else { status = 404; data = {error:{code:'fixture_missing',message:'未配置'}}; }
                 }
-                else if (path === '/api/v1/permissions/resources/agent') {
-                    agentRequests.push({path, method: request.method, body});
-                    status = agentRegistrationFailed ? 503 : 200;
-                    data = agentRegistrationFailed ? {error:{code:'registration_unavailable',message:'登记暂不可用'}} : {id:'9902',replayed:false};
-                }
                 else if (path === '/api/v1/me') { status = signedIn ? 200 : 401; data = signedIn ? user : { error: { code: 'login_required', message: '请登录' } }; }
                 else if (path === '/api/v1/auth/local/login') { signedIn = true; data = user; }
                 else if (path === '/api/v1/me/profile') data = { ...user, status: 1, login_methods: ['账号密码', '企业飞书'],
@@ -436,14 +429,24 @@ before(async () => {
                     if (authorizeFailed) { status = 503; data = { error: { code: 'feishu_unavailable', message: '飞书授权暂不可用，请重试' } }; }
                     else { signedIn = true; loginReturnTo = body.return_to; data = { url: origin + body.return_to }; }
                 }
-                else if (path === '/api/v1/users') data = { items: [{ ...user, status: 2, version: 0, department_ids: ['10', '11'] }], total: 1, page: 1, page_size: 20 };
+                else if (path === '/api/v1/users') data = { items: [{ ...user, status: 2, version: 0, department_ids: ['10', '11'] }], total: 1, page: 1, page_size: 10 };
                 else if (path === '/api/v1/roles') data = [{ ...role, data_scope: 'self' }];
                 else if (path === '/api/v1/system/navigation' || path === '/api/v1/system/menus' && request.method === 'GET') data = menus;
-                else if (path === '/api/v1/system/catalog') data = { routes: Object.fromEntries(menus.map(menu => [menu.path, menu.name])), icons: ['menu'], permissions: [{ code: 'department:read', name: '部门管理', admin_only: false }] };
+                else if (path === '/api/v1/system/catalog') data = { routes: Object.fromEntries(menus.map(menu => [menu.path, menu.name])), icons: ['menu'], ai_resources:[{key:'mcp_server:WMS',name:'WMS MCP'},{key:'tool:WMS:stock',name:'查询库存',parent:'mcp_server:WMS'}], permissions: [{ code: 'department:read', name: '部门管理', admin_only: false }] };
+                else if (path === '/api/v1/system/resources' && request.method==='GET') {
+                    const page = new URL(request.url, 'http://fixture').searchParams.get('page');
+                    data={items:operation?[page==='3'?{...operation,name:'第三页操作'}:operation]:[],total:operation?21:0,menus:[{id:'3',name:'角色管理'}]};
+                } else if (path === '/api/v1/system/resources' && request.method==='POST') {
+                    operation={...body,id:'501',menu_name:'角色管理',builtin:0,protected:false};
+                    data={id:operation.id};
+                } else if (path === '/api/v1/system/resources/501') {
+                    operation=request.method==='DELETE'?undefined:{...operation,...body,version:body.version+1};
+                    data={id:'501'};
+                }
                 else if (path === '/api/v1/system/roles') data = [role];
                 else if (path.startsWith('/api/v1/skills')) {
                     skillRequests.push({ path, method: request.method, body, publish: new URL(request.url, 'http://fixture').searchParams.get('publish_now') });
-                    const paged = items => ({ items, total: items.length, page: 1, page_size: 20 });
+                    const paged = items => ({ items, total: items.length, page: 1, page_size: 10 });
                     if (path === '/api/v1/skills/options') data = { roles: [{ id: '1', name: '测试员工' }],
                         tools: new URL(request.url, 'http://fixture').searchParams.get('include_tools') === 'false' ? [] : Array.from({ length: 45 }, (_, index) => ({ name: `query_${index}`, title: `合成工具${index}` })) };
                     else if (path === '/api/v1/skills/available') data = paged(skillPublished && skillDraft.status === 1 ? [skillPublished] : []);
@@ -726,6 +729,7 @@ test('Service monitor shows four services, resource metrics and stateless checks
 });
 
 test('Feishu departments are read only even for a platform administrator', async () => {
+    await navigate('/organization', '部门目录');
     assert.deepEqual(await evaluate('[...document.querySelectorAll("table[aria-label=部门目录] th")].map(item => item.textContent.trim())'), ['部门名称', '状态']);
     assert.equal(await evaluate('[...document.querySelectorAll("button")].some(el => /创建部门|编辑|保存/.test(el.textContent))'), false);
     assert.equal(await evaluate('document.querySelectorAll("dialog, input[name=name]").length'), 0);
@@ -780,6 +784,56 @@ test('Role form initializes and resets native checkbox and select defaults', asy
     assert.equal(await evaluate(`document.querySelector('dialog [name=menu_ids][value="2"]').checked`), true);
     await evaluate('document.querySelector("dialog [name=permissions]").click(); document.querySelector("dialog form").reset()');
     assert.equal(await evaluate('document.querySelector("dialog [name=permissions]").checked'), true);
+});
+
+test('Operation resource create, detail, edit, disable, enable and delete', async () => {
+    menus.push({id:'313',parent_id:'0',name:'资源管理',path:'/resources',kind:2,visible:1,status:1,icon:'boxes'});
+    try {
+        await navigate('/resources','暂无匹配的资源');
+        await click('新增','document.querySelector(".page-actions")');
+        await waitFor("!!document.querySelector('dialog input[name=name]')");
+        await fill('dialog input[name=name]','测试操作');
+        await fill('dialog input[name=code]','report:read');
+        await evaluate("document.querySelector('dialog select[name=menu_id]').value='3'");
+        const modal='document.querySelector("dialog")';
+        await click('保存',modal);
+        await waitFor("document.querySelector('tbody')?.innerText.includes('report:read')");
+        assert.equal(operation.menu_id,'3');
+        await fill('.table-pagination input[aria-label=跳转页码]','3');
+        await click('跳转');
+        await waitFor("document.querySelector('tbody')?.innerText.includes('第三页操作')");
+        assert.equal(await evaluate("document.querySelector('tbody td').textContent"),'21');
+        await fill('.table-pagination input[aria-label=跳转页码]','1');
+        await evaluate("document.querySelector('.table-pagination input').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))");
+        await waitFor("document.querySelector('tbody')?.innerText.includes('测试操作')");
+        await click('测试操作');
+        await waitFor("document.querySelector('dialog')?.innerText.includes('资源详情')");
+        await click('关闭',modal);
+        await click('编辑');
+        await waitFor("document.querySelector('dialog input[name=code]')?.readOnly");
+        await fill('dialog input[name=name]','新操作');
+        await click('保存',modal);
+        await waitFor("document.querySelector('tbody')?.innerText.includes('新操作')");
+        for(const action of ['停用','启用','删除']){
+            await click(action,'document.querySelector("tbody")');
+            await waitFor("!!document.querySelector('dialog[open]')");
+            await click('确认'+action,modal);
+            await waitFor("!document.querySelector('dialog') && !document.body.innerText.includes('正在加载')");
+            assert.equal(operation?.status,action==='删除'?undefined:action==='启用'?1:0);
+        }
+    } finally { menus.pop(); operation=undefined; }
+});
+
+test('Role MCP tool requires its server and clears with it', async () => {
+    await navigate('/roles', '测试角色');
+    await click('编辑');
+    await click('MCP', 'document.querySelector("dialog")');
+    await waitFor("document.querySelector('dialog').innerText.includes('查询库存')");
+    const selector = "Array.from(document.querySelectorAll('dialog label')).filter(l=>['WMS MCP','查询库存'].includes(l.innerText.trim())).map(l=>l.querySelector('input'))";
+    await evaluate(selector+'[1].click()');
+    assert.deepEqual(await evaluate(selector+'.map(v=>v.checked)'), [true,true]);
+    await evaluate(selector+'[0].click()');
+    assert.deepEqual(await evaluate(selector+'.map(v=>v.checked)'), [false,false]);
 });
 
 test('Menu type reactivity serializes a number and removes the directory route field', async () => {
@@ -843,35 +897,11 @@ test('Administrator legacy authorization URL redirects to catalog without employ
     assert.equal(businessRequests.some(item => item.path === '/api/v1/model-applications'), false);
 });
 
-test('Approval page defaults to all application statuses', async () => {
-    menus.push({ id: '203', parent_id: '20', path: '/approvals', name: '使用审批', kind: 2, icon: 'menu', visible: 1, status: 1 });
+test('Retired approval route does not request old approval records', async () => {
     businessRequests.length = 0;
-    await navigate('/approvals', '模型审批');
-    await waitFor("!!document.querySelector('.system-filter-bar select')");
-    assert.equal(await evaluate("document.querySelector('.system-filter-bar select').value"), '');
-    assert.ok(businessRequests.some(item => item.path === '/api/v1/admin/model-applications' && new URLSearchParams(item.search).get('status') === ''));
-    await waitFor("document.title === '模型审批 · BLM AI'");
-    await fill('.system-filter-bar input', 'deepseek');
-    businessRequests.length = 0;
-    await click('查询', 'document.querySelector(".system-filter-actions")');
-    assert.ok(businessRequests.some(item => item.path === '/api/v1/admin/model-applications' && new URLSearchParams(item.search).get('model_code') === 'deepseek'));
-    await waitFor("!document.querySelector('.system-filter-actions button[type=reset]').disabled");
-    businessRequests.length = 0;
-    await click('重置', 'document.querySelector(".system-filter-actions")');
-    assert.equal(await evaluate("document.querySelector('.system-filter-bar input').value"), '');
-    assert.ok(businessRequests.some(item => item.path === '/api/v1/admin/model-applications' && new URLSearchParams(item.search).get('model_code') === ''));
-    await waitFor("document.querySelector('tbody')?.innerText.includes('SP-702')");
-    assert.equal(await evaluate("[...document.querySelectorAll('main button')].some(button => ['申请审批','公司授权'].includes(button.textContent.trim()))"), false);
-    await click('SP-702');
-    await waitFor("document.querySelector('dialog')?.innerText.includes('申请详情')");
-    assert.equal(await evaluate("!!document.querySelector('dialog #decision-choice')"), false);
-    await click('关闭', 'document.querySelector("dialog")');
-    await click('审批');
-    await waitFor("!!document.querySelector('dialog #decision-choice')");
-    await evaluate("document.querySelector('#decision-choice').value='reject'; document.querySelector('#decision-choice').dispatchEvent(new Event('change',{bubbles:true}))");
-    await click('确认驳回', 'document.querySelector("dialog")');
-    await waitFor("!document.querySelector('dialog') && document.body.innerText.includes('申请已驳回')");
-    assert.equal(businessRequests.findLast(item => item.path.endsWith('/702/decisions')).body.decision, 'reject');
+    await command('Page.navigate', { url: origin + '/approvals' });
+    await waitFor("document.readyState === 'complete' && !document.body.innerText.includes('申请审批')");
+    assert.equal(businessRequests.some(item => item.path.includes('model-applications')), false);
 });
 
 test('Only the current menu group expands after navigation', async () => {
@@ -928,27 +958,16 @@ test('Administrator personal Key stays separate and employee management supports
     fixtureKey.status = 'active';
 });
 
-test('Employee application success and business errors retain the logged-in session', async () => {
+test('Employee catalog shows role models without application actions', async () => {
     const previousPermissions = user.permissions;
-    user.admin = false; user.role_ids = [1];
-    user.permissions = previousPermissions.filter(code => !['model:publish', 'budget:manage'].includes(code));
+    user.admin = false; user.role_ids = [1]; user.permissions = [];
     try {
-        for (const fail of [true, false]) {
-            applicationFailure = fail;
-            await navigate('/model-catalog', '隔离模型');
-            await click('申请使用');
-            await fill('input[name=budget]', '1');
-            await fill('input[name=until]', '2026-12-31');
-            await fill('textarea[name=reason]', '合成申请用途');
-            await fill('input[name=usage]', '每天一次');
-            await evaluate("document.querySelector('dialog input[type=checkbox]').click()");
-            await click('提交使用申请', "document.querySelector('dialog')");
-            await waitFor(fail ? "document.body.innerText.includes('合成申请校验错误')" : "document.body.innerText.includes('使用申请已提交')");
-            assert.equal(await evaluate("location.pathname"), '/model-catalog');
-            const request = businessRequests.findLast(item => item.path === '/api/v1/model-applications' && item.method === 'POST');
-            assert.match(request.body.request_key, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-        }
-    } finally { applicationFailure = false; user.admin = true; user.role_ids = [4]; user.permissions = previousPermissions; }
+        businessRequests.length = 0;
+        await navigate('/model-catalog', '隔离模型');
+        assert.equal(await evaluate("document.body.innerText.includes('申请使用')"), false);
+        assert.ok(businessRequests.some(item => item.path === '/api/v1/model-catalog'));
+        assert.equal(businessRequests.some(item => item.path.includes('model-applications')), false);
+    } finally { user.admin = true; user.role_ids = [4]; user.permissions = previousPermissions; }
 });
 
 test('Employee home stays on welcome and team usage selects company or department scope', async () => {
@@ -1471,16 +1490,16 @@ test('Skill acceptance: tool search and pagination retain selections without sub
     await click('编辑');
     await waitFor("!!document.querySelector('#skill-form input:not([disabled])')");
     await evaluate("document.querySelector('.skill-advanced summary').click(); const select = document.querySelector('#skill-tool-mode'); select.value = 'restricted'; select.dispatchEvent(new Event('change', { bubbles: true }));");
-    await waitFor("document.querySelectorAll('.skill-tool-picker input[type=checkbox]').length === 20");
+    await waitFor("document.querySelectorAll('.skill-tool-picker input[type=checkbox]').length === 10");
     const writes = skillRequests.filter(item => item.method === 'PUT').length;
     await evaluate("document.querySelector('.skill-tool-picker input[type=checkbox]').click()");
     await click('下一页', 'document.querySelector(".skill-tool-picker")');
-    await waitFor("document.querySelector('.skill-tool-picker').innerText.includes('合成工具20')");
+    await waitFor("document.querySelector('.skill-tool-picker').innerText.includes('合成工具10')");
     await fill('#skill-tool-query', 'query_44');
     await waitFor("document.querySelectorAll('.skill-tool-picker input[type=checkbox]').length === 1");
     await evaluate("document.querySelector('.skill-tool-picker input[type=checkbox]').click()");
     await fill('#skill-tool-query', '');
-    await waitFor("document.querySelectorAll('.skill-tool-picker input[type=checkbox]').length === 20");
+    await waitFor("document.querySelectorAll('.skill-tool-picker input[type=checkbox]').length === 10");
     assert.equal(await evaluate("document.querySelector('.skill-tool-picker input[type=checkbox]').checked"), true);
     assert.equal(skillRequests.filter(item => item.method === 'PUT').length, writes);
     await click('保存草稿', 'document.querySelector("dialog")');
@@ -1576,14 +1595,14 @@ test('Management acceptance: role actions, explicit filters, reset and modal at 
     }
 });
 
-test('Management acceptance: dictionary create stays left and opens a dismissible modal', async () => {
+test('Management acceptance: dictionary create follows search and opens a dismissible modal', async () => {
     signedIn = true;
     menus.push({ id: '6', parent_id: '0', path: '/dictionaries', name: '字典管理', kind: 2, icon: 'menu', sort_order: 0, visible: 1, status: 1, version: 1 });
     for (const width of [1440, 390]) {
         await command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
         await navigate('/dictionaries', '字典类型');
-        assert.equal(await evaluate("document.querySelector('.system-type-heading').firstElementChild.textContent.trim()"), '新增');
-        assert.equal(await evaluate("(() => { const row = document.querySelector('.system-type-heading'); return row.querySelector('button').getBoundingClientRect().x < row.querySelector('h2').getBoundingClientRect().x; })()"), true);
+        assert.equal(await evaluate("document.querySelector('.system-type-heading button').textContent.trim()"), '新增');
+        assert.equal(await evaluate("(() => { const row = document.querySelector('.system-type-heading'); return row.querySelector('button').getBoundingClientRect().x > row.querySelector('input').getBoundingClientRect().x; })()"), true);
         assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true);
         await click('新增', 'document.querySelector(".system-type-heading")');
         await waitFor("!!document.querySelector('dialog[open] input[name=code]')");
@@ -1621,7 +1640,7 @@ test('Workbench keeps shortcuts, shows its sidebar entry and tab icon, and prese
     const previousMenus = [...menus], previousAdmin = user.admin;
     signedIn = true; user.admin = false;
     menus.splice(0, menus.length, previousMenus.find(item => item.path === '/'),
-        ...[['30','系统管理','settings'],['80','集成管理','plug'],['100','Agent管理','boxes'],['60','MCP 管理','plug'],['90','Skill管理','book'],['20','模型管理','boxes']].map(([id,name,icon]) =>
+        ...[['30','系统管理','settings'],['80','集成管理','integration'],['100','Agent管理','agent'],['60','MCP 管理','plug'],['90','Skill管理','skill'],['20','模型管理','model']].map(([id,name,icon]) =>
             ({id,parent_id:'0',path:'',name,icon,kind:1,welcome_entry:true,visible:1,status:1})),
         ...[['301','30','/accounts','用户管理'],['311','80','/connections','业务连接'],['107','100','/agents','Agent配置'],['1001','100','/agents/tasks','任务管理'],['205','60','/mcp/tools','工具目录'],['106','90','/skills','Skill配置']].map(([id,parent_id,path,name]) =>
             ({id,parent_id,path,name,kind:2,icon:'menu',visible:1,status:1})),
@@ -1631,6 +1650,9 @@ test('Workbench keeps shortcuts, shows its sidebar entry and tab icon, and prese
         await command('Page.navigate', {url:origin+'/?skill=801'});
         await waitFor("location.pathname==='/'&&document.body.innerText.includes('欢迎回来，测试员工')");
         assert.equal(await evaluate("document.querySelectorAll('.workspace-entry').length"),6);
+        const groupIcons = await evaluate("[...document.querySelectorAll('.app-menu-group-title')].map(el=>el.querySelector('svg').innerHTML)");
+        assert.equal(new Set(groupIcons).size, 6);
+        assert.deepEqual(await evaluate("[...document.querySelectorAll('.workspace-entry h2')].map(el=>el.parentElement.querySelector('svg').innerHTML).sort()"), groupIcons.sort());
         assert.equal(await evaluate("document.querySelector('.app-sidebar a[href=\"/\"]').textContent.trim()"),'工作台');
         assert.equal(await evaluate("!!document.querySelector('.app-sidebar a[href=\"/chat\"]')"),false);
         assert.equal(await evaluate("!!document.querySelector('.app-tab a[href=\"/\"] svg.app-tab-icon')"),true);

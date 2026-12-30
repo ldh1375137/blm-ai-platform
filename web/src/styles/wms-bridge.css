@@ -75,7 +75,6 @@ button, input, select, textarea { font-family: inherit; }
 .app-menu-group-title { width: 100%; border: 0; text-align: left; }
 .app-menu-item > svg, .app-menu-group-title > svg:first-child { width: 20px; height: 20px; flex-shrink: 0; }
 .is-collapsed .app-menu-item > svg, .is-collapsed .app-menu-group-title > svg:first-child { width: 22px; height: 22px; }
-.app-sidebar-collapse > svg { width: 20px; height: 20px; flex-shrink: 0; }
 .app-menu-group-title svg { flex-shrink: 0; }
 .app-menu-group-title:hover, .app-menu-item:hover { background-color: var(--color-fill-3); }
 .app-menu-group:has(.app-menu-item.is-active) > .app-menu-group-title { color: rgb(var(--primary-6)); }

@@ -1,3 +1,4 @@
+import { AccessPagination } from './model-access';
 import { defineComponent, onBeforeUnmount, ref, watch } from 'vue';
 
 import { api } from '../lib/api';
@@ -108,9 +109,6 @@ const AccountPicker = defineComponent((props: { selected: BusinessAccount | null
             <td>{item.username}</td><td>{item.display_name}</td>
         </tr>)}</tbody></table></div>
         {!data.value?.items.length && <p role="status" class="p-3 text-sm text-muted">{loading.value ? '正在读取业务用户…' : error.value ? '业务用户读取失败' : '没有匹配的有效业务用户'}</p>}
-        <div class="table-pagination"><span>共 {data.value?.total ?? '—'} 人 · 第 {page.value} 页</span><div class="flex gap-2">
-            <Button variant="secondary" disabled={loading.value || page.value === 1} onClick={() => page.value--}>上一页</Button>
-            <Button variant="secondary" disabled={loading.value || !data.value || page.value * 20 >= data.value.total} onClick={() => page.value++}>下一页</Button>
-        </div></div>
+        <AccessPagination page={page.value} total={data.value?.total ?? 0} loading={loading.value} onPage={v=>page.value=v}/>
     </div>;
 }, { name: 'BusinessAccountPicker', inheritAttrs: false, props: ['selected', 'onSelect'] });

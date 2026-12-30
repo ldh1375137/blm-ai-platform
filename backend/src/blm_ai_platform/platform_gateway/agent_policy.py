@@ -33,7 +33,11 @@ async def current_artifact(db, run, actor):
         agent_version.c.is_deleted == 0))).mappings().one_or_none()
     if not version or version["artifact_hash"] != run["artifact_hash"]:
         raise AppError(409, "agent_artifact_invalid", "任务固定版本摘要不一致")
-    return verify_readonly_snapshot(version)
+    artifact = verify_readonly_snapshot(version)
+    require_resource(actor, "model", artifact["model"]["product_id"], "invoke")
+    for item in artifact.get("skills", []):
+        require_resource(actor, "skill", item["id"], "use")
+    return artifact
 
 
 def enforce_task_budget(limits, attempts, *, amount, currency, tokens):

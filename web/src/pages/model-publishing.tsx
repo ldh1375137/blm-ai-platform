@@ -4,7 +4,7 @@ import { Plus, Search, RotateCcw } from '@lucide/vue';
 import { RouterLink } from 'vue-router';
 
 import { useAuth } from '../auth';
-import { AccessPagination, RouteDetails } from '../components/model-access';
+import { PAGE_SIZE, AccessPagination, RouteDetails } from '../components/model-access';
 import { Badge, Button, DetailLink, ErrorNotice, Field, PageHeader, Panel, Modal, SelectValue } from '../components/ui';
 import { api,can } from '../lib/api';
 import type { ModelCurrency, ModelDeployment, ModelProduct, ModelPriceInput, Paged } from '../lib/api';
@@ -57,7 +57,7 @@ export const ModelPublishingPage = defineComponent(() => {
         await mutate(() => api.publishModel({ code: String(fields.get('code')), name: String(fields.get('name')),
             resource_id: String(fields.get('resource')), data_policy: String(fields.get('policy')), system_prompt: String(fields.get('system_prompt')), version: editing.value?.version ?? 0, price: pricingInput(fields),
             ...(fallbackEnabled.value ? { fallback: { resource_id: String(fields.get('fallback_resource')), price: pricingInput(fields, 'fallback') } } : {}) }),
-        '模型及费率已一并发布，旧授权不会自动扩展到新版本。');
+        '模型及费率已一并发布，已授权角色可使用新版本。');
     }
     function pricingInput(fields: FormData, prefix = 'price') {
         return { currency: String(fields.get(`${prefix}_currency`)) as ModelCurrency,
@@ -102,7 +102,7 @@ export const ModelPublishingPage = defineComponent(() => {
         <PageHeader eyebrow="LOGICAL MODELS" title="逻辑模型"
             action={(canPublish.value || !user.value?.admin) && <>
                 {canPublish.value && <Button disabled={pending.value || loading.value || !products.value} onClick={() => openEditor()}><Plus size={14} />新增</Button>}
-                {!user.value?.admin && <RouterLink to="/model-catalog?view=usage" class="ui-button ui-button--secondary">使用与申请</RouterLink>}
+                {!user.value?.admin && <RouterLink to="/model-catalog?view=usage" class="ui-button ui-button--secondary">可用模型</RouterLink>}
             </>} />
         <ErrorNotice error={error.value} />{success.value && <p role="status" class="mb-3 rounded bg-brand-soft p-3 text-sm text-brand">{success.value}</p>}
         <Panel><form class="system-filter-bar" onSubmit={search}>
@@ -111,7 +111,7 @@ export const ModelPublishingPage = defineComponent(() => {
             </form><div class="table-scroll"><table class="ui-table min-w-[850px]"><caption class="sr-only">公司逻辑模型</caption>
                 <thead><tr>{['序号', '名称', '编码', '发布版本', '真实部署', '状态', '操作'].map(title => <th key={title} class={title === '状态' || title === '操作' ? 'table-action' : undefined}>{title}</th>)}</tr></thead>
                 <tbody>{products.value?.items.map((product, index) => <tr key={product.id}>
-                    <td class="table-index">{(page.value - 1) * 20 + index + 1}</td>
+                    <td class="table-index">{(page.value - 1) * PAGE_SIZE + index + 1}</td>
                     <td><DetailLink onClick={() => { details.value = product; }}>{product.name}</DetailLink></td><td>{product.code}</td>
                     <td>{product.route ? `v${product.route.version}` : '未发布'}</td>
                     <td>{product.route ? `${product.route.provider} / ${product.route.model}` : '—'}</td>
@@ -154,7 +154,7 @@ export const ModelPublishingPage = defineComponent(() => {
             {editing.value?.route && canPublish.value && canPrice.value && <label class="mb-4 block text-sm">
                 <span class="ui-field-label">编辑范围</span>
                 <select class="ui-select" value={priceOnly.value ? 'price' : 'publish'} disabled={pending.value}
-                    onChange={event => { priceOnly.value = event.currentTarget.value === 'price'; error.value = null; }}>
+                    onChange={event => { priceOnly.value = (event.currentTarget as HTMLSelectElement).value === 'price'; error.value = null; }}>
                     <SelectValue /><option value="publish">模型配置与发布</option><option value="price">当前版本费率</option>
                 </select>
             </label>}
@@ -172,9 +172,9 @@ export const ModelPublishingPage = defineComponent(() => {
                         <p class="text-sm text-muted">请在数据发送范围中列明主备厂商。输出前故障时最多切换一次，主请求费用未确认时保留预占。</p>
                     </>}
                 </div>
-                <div class="md:col-span-2"><label for="publish-policy" class="ui-field-label">数据发送范围说明</label><textarea id="publish-policy" class="ui-textarea" name="policy" maxlength={2000} v-initialValue={editing.value?.route?.data_policy} placeholder="说明允许发送的数据等级及禁止发送的信息，供员工申请时确认" /></div>
+                <div class="md:col-span-2"><label for="publish-policy" class="ui-field-label">数据发送范围说明</label><textarea id="publish-policy" class="ui-textarea" name="policy" maxlength={2000} v-initialValue={editing.value?.route?.data_policy} placeholder="说明允许发送的数据等级及禁止发送的信息，供员工使用前确认" /></div>
                 <div class="md:col-span-2"><label for="publish-system-prompt" class="ui-field-label">系统提示词</label><textarea id="publish-system-prompt" class="ui-textarea" name="system_prompt" maxlength={4000} v-initialValue={editing.value?.route?.system_prompt ?? ''} placeholder="可选，设置助手身份、回答风格与业务边界" /><p class="mt-1 text-xs leading-6 text-muted">最多4000字，计入输入用量。请勿填写密钥或密码。</p></div>
-                <p class="text-xs leading-6 text-muted md:col-span-2">发布会创建新版本并保存费率；旧授权仍绑定原版本，旧申请需撤回重提。</p>
+                <p class="text-xs leading-6 text-muted md:col-span-2">发布会创建新版本并保存费率；角色授权跟随逻辑模型。</p>
             </fieldset>
             <div class="md:col-span-2"><h3 class="mb-3 text-sm font-medium">{priceOnly.value ? `当前版本费率 · v${editing.value?.route?.version}` : '模型费率'}</h3>{pricingFields(editing.value?.price)}</div>
             {priceOnly.value && <p class="text-xs leading-6 text-muted md:col-span-2">保存后启用当前版本费率。</p>}
@@ -183,7 +183,7 @@ export const ModelPublishingPage = defineComponent(() => {
         {canPublish.value && statusTarget.value && <Modal title="确认模型状态变更" busy={pending.value} error={error.value} onClose={() => statusTarget.value = null}><p class="mb-4 text-sm">确认{statusTarget.value.status === 1 ? '停用' : '启用'}逻辑模型“{statusTarget.value.name}”？</p><Button busy={pending.value} onClick={() => { const target = statusTarget.value; if (target) void mutate(() => api.modelProductStatus(target.id, target.status === 1 ? 0 : 1, target.version), '逻辑模型状态已更新。'); }}>确认变更</Button></Modal>}
         {canPublish.value && deleteTarget.value && <Modal title="删除逻辑模型" busy={pending.value} error={error.value} onClose={() => deleteTarget.value = null}>
             <p class="mb-3 text-sm">确认删除“{deleteTarget.value.name}”（{deleteTarget.value.code}）？</p>
-            <p class="mb-4 text-sm text-muted">删除后无法恢复或新申请、调用，编码不可复用。历史用量保留，进行中的调用继续结算。</p>
+            <p class="mb-4 text-sm text-muted">删除后无法恢复或继续调用，编码不可复用。历史用量保留，进行中的调用继续结算。</p>
             <Button busy={pending.value} onClick={() => { const target = deleteTarget.value; if (target) void mutate(() => api.deleteModelProduct(target.id, target.version), '逻辑模型已删除，历史记录已保留。'); }}>确认删除</Button>
         </Modal>}
     </>;

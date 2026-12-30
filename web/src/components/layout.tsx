@@ -1,5 +1,6 @@
 import { computed, defineComponent, inject, onBeforeUnmount, onMounted, provide, ref, shallowRef, toRefs, watch } from 'vue';
-import { House, ChartNoAxesCombined, Activity, ArrowLeft, ArrowLeftRight, Boxes, Building2, ChevronDown, ClipboardList, LayoutDashboard, LogOut, Menu, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Search, Settings2, Users, X, ShieldCheck, BookOpen, KeyRound, Plug } from '@lucide/vue';
+import { menuIcon } from './menu-icons';
+import { ArrowLeft, ArrowLeftRight, ChevronDown, LogOut, Menu, PanelsTopLeft, Search, X } from '@lucide/vue';
 
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router';
 import { useAuth } from '../auth';
@@ -9,9 +10,6 @@ import { Button, ErrorNotice } from './ui';
 import { systemRead } from '../lib/api';
 import type { SystemMenu } from '../lib/api';
 import type { VNodeChild } from 'vue';
-const icons = { dashboard: LayoutDashboard, boxes: Boxes, users: Users, building: Building2, shield: ShieldCheck,
-    menu: Menu, book: BookOpen, audit: ClipboardList, activity: Activity, chart: ChartNoAxesCombined, settings: Settings2, key: KeyRound, clipboard: ClipboardList, plug: Plug };
-
 export const Layout = defineComponent(() => {
     const { user, signOut } = toRefs(useAuth());
     const route = useRoute();
@@ -26,7 +24,8 @@ export const Layout = defineComponent(() => {
     const search = ref('');
     const closedGroups = ref<string[]>([]);
     const menuData = ref<SystemMenu[]>([]);
-    provide('navigation', menuData);
+    const visibleMenu = computed(() => user.value?.admin ? menuData.value.filter(item => item.path !== '/api-keys') : menuData.value);
+    provide('navigation', visibleMenu);
     const menuError = ref<unknown>(null);
     const menuLoading = ref(true);
     const menuRevision = ref(0);
@@ -36,7 +35,7 @@ export const Layout = defineComponent(() => {
     const tabMenu = ref<{ path: string; left: number; top: number } | null>(null);
     const navigation = computed(() => menuData.value.filter(item => item.kind === 2).map(item => ({
         ...item, title: item.name, group: menuData.value.find(parent => parent.id === item.parent_id)?.name ?? '工作台',
-        icon: item.path==='/'?House:(icons[item.icon as keyof typeof icons] ?? Menu),
+        icon: menuIcon(item.icon).component,
     })));
     const items = computed(() => navigation.value);
     const current = computed(() => items.value.find(item => item.path === pathname.value));
@@ -58,7 +57,7 @@ export const Layout = defineComponent(() => {
                     menuData.value = data.map(item => {
                         if (item.path === '/') return { ...item, name: '工作台' };
                         if (item.path === '/model-catalog' && item.name === '内部模型') return { ...item, name: '逻辑模型' };
-                        if (item.path === '/approvals' && item.name === '使用审批') return { ...item, name: '模型审批' };
+
                         return item;
                     }).filter(item => item.kind !== 2 || !router.resolve(item.path).matched.some(record => record.redirect));
                 }
@@ -78,11 +77,11 @@ export const Layout = defineComponent(() => {
         media.removeEventListener('change', updateMedia);
     });
     function matches(item: SystemMenu): boolean {
-        return item.name.includes(search.value.trim()) || menuData.value.some(child => child.parent_id === item.id && matches(child));
+        return item.name.includes(search.value.trim()) || visibleMenu.value.some(child => child.parent_id === item.id && matches(child));
     }
     function renderMenu(parent = '0', depth = 0, showAll = false): VNodeChild {
-        return menuData.value.filter(item => item.parent_id === parent && item.path !== '/chat' && (showAll || matches(item))).map(item => {
-            const Icon = item.path==='/'?House:(icons[item.icon as keyof typeof icons] ?? Menu);
+        return visibleMenu.value.filter(item => item.parent_id === parent && item.path !== '/chat' && (showAll || matches(item))).map(item => {
+            const Icon = menuIcon(item.icon).component;
             if (item.kind === 2) return <RouterLink key={item.id} to={item.path}  title={item.name}
                 class={`app-menu-item${pathname.value === item.path ? ' is-active' : ''}`}
                 style={!collapsed.value ? { paddingLeft: `${20 + depth * 18}px` } : undefined} onClick={() => mobileOpen.value = false}>
@@ -161,9 +160,8 @@ export const Layout = defineComponent(() => {
             <nav class="app-menu" aria-label="主导航">{renderMenu()}
                 {menuLoading.value && <p class="app-menu-empty">正在加载菜单…</p>}
                 {menuError.value != null && <div class="p-3"><ErrorNotice error={menuError.value} /><Button variant="secondary" onClick={() => menuRevision.value = menuRevision.value + 1}>重新加载</Button></div>}
-                {!menuLoading.value && !menuError.value && !menuData.value.filter(item=>item.parent_id==='0'&&item.path!=='/chat').some(matches) && <p class="app-menu-empty">没有匹配的菜单</p>}
+                {!menuLoading.value && !menuError.value && !visibleMenu.value.filter(item=>item.parent_id==='0'&&item.path!=='/chat').some(matches) && <p class="app-menu-empty">没有匹配的菜单</p>}
             </nav>
-            <button type="button" class="app-sidebar-collapse" onClick={toggleMenu} aria-label={collapsed.value ? '展开侧栏' : '收起侧栏'}>{collapsed.value ? <PanelLeftOpen size={16} aria-hidden="true" /> : <PanelLeftClose size={16} aria-hidden="true" />}<span>收起菜单</span></button>
         </aside>
         <div class="app-body"><nav class="app-tabbar" aria-label="已访问页面"><div class="app-tabs-scroll">{visibleTabs.value.map(path => {
             const item = navigation.value.find(entry => entry.path === path);

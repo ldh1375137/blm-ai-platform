@@ -79,7 +79,7 @@ async def forward(resource: str, request: Request, actor: Annotated[BrowserPrinc
                 or re.fullmatch(business_user, resource) or re.fullmatch(business_account, resource)) or
             request.method == "POST" and (re.fullmatch(writes, resource) or re.fullmatch(builtin_edit, resource)
                 or re.fullmatch(builtin_delete, resource) or re.fullmatch(business_user, resource)
-                or resource in {"business/mcp", "business/authorization/login", "business/authorization/revoke"}
+                or resource in {"business/mcp", "business/authorization/login", "business/authorization/revoke", "business/authorization/select", "business/authorization/disable-renewal"}
                 or re.fullmatch(r"business/mcp/(ams|wms|oms)", resource))):
         raise AppError(404, "mcp_route_missing", "MCP接口不存在")
     raw = bytearray()
@@ -111,12 +111,6 @@ async def forward(resource: str, request: Request, actor: Annotated[BrowserPrinc
                     data = json.loads(result)
                 except (ValueError, RecursionError):
                     raise AppError(502, "mcp_response_invalid", "MCP内部响应格式无效") from None
-                if resource=="servers" and request.method=="POST" and response.status_code==200:
-                    auth_url=str(settings.internal_targets["auth-service"].url).rstrip("/")+"/api/v1/permissions/resources/mcp-server"
-                    registration=await request.app.state.internal_client.client.post(auth_url,
-                        headers={"Cookie":headers["Cookie"],"X-Requested-With":"XMLHttpRequest"},json={"server_id":int(data["id"])},timeout=10)
-                    if registration.status_code!=200:
-                        raise AppError(409,"resource_registration_pending","服务已保存，权限配置未完成。请在权限中心按服务 ID 补录权限")
                 return JSONResponse(data, status_code=response.status_code, headers={"Cache-Control": "no-store"})
     except (httpx.RequestError, TimeoutError):
         raise AppError(503, "mcp_service_unavailable", "MCP服务暂不可用；请先核对调用记录，不自动重试") from None

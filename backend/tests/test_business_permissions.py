@@ -220,9 +220,21 @@ class ResourceTests(IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.cursor = BusinessCursor()
 
+    async def test_owner_options_keep_display_uid_separate_from_internal_id(self):
+        cursor = AsyncMock()
+        cursor.fetchall.return_value = [dict(owner_id=11, owner_name="示例", owner_no="00123")]
+        with patch.object(source, "readonly_connection") as connection:
+            connection.return_value.__aenter__.return_value = cursor
+            options = await source.owner_options(None, {"id": "301"}, DIGEST, ["11"])
+            self.assertEqual(options, [dict(id="11", name="示例", uid="00123")])
+            self.assertEqual(cursor.execute.call_args.args[1], [301, 11])
+            self.assertEqual(await source.owner_options(None, {"id": "301"}, DIGEST, []), [])
+            connection.assert_called_once()
+
     async def test_cross_tenant_or_invalid_resource_ids_are_filtered(self):
         self.cursor.owner_ids = [11, 99]
         result = await source.resolve_user_scope(self.cursor, {"id": "301"})
+        self.assertEqual(result["proxy_owners"], ["11"])
         self.assertEqual(result["owners"], [{"tenant_id": "7", "id": "11"}])
         sql, params = next((sql, params) for sql, params in self.cursor.calls if "AS id FROM md_owner" in sql)
         self.assertIn("tenant_id=%s", sql)

@@ -103,7 +103,7 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         engine = create_mysql_engine(cls.root_settings.model_copy(update={"database": "mysql"}))
         try:
             async with engine.begin() as connection:
-                for name in ("20261223_0020_current_service_grants.sql", "20261225_0025_permission_grants.sql", "20261225_0026_permission_grants.sql"):
+                for name in ("20261223_0020_current_service_grants.sql", "20261225_0025_permission_grants.sql", "20261225_0026_permission_grants.sql", "20261230_0041_role_ai_grants.sql", "20261230_0043_operation_resource_grants.sql"):
                     source = (Path(__file__).resolve().parents[1] / "sql" / name).read_text(encoding="utf-8")
                     for line in source.splitlines():
                         if line.startswith("GRANT ") and "'blmai_auth'@'localhost'" in line:
@@ -199,14 +199,12 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
 
     async def new_role(self):
         role = self.accept(await self.request("POST", "/system/roles",
-            body=self.role_body() | {"permissions": [], "version": 0}), 201)["id"]
-        await self.approve_grant("role_definition", {"role_id": role, "permissions": ["system:dict:manage"]})
+            body=self.role_body() | {"version": 0}), 201)["id"]
         return role
 
     async def assign_role(self, role, managed_department_ids=()):
         self.accept(await self.request("PUT", f"/users/{self.employee}/roles", body={
-            "role_ids": [role], "managed_department_ids": list(managed_department_ids), "version": 0}), 409)
-        await self.approve_grant("roles", {"role_ids": [role]})
+            "role_ids": [1, role], "managed_department_ids": list(managed_department_ids), "version": 0}), 204)
         await self.login("employee")
 
     def accept(self, response, status=200):
@@ -241,13 +239,16 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         self.assertIn("/", admin_paths)
         self.assertIn("/api-keys", admin_paths)
 
-    async def test_model_navigation_merges_release_and_renames_approval(self):
+    async def test_model_navigation_and_role_menu(self):
         rows = self.accept(await self.request("GET", "/system/navigation"))
         model_entries = [row for row in rows if row["path"] == "/model-catalog"]
         self.assertEqual([row["name"] for row in model_entries], ["逻辑模型"])
         self.assertNotIn("/model-publishing", {row["path"] for row in rows})
-        async with self.root_engine.connect() as connection:
-            self.assertEqual(await connection.scalar(sa.select(system_menu.c.name).where(system_menu.c.id == 203)), "模型审批")
+        paths = {r["path"]: str(r["parent_id"]) for r in rows}
+        self.assertNotIn("/approvals", paths)
+        self.assertNotIn("/permissions", paths)
+        for name in ("/roles","/menus","/resources"):
+            self.assertEqual(paths[name], "30")
 
     async def test_new_menu_visibility_enforces_roles_even_with_extra_grants(self):
         async with self.root_engine.begin() as connection:
@@ -384,7 +385,62 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         response = await self.client.post("/internal/v1/auth/session/key-owners", json={"user_ids": [self.employee]})
         self.accept(response, 401)
 
-    async def test_role_create_assign_requires_approval_and_preserves_existing_roles(self):
+    async def test_operation_resource_lifecycle(self):
+        path = "/system/resources"
+        body = dict(name="查看库存报表", code="stock:report:read", menu_id=301, version=0, status=1, remark="报表")
+        self.accept(await self.request("POST", path, "employee", body), 403)
+        key = self.accept(await self.request("POST", path, body=body), 201)["id"]
+        self.accept(await self.request("POST", path, body=body), 409)
+        self.accept(await self.request("PUT", path+"/"+key, body=body | {"code":"stock:write"}), 422)
+        self.accept(await self.request("PUT", path+"/"+key, body=body | {"menu_id":30}), 422)
+        self.accept(await self.request("PUT", path+"/"+key, body=body | {"menu_id":302, "name":"库存报表"}))
+        self.accept(await self.request("PUT", path+"/"+key, body=body), 409)
+        items = self.accept(await self.request("GET", path+"?menu_id=302&keyword=stock&status=1"))
+        self.assertEqual(items["total"], 1)
+        self.assertEqual(items["items"][0]["name"], "库存报表")
+        self.accept(await self.request("DELETE", path+"/"+key+"?version=1"), 204)
+        self.assertEqual(self.accept(await self.request("GET", path+"?keyword=stock"))["total"], 0)
+
+    async def test_operation_resource_revocation(self):
+        path = "/system/resources"
+        body = dict(name="报表", code="stock:report", menu_id=301, version=0, status=1)
+        key = self.accept(await self.request("POST", path, body=body), 201)["id"]
+        role_body = self.role_body() | {"version":0, "permissions":["stock:report"]}
+        role = self.accept(await self.request("POST", "/system/roles", body=role_body), 201)["id"]
+        await self.assign_role(role)
+        self.assertIn("stock:report", self.accept(await self.request("GET","/me","employee"))["permissions"])
+        self.accept(await self.request("DELETE", path+"/"+key+"?version=0"), 409)
+        self.accept(await self.request("PUT", path+"/"+key, body=body | {"status":0}))
+        self.assertNotIn("stock:report", self.accept(await self.request("GET","/me","employee"))["permissions"])
+        self.accept(await self.request("POST", "/system/roles", body=role_body | {"code":"second_role"}), 422)
+        self.accept(await self.request("PUT", path+"/"+key, body=body | {"version":1}))
+        self.assertIn("stock:report", self.accept(await self.request("GET","/me","employee"))["permissions"])
+
+    async def test_audit_page_matches_filtered_records(self):
+        path = "/identity-audits?action=system:resource:save"
+        records = self.accept(await self.request("GET", path))
+        result = self.accept(await self.request("GET", path+"&with_total=true"))
+        self.assertEqual(result["items"], records)
+        self.assertEqual(result["page_size"], 10)
+        self.assertEqual(len(records), min(10, result["total"]))
+
+    async def test_operation_core_protected(self):
+        path = "/system/resources"
+        result = self.accept(await self.request("GET", path))
+        self.assertEqual(len(result["items"]), 10)
+        self.assertGreater(result["total"], 10)
+        second = self.accept(await self.request("GET", path+"?page=2"))["items"]
+        self.assertEqual(len(second), 10)
+        self.assertFalse({r["id"] for r in second} & {r["id"] for r in result["items"]})
+        row = self.accept(await self.request("GET", path+"?keyword=kb:download"))["items"][0]
+        self.assertEqual(row["name"], "下载知识库文件")
+        self.accept(await self.request("GET", path, "employee"), 403)
+        row = self.accept(await self.request("GET", path+"?keyword=system:resource:manage"))["items"][0]
+        body = {k:row[k] for k in ("version","code","name","menu_id")}
+        self.accept(await self.request("PUT", path+"/"+row["id"], body=body | {"status":0}), 409)
+        self.accept(await self.request("DELETE", path+"/"+row["id"]+"?version=0"), 409)
+
+    async def test_role_create_assign(self):
         baseline = self.accept(await self.request("GET", "/me", "employee"))
         role = await self.new_role()
         old = self.cookies["employee"]
@@ -392,8 +448,7 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         person = self.accept(await self.request("GET", "/me", "employee"))
         self.assertEqual(set(person["role_ids"]), {1, role})
         self.assertEqual(set(person["permissions"]), set(baseline["permissions"]) | {"system:dict:manage"})
-        self.assertEqual(self.accept(await self.request("GET", "/me", "employee",
-            headers={"Cookie": "blm_session=" + old}))["permissions"], person["permissions"])
+        self.accept(await self.request("GET", "/me", "employee", headers={"Cookie": "blm_session=" + old}), 401)
         paths = {row["path"] for row in self.accept(await self.request("GET", "/system/navigation", "employee"))}
         self.assertTrue({"/", "/model-catalog", "/dictionaries"} <= paths)
         self.accept(await self.request("GET", "/system/dictionary-types", "employee"))
@@ -403,7 +458,7 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         baseline = self.accept(await self.request("GET", "/me", "employee"))
         role = await self.new_role()
         await self.assign_role(role)
-        self.accept(await self.request("PUT", f"/system/roles/{role}", body=self.role_body() | {"status": 0}))
+        self.accept(await self.request("PUT", f"/system/roles/{role}", body=self.role_body() | {"status": 0, "version": 0}))
         self.accept(await self.request("GET", "/me", "employee"), 401)
         person = await self.login("employee")
         self.assertEqual(person["permissions"], baseline["permissions"])
@@ -412,13 +467,9 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
 
     async def test_role_replacement_uses_upsert_without_delete_grant(self):
         role = await self.new_role()
-        await self.approve_grant("role_definition", {"role_id": role,
-            "permissions": ["system:dict:manage", "user:read"]})
         self.accept(await self.request("PUT", f"/system/roles/{role}", body=self.role_body() | {
-            "permissions": ["user:read"], "menu_ids": [102, 301], "version": 2}))
-        response = await self.request("PUT", f"/system/roles/{role}", body=self.role_body() | {"version": 3})
-        self.assertEqual(self.accept(response, 409)["error"]["code"], "role_approval_required")
-        await self.approve_grant("role_definition", {"role_id": role, "permissions": ["system:dict:manage"]})
+            "permissions": ["user:read"], "menu_ids": [102, 301], "version": 0}))
+        self.accept(await self.request("PUT", f"/system/roles/{role}", body=self.role_body()))
         async with self.root_engine.connect() as connection:
             rows = (await connection.execute(sa.select(role_permission.c.permission).where(
                 role_permission.c.role_id == role, role_permission.c.is_deleted == 0))).scalars().all()
@@ -433,7 +484,7 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
     async def test_role_encoding_conflict_immutable_code_and_stale_version(self):
         role = await self.new_role()
         self.accept(await self.request("POST", "/system/roles", body=self.role_body() | {"permissions": [], "version": 0}), 409)
-        self.accept(await self.request("PUT", f"/system/roles/{role}", body=self.role_body() | {"code": "another"}), 422)
+        self.accept(await self.request("PUT", f"/system/roles/{role}", body=self.role_body() | {"code": "another", "version": 0}), 422)
         self.accept(await self.request("PUT", f"/system/roles/{role}", body=self.role_body() | {"version": 9}), 409)
 
     async def test_builtin_role_and_administrator_permissions_are_protected(self):
@@ -441,16 +492,28 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         for role in (1, 4):
             row = next(row for row in rows if row["id"] == role)
             body = {key: row[key] for key in ("name", "code", "status", "remark", "permissions", "menu_ids", "version")}
-            self.accept(await self.request("PUT", f"/system/roles/{role}", body=body | {"status": 0}), 409)
+            self.accept(await self.request("PUT", f"/system/roles/{role}", body=body | {"status": 0}), 403 if role == 4 else 409)
             if role == 4:
-                self.accept(await self.request("PUT", f"/system/roles/{role}", body=body | {"permissions": []}), 409)
+                self.accept(await self.request("PUT", f"/system/roles/{role}", body=body | {"permissions": []}), 403)
 
     async def test_assign_disabled_or_missing_role_rejected(self):
         role = await self.new_role()
-        self.accept(await self.request("PUT", f"/system/roles/{role}", body=self.role_body() | {"status": 0}))
+        self.accept(await self.request("PUT", f"/system/roles/{role}", body=self.role_body() | {"status": 0, "version": 0}))
         for value in (role, 999999):
-            result = await self.approve_grant("roles", {"role_ids": [value]}, status=403)
-            self.assertEqual(result["error"]["code"], "protected_role")
+            self.accept(await self.request("PUT", f"/users/{self.employee}/roles", body={
+                "role_ids": [value], "version": 0}), 422)
+
+    async def test_role_ai_links(self):
+        catalog = self.accept(await self.request("GET", "/system/catalog"))
+        tool = next(v for v in catalog["ai_resources"] if v.get("parent"))
+        body = self.role_body() | {"version": 0, "ai_resources":[tool["key"]]}
+        self.accept(await self.request("POST", "/system/roles", body=body), 422)
+        body["ai_resources"].append(tool["parent"])
+        role = self.accept(await self.request("POST", "/system/roles", body=body), 201)["id"]
+        await self.assign_role(role)
+        person = self.accept(await self.request("GET", "/me", "employee"))
+        self.assertIn(tool["key"].split(":",1)[1], [r["resource_id"] for r in person["resource_access"]])
+        self.assertIn("credential:use", person["permissions"])
 
     async def test_menu_edit_updates_navigation_and_audit(self):
         rows = self.accept(await self.request("GET", "/system/menus"))
@@ -523,7 +586,7 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         await self.assign_role(role)
         body = dict(name="受托字典", code="delegated", status=1, remark="", version=0)
         self.accept(await self.request("POST", "/system/dictionary-types", "employee", body), 201)
-        self.accept(await self.request("PUT", f"/system/roles/{role}", body=self.role_body() | {"permissions": []}))
+        self.accept(await self.request("PUT", f"/system/roles/{role}", body=self.role_body() | {"permissions": [], "version": 0}))
         self.accept(await self.request("POST", "/system/dictionary-types", "employee", body | {"code": "revoked"}), 401)
         await self.login("employee")
         self.accept(await self.request("POST", "/system/dictionary-types", "employee", body | {"code": "revoked"}), 403)
@@ -819,10 +882,6 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         limited = self.accept(await self.request("GET", "/users?department_id=" + parent["id"], user="employee"))
         self.assertEqual(limited["total"], 0)
         await self.assign_role(2, [parent["id"]])
-        async with self.root_engine.begin() as connection:
-            await connection.execute(auth_managed_department.insert().values(id=self.employee,
-                user_id=self.employee, department_id=int(parent["id"])))
-        await self.login("employee")
         managed = self.accept(await self.request("GET", "/users?department_id=" + parent["id"], user="employee"))
         self.assertEqual(managed["total"], 1)
         self.assertEqual(managed["items"][0]["department_id"], parent["id"])
@@ -862,15 +921,37 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
             self.assertEqual(await connection.scalar(sa.select(sa.func.count()).select_from(auth_user_department)
                 .where(auth_user_department.c.user_id == self.employee)), 2)
 
-    async def approve_grant(self, kind, payload, status=200):
-        item = self.accept(await self.request("POST", "/permissions/requests", "employee", {
-            "kind": kind, "target_user_id": self.employee, "payload": payload,
-            "valid_until": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
-            "reason": "隔离系统回归", "request_key": secrets.token_hex(16)}))
-        token_hash = hashlib.sha256(self.cookies["admin"].encode()).hexdigest()
-        await self.app.state.storage.redis.set("test:permission-step-up:test:session:" + token_hash, "1")
-        return self.accept(await self.request("POST", f"/permissions/requests/{item['id']}/decide", body={
-            "version": 0, "approve": True, "reason": "独立审批隔离回归"}), status)
+    async def test_role_resource_union_and_revocation(self):
+        from blm_ai_platform.auth_service import role_ai
+        from blm_ai_platform.shared.authorization import resource_allowed
+
+        keys = ["model:701", "skill:702", "agent:703", "mcp_server:704", "tool:704:read"]
+        catalog = [dict(key=key) for key in keys]
+        catalog[-1]["parent"] = keys[-2]
+        with patch.object(role_ai, "options", AsyncMock(return_value=catalog)):
+            body = self.role_body() | {"version":0, "ai_resources":keys}
+            role = self.accept(await self.request("POST", "/system/roles", body=body), 201)["id"]
+            await self.assign_role(role)
+            actor = SimpleNamespace(**self.accept(await self.request("GET", "/me", "employee")))
+            for kind, key, action in [("model","701","invoke"), ("skill","702","use"),
+                    ("agent","703","run"), ("mcp_server","704","use_credential"), ("tool","704:read","call")]:
+                self.assertTrue(resource_allowed(actor, kind, key, action))
+                self.assertFalse(resource_allowed(actor, kind, key+"9", action))
+            self.accept(await self.request("PUT", f"/system/roles/{role}", body=body | {"ai_resources":keys[:1]}))
+            after = SimpleNamespace(**await self.login("employee"))
+            self.assertTrue(resource_allowed(after, "model", "701", "invoke"))
+            self.assertFalse(resource_allowed(after, "tool", "704:read", "call"))
+            self.assertFalse(resource_allowed(after, "agent", "703", "run"))
+
+    async def test_role_delete_protects_members_and_builtin(self):
+        role = await self.new_role()
+        await self.assign_role(role)
+        self.accept(await self.request("DELETE", f"/system/roles/{role}?version=0"), 409)
+        self.accept(await self.request("DELETE", "/system/roles/4?version=0"), 403)
+        self.accept(await self.request("PUT", f"/users/{self.employee}/roles",
+            body={"role_ids":[1], "version":1}), 204)
+        self.accept(await self.request("DELETE", f"/system/roles/{role}?version=0"), 204)
+        self.assertNotIn(role, [r["id"] for r in self.accept(await self.request("GET", "/system/roles"))])
 
 
 if __name__ == "__main__":

@@ -41,7 +41,7 @@ Skill与Agent分别使用独立一级菜单。已有环境先备份并核对菜�
 | 方法与后缀 | 契约 |
 | --- | --- |
 | POST 空后缀 | 额外要求 `agent:run` 和对象 `run`；接收字符串 `version_id`、1–64位字母数字下划线/短横线 `request_key`、非空且不超过8000字的 `request`；真实主体和部门由会话绑定，不接受模式或身份参数；返回字符串 `id` 和 `replayed` |
-| GET 空后缀 | `page` 与可选数值状态 `status`（1排队/2执行中/3完成/4失败/5取消），每页20条；权限和本人范围先于计数与分页 |
+| GET 空后缀 | `page` 与可选数值状态 `status`（1排队/2执行中/3完成/4失败/5取消），每页10条；权限和本人范围先于计数与分页 |
 | GET `/{run_id}` | 任务状态、输入、截止时间、已完成步骤及最近100条连续序号事件；不读取原始检查点 |
 | POST `/{run_id}/cancel` | 额外要求运行能力和对象 `run`；接收空对象或空请求体，锁任务后持久化取消标记及事件；重复请求和已终态任务不重复追加事件；返回当前快照，取消请求不代表worker已完成收尾 |
 | GET `/{run_id}/events` | SSE `run.snapshot` 为可覆盖的完整快照；每轮重新复核主体、对象权限和开关，失败发送 `access.revoked` 并结束；约60秒有界重连，仅GET已有任务，不创建新任务 |
@@ -111,18 +111,17 @@ Skill与Agent分别使用独立一级菜单。已有环境先备份并核对菜�
 |---|---|---|
 | 退件定位 | `wms_returns_by_tracking`、`oms_query_returns` | 分别传完整跟踪号、退件单号。多条匹配需核对仓库和货主 |
 | 退件拍照 | `wms_return_receipts` | 按退件单号返回当前指令状态和操作时间。`media_refs` 仅保留拍照节点的照片、视频类型及文件 ID，不含签收图、下载地址或文件内容 |
-| 创建时间清单 | `wms_return_window`、`wms_inbound_window`、`wms_outbound_window`、`wms_exception_window` | 使用 `warehouse_id`、`owner_id` 数字字符串和业务系统时间 `start_time`、`end_time`（YYYY-MM-DD HH:mm:ss，两端包含）。每页 20 条，页码从 1 开始 |
+| 创建时间清单 | `wms_return_window`、`wms_inbound_window`、`wms_outbound_window`、`wms_exception_window` | 使用 `warehouse_id`、`owner_id` 数字字符串和业务系统时间 `start_time`、`end_time`（YYYY-MM-DD HH:mm:ss，两端包含）。每页 10 条，页码从 1 开始 |
 | 状态分组 | `wms_inbound_status_counts`、`wms_outbound_status_counts` | 同一创建时间范围，不传页码。读取来源系统 `groups` 分组计数，不能用单页记录推算总量 |
 
 已有环境仅增量导入缺少的配置。发布 Agent 前分别核对工具调用能力、连接凭据使用权限、本人绑定和有效业务授权。新增目录项不修改现有 Skill 或 Agent 快照。
 
-入口：右上角头像菜单 → 个人资料 → 业务系统授权（个人资料页内，`/security`）。管理员先绑定AMS账号，用户仅输入该绑定账号的密码确认授权；用户名由服务端读取绑定，不允许客户端指定其他账号。复用AMS测试环境现有 `/wms/user/login` 和 `/wms/user/getInfo`，不修改业务系统。密码使用既有cryptography库按业务前端的传输编码加密，仅用于本次HTTPS登录，不保存、不写审计、不交给模型；转发实际浏览器User-Agent以保持业务登录契约，不伪造设备校验，不绕过业务失败次数或图形验证码要求。业务接口若要求图形验证码，本次返回登录失败提示，需先在业务系统完成验证再重试。保存Token前核对业务登录主体与绑定账号一致、账号启用、非代登录，再次复核中台会话及绑定版本。
+入口为个人资料 → 业务系统授权。管理员绑定 AMS 账号后，员工输入密码登录。前端默认关闭自动续期。开启时需明确同意托管密码，未开启时密码仅用于本次登录。Token 加密存入 Redis，正数有效期使用 AMS 返回的秒数，永久标志 `-1` 按 8 小时处理。AMS 会话被提前拒绝时需重新授权。
 
-本次修复登录有效期格式兼容：业务源码将Long统一序列化为字符串，`expireIn`现接受整数或十进制整数字符串，仍拒绝布尔值及其他类型；只接受正有效期或业务定义的-1，最长授权8小时。该源码契约与原格式错误现象一致，尚未取得截图对应的实际响应进行核验。修改后已重启三个中台后端，readyz均为200；真实密码授权由用户在页面自行完成，未代填密码或运行测试用例。
-
-Token使用已有cryptography Fernet认证加密后存入MCP独立命名空间Redis，仅服务端解密使用；本地授权期限不超过业务返回的Token剩余期限且最多8小时。Redis另保留过期时间元数据7天以展示“已过期”。绑定版本或来源改变后旧授权无法读取，需要重新授权。刷新授权状态会通过AMS核对登录身份；业务撤销后显示过期。解除授权删除AI中台保存的Token及元数据，不退出业务网页会话，也不声称撤销业务系统持有的Token。
-
-启用前由管理员运行 `pwsh -File backend/scripts/configure-business-authorization-local.ps1`，将独立Fernet主密钥保存为当前Windows用户DPAPI保护的本机凭据；`start-local.ps1`仅向MCP进程注入它。其他启动方式配置 `BLM_MCP_GATEWAY_BUSINESS_TOKEN_MASTER_KEY`。凭据不写入仓库、不输出到控制台。缺少主密钥或Redis时授权按钮不可用，无需数据库迁移或扩大表授权。2026-12-23已在当前Windows用户下执行本机配置脚本并重启中台三个后端服务，三个 `/readyz` 均返回200；未登录请求授权状态接口返回401。未代用户提交业务密码登录或验证真实业务查询，用户需在个人资料内自行完成授权。
+- 升级前备份，执行 `alembic upgrade 20261230_0040`，按 [最小授权 SQL](sql/20261230_0040_business_credential_grants.sql) 为 MCP 账号配置凭据表读写和员工状态列查询。迁移不导入历史密码。
+- 本地新环境先运行 `pwsh -File backend/scripts/configure-business-authorization-local.ps1` 生成 Token 密钥，再加 `-PasswordKey` 单独生成密码密钥。已有密钥不可覆盖。重启中台后端使配置生效。其他部署仅向 MCP 网关注入独立的 `BLM_MCP_GATEWAY_BUSINESS_TOKEN_MASTER_KEY` 和 `BLM_MCP_GATEWAY_BUSINESS_PASSWORD_MASTER_KEY`，后者缺失时不可开启自动续期。
+- 授权接口以 `/api/v1/mcp/business/authorization` 为前缀。`POST /login` 接收密码和可选布尔值 `auto_renew`，默认 false。`GET` 状态中的 `renewal` 返回开启状态、最近续期时间及脱敏原因。`POST /disable-renewal` 删除托管密码并保留现有会话，`POST /revoke` 另删除中台 Token，不退出业务网页。
+- 后台重新登录可能影响同账号其他会话。启用前应在专用账号验证实际设备限制、并发上限和验证码策略。续期失败处理见[业务时序图](../核心业务时序图分析.md)。
 
 业务查询链路：Chat自然语言 → 模型选择工具 → MCP适配器携带本人授权Token调用业务测试API → 查询结果回填模型 → 模型组织回答。业务账号绑定和核对继续允许只读查库，其他业务数据不在中台直查数据库；旧 `/business/resources` 目录入口返回410。工具目录、参数模板及返回字段白名单在 0035 生效后从中台数据库读取。
 
@@ -173,7 +172,15 @@ MCP列表展示（2026-12-23）：MCP服务列表将受控业务配置作为“�
 
 2026-12-23已获授权在本机执行：数据库完整备份位于 `%LOCALAPPDATA%/blm-ai-platform/backups/20261223-181454-before-0020/`，迁移0019→0020，20张表改名；全部44张表（含框架版本表）的行数和表结构除表名外保持一致，运行账号原表级及列级权限已迁移，旧表名授权已清理。三个后端重启后 `/readyz` 均为200，MySQL/schema/Redis均正常。未修改外部业务库，未执行测试用例或恢复演练；上述为迁移及运行就绪核对，不代表完整业务验收。
 
-## AMS业务账号绑定与继承权限（0019）
+## 统一业务授权与 OMS 货主选择
+
+管理员只绑定 AMS 员工账号。员工在个人资料中授权一次，AMS、WMS 复用员工会话，OMS 按查询申请货主代登录。历史迁移 0039 的 `oms_identities` 字段保留，不参与身份选择。无需输入客户密码。
+
+- `GET /api/v1/mcp/business/authorization` 返回授权期限、仓库和货主范围、直接关联的货主 ID、默认选择和代登录权限提示。`resources.owner_options` 提供 `id`、`name` 和 `uid`，以 AMS 的货主名称和 `owner_no` 展示，保存时仍使用内部 `owner_id`。资源数为空表示全部。可见范围可能包含数据角色授权，不能据此推断可代登录。
+- `POST /api/v1/mcp/business/authorization/select` 接收字符串 `owner_id`，传 null 清除选择。默认选择按员工、绑定版本和当前登录凭据隔离，随有效的旧会话续期迁移。查询时仍由 AMS 检查权限。登录与解除授权不再接收 OMS 账号参数。
+- 调用记录详情展示员工业务账号 ID 和本次 OMS 货主 ID。代登录会产生 AMS 操作记录。匹配顺序及异常处理见[业务时序图](../核心业务时序图分析.md)。
+
+### AMS业务账号绑定与继承权限（0019）
 
 入口为“用户管理 → 业务账号”，仅中台超管可核对并绑定有效中台用户，包括超管本人。用户管理列表为超管显示“绑定业务账号”列，当前页通过一个批量接口读取账号、未绑定或不可用状态，读取失败不伪装成未绑定。绑定或解绑成功后重新加载列表。管理员按业务账号或昵称前缀查找有效AMS用户，预览权限后确认身份及授权关系再保存；不按姓名自动匹配，不读取或保存业务账号密码。解除绑定也需明确确认。中台按单公司使用，仅绑定一个AMS业务用户ID，不展示租户或系统选择，不复制业务系统已有的用户与系统关联管理。业务SQL保留现有租户字段作为内部隔离条件，从AMS配置确定业务范围，不能因页面简化而扩大到测试库其他公司的账号。
 
@@ -183,7 +190,7 @@ MCP列表展示（2026-12-23）：MCP服务列表将受控业务配置作为“�
 
 每次目录读取在同一个MySQL只读一致性快照中重新核对账号及权限并执行分页查询，不缓存业务权限；业务停用、删除或撤权在后续请求重新生效。权限解析错误、来源改变、未绑定均不能回退到旧手工授权或超管全量。预览与保存分别复核，预览结果不作为查询凭证。绑定是业务身份和数据范围，不额外授予MCP工具调用权限。
 
-接口：`GET /api/v1/mcp/business/accounts?page=1&query=` 为管理员候选用户目录；`GET /api/v1/mcp/business/accounts/{id}/scope` 为管理员权限预览；`GET /api/v1/mcp/business/scope` 为本人实时绑定范围；`GET/POST /api/v1/mcp/business/users/{id}/scope` 为管理员查看及保存绑定；旧 `GET /api/v1/mcp/business/resources` 已停用并返回410，目录查询改由本文开头的业务API工具执行。新增超管批量读取接口 `GET /api/v1/mcp/business/bindings?user_ids={id}&user_ids={id}`（最多100个），只返回指定中台用户的绑定摘要。保存请求为 `{version,source_digest,binding:{id}|null,confirmed:true}`，null表示解绑，旧的owners/warehouses及客户端tenant_id/system绑定字段拒绝。字符串ID避免JavaScript精度损失；候选用户每页20条，只返回账号、姓名、ID和有效状态，不返回密码或联系方式。
+接口：`GET /api/v1/mcp/business/accounts?page=1&query=` 为管理员候选用户目录；`GET /api/v1/mcp/business/accounts/{id}/scope` 为管理员权限预览；`GET /api/v1/mcp/business/scope` 为本人实时绑定范围；`GET/POST /api/v1/mcp/business/users/{id}/scope` 为管理员查看及保存绑定；旧 `GET /api/v1/mcp/business/resources` 已停用并返回410，目录查询改由本文开头的业务API工具执行。新增超管批量读取接口 `GET /api/v1/mcp/business/bindings?user_ids={id}&user_ids={id}`（最多100个），只返回指定中台用户的绑定摘要。保存请求为 `{version,source_digest,binding:{id}|null,confirmed:true}`，null表示解绑，旧的owners/warehouses及客户端tenant_id/system绑定字段拒绝。字符串ID避免JavaScript精度损失；候选用户每页10条，只返回账号、姓名、ID和有效状态，不返回密码或联系方式。
 
 业务库仍只读，不修改WMS/OMS代码或数据；来源配置仍限本地/测试环境，读取本机 `BLM_MCP_GATEWAY_WMS_TEST_PROPERTIES_FILE` 指定的 `application-dev.properties` 中字面量MySQL主库配置。本机启动脚本默认使用 `C:/IdeaProject/blm/wms-api` 下的配置。生产环境拒绝使用该测试来源；生产接入需独立只读账号及来源配置，不能直接拿测试连接上线。只读事务不能代替服务端只读账号权限。
 
@@ -587,7 +594,7 @@ ID使用字符串传输，避免随机63位整数在浏览器丢失精度。部�
 
 | 方法 | 路径 | 权限与作用 |
 | --- | --- | --- |
-| GET | `/api/v1/model-catalog` | 登录员工，已发布逻辑模型，分页20条 |
+| GET | `/api/v1/model-catalog` | 登录员工，已发布逻辑模型，分页10条 |
 | POST / GET | `/api/v1/model-applications` | 本人提交 / 分页查询，支持状态筛选 |
 | POST | `/api/v1/model-applications/{id}/cancel` | 本人撤回待审申请，携带version |
 | GET | `/api/v1/model-grants` | 本人授权分页及当前状态 |
@@ -937,7 +944,7 @@ node --test --test-concurrency=1 tests/vue-runtime.test.mjs
 
 ## MCP 调用记录与管理审计
 
-`GET /api/v1/mcp/calls` 按请求 ID 和状态筛选，合并外部工具执行表与业务调用、Agent 调用、手动拒绝审计，按时间倒序每页 20 条。本人可查看自己的记录，跨员工查看受日志元数据权限和用户范围限制。`GET /api/v1/mcp/audits` 排除上述调用事件，保留配置和授权管理操作。两类查询均不改变外部工具的幂等状态。
+`GET /api/v1/mcp/calls` 按请求 ID 和状态筛选，合并外部工具执行表与业务调用、Agent 调用、手动拒绝审计，按时间倒序每页 10 条。本人可查看自己的记录，跨员工查看受日志元数据权限和用户范围限制。`GET /api/v1/mcp/audits` 排除上述调用事件，保留配置和授权管理操作。两类查询均不改变外部工具的幂等状态。
 
 | 查询项 | 接口约定 |
 |---|---|
@@ -960,7 +967,7 @@ node --test --test-concurrency=1 tests/vue-runtime.test.mjs
 
 OMS商品工具`oms_query_products`通过GET调用`https://oms-test.uparcel.cn/oms/skuInfo/queryPageList`，支持商品编号精确/模糊、名称模糊、自定义编号、条码与完整货主名称筛选，一页20条，用户要求下一页才再次调用并保留筛选条件。Chat从聚合MCP动态发现，无需新增Chat查询分支。商品字段按白名单返回，未包含库存，未返回单位和状态名称时不猜含义。
 
-工具可配置`identity_site`，OMS商品使用AMS测试站点的`/wms/user/getInfo`并携带OMS系统标识核对本人绑定与授权；随后携带同一Token查询OMS，复用业务已有远程Token认证和数据权限，不修改业务系统。未指定身份站点的旧工具保持原行为。站点路径严格限定：OMS只能`/oms/`，AMS/WMS只能`/wms/`。服务显示接入工具不代表真实调用验收通过；未执行测试用例、真实OMS接口验收或收费模型调用。
+OMS 工具必须配置 `identity_site`，使用 AMS 测试站点的`/wms/user/getInfo`并携带 OMS 标识核对代登录主体、代登录标志和货主；随后使用本次代登录凭据查询 OMS，复用业务已有远程Token认证和数据权限，不修改业务系统。未指定身份站点的旧工具保持原行为。站点路径严格限定：OMS只能`/oms/`，AMS/WMS只能`/wms/`。服务显示接入工具不代表真实调用验收通过；未执行测试用例、真实OMS接口验收或收费模型调用。
 
 ## Skill管理（0024）
 
@@ -972,9 +979,9 @@ Skill 配置统一使用 `/skills`，旧地址 `/skills/releases` 和 `/skills/m
 
 Skill默认继承当前用户运行时可用的工具，由模型按任务说明自动选择；`tools`省略或为空数组表示继承，非空数组表示限定范围。旧草稿及发布版本中的限定范围保持原意，不自动清空；运行固定已提交的模式与范围，实际可用性及业务权限每次调用复核。继承模式保存、发布不依赖MCP目录在线，角色授权通过`/options?include_tools=false`独立读取角色。
 
-编辑弹窗默认展示名称、编码、用途和任务说明，使用示例及可选工具范围收纳在“更多设置”。限定模式下工具按名称或编码搜索，每页20条，翻页和搜索保留已选项；当前在已发现目录上做前端分页，沿用现有最多64个工具的目录与模型上下文限制，不代表已支持无限目录或MCP游标分页。草稿保存和发布操作统一放入编辑弹窗底部，发布确认只展示名称、目标版本、工具模式及影响；点击版本号或日志请求 ID 查看明细。
+编辑弹窗默认展示名称、编码、用途和任务说明，使用示例及可选工具范围收纳在“更多设置”。限定模式下工具按名称或编码搜索，每页10条，翻页和搜索保留已选项；当前在已发现目录上做前端分页，沿用现有最多64个工具的目录与模型上下文限制，不代表已支持无限目录或MCP游标分页。草稿保存和发布操作统一放入编辑弹窗底部，发布确认只展示名称、目标版本、工具模式及影响；点击版本号或日志请求 ID 查看明细。
 
-管理接口以 `/api/v1/skills` 为前缀。POST 创建和 PUT `/{id}` 编辑默认保存草稿，可传 `publish_now=true` 同事务发布。保留独立发布、停用、版本历史及单项审计接口。GET `/audits` 支持按请求 ID（`request_id`）、名称片段（`query`）和动作（`action`）筛选。管理列表、历史和日志每页 20 条。员工使用 `/available` 和 `/available/{id}`，Chat 提交可选 `skill_id`，返回实际版本。
+管理接口以 `/api/v1/skills` 为前缀。POST 创建和 PUT `/{id}` 编辑默认保存草稿，可传 `publish_now=true` 同事务发布。保留独立发布、停用、版本历史及单项审计接口。GET `/audits` 支持按请求 ID（`request_id`）、名称片段（`query`）和动作（`action`）筛选。管理列表、历史和日志每页 10 条。员工使用 `/available` 和 `/available/{id}`，Chat 提交可选 `skill_id`，返回实际版本。
 
 部署顺序：经授权停写并备份，使用迁移账号升级至`20261224_0024`，随后由运维执行`sql/20261224_0024_skill_grants.sql`；新环境可执行已同步的`sql/20261223_0020_current_service_grants.sql`。迁移会检查菜单106、209及`/skills`、`/skills/manage`是否占用，创建“技能中心”和“Skill管理”，技能中心菜单授予当前启用角色，后建角色由菜单管理配置。菜单可见性不替代技能角色授权或后端校验。应用预期迁移版本已更新，未迁移不可直接重启新版服务。迁移涉及MySQL DDL，执行前须核对默认存储引擎、字符集和排序规则；不支持自动删除回退。
 

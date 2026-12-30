@@ -64,7 +64,7 @@ def administrator(actor):
 
 
 def allowed(row, actor):
-    return capable(actor, "tool:"+row["name"]+":call") and capable(actor, "credential:use") and resource_allowed(
+    return resource_allowed(actor, "tool", str(row["server_id"])+":"+row["name"], "call") and capable(actor, "credential:use") and resource_allowed(
         actor, "mcp_server", row["server_id"], "use_credential")
 
 
@@ -89,8 +89,7 @@ def version_check(row, body):
 @router.get("/servers", summary="管理员查看固定MCP服务登记")
 async def servers(actor: Actor, db: Database, request: Request, name: Annotated[str, Query(max_length=100)] = ""):
     require_capability(actor,"mcp:read")
-    ids=[int(v["resource_id"]) for v in actor.resource_access if v["resource_type"]=="mcp_server" and v["environment"]==actor.environment and v["action"] in {"view","edit","publish"}]
-    statement = sa.select(server).where(common_filter(server),server.c.id.in_(ids))
+    statement = sa.select(server).where(common_filter(server))
     if name.strip():
         statement = statement.where(sa.func.lower(server.c.name).contains(name.strip().lower(), autoescape=True))
     rows = (await db.execute(statement.order_by(server.c.create_date.desc()).limit(100))).mappings().all()
@@ -348,7 +347,7 @@ async def publish(tool_id: PathId, body: PublishInput, actor: Actor, db: Databas
     if "outputSchema" in snapshot:
         schema_check(snapshot["outputSchema"])
     if any(body.acl.model_dump().values()):
-        raise AppError(422,"legacy_acl_retired","工具发布不再授予ACL，请到权限中心申请工具能力和连接使用动作")
+        raise AppError(422,"legacy_acl_retired","工具发布不再授予ACL，请在角色管理配置工具权限")
     await db.execute(tool.update().where(tool.c.id == tool_id).values(status=1,
         review_note=body.review_note, **modification(actor)))
     await audit_action(db, request, actor, "tool:publish", tool_id, dict(digest=row["snapshot_digest"]))
@@ -508,7 +507,7 @@ async def calls(actor: Actor, db: Database, page: Annotated[int, Query(ge=1, le=
     history = sa.union_all(records(call, call.c.user_id, call.c.status),
         records(audit, audit.c.create_user_id, audit_status).where(audit.c.action.in_(CALL_ACTIONS))).subquery()
     order = (history.c.create_date.desc(), history.c.id.desc(), history.c.logged.desc())
-    rows = (await db.execute(sa.select(history).order_by(*order).offset((page - 1) * 20).limit(20))).mappings().all()
+    rows = (await db.execute(sa.select(history).order_by(*order).offset((page - 1) * 10).limit(10))).mappings().all()
     total = await db.scalar(sa.select(sa.func.count()).select_from(history))
     # 只为当前页读取详情，两个表的主键可能相同。
     lookup = {}
@@ -544,6 +543,7 @@ async def calls(actor: Actor, db: Database, page: Annotated[int, Query(ge=1, le=
             user_name=row["create_user_name"], status=index["status"], error_code=meta.get("error_code", ""),
             request_key=row.get("request_key"), request_id=row["request_id"], elapsed_ms=meta.get("elapsed_ms"),
             result_bytes=meta.get("result_bytes"), returned=meta.get("returned"),
+            business_user_id=meta.get("business_user_id"), owner_id=meta.get("owner_id"),
             argument_names=meta.get("argument_names"), arguments_digest=meta.get("arguments_digest"),
             conversation_id=meta.get("conversation_id"), run_id=str(row["target_id"]) if source == "agent" else meta.get("run_id"),
             created_at=iso_date(row["create_date"])))
@@ -571,7 +571,7 @@ async def audits(actor: Actor, db: Database, page: Annotated[int, Query(ge=1, le
     if action.strip():
         condition = sa.and_(condition, audit.c.action.startswith(action.strip(), autoescape=True))
     rows = (await db.execute(sa.select(audit).where(condition).order_by(audit.c.create_date.desc(), audit.c.id.desc())
-        .offset((page - 1) * 20).limit(20))).mappings().all()
+        .offset((page - 1) * 10).limit(10))).mappings().all()
     total = await db.scalar(sa.select(sa.func.count()).select_from(audit).where(condition))
     return dict(items=[dict(id=str(row["id"]), action=row["action"], target_id=str(row["target_id"]),
         request_id=row["request_id"], details=row["details"], created_at=iso_date(row["create_date"])) for row in rows], total=total, page=page)

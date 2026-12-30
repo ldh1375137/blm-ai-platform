@@ -8,6 +8,7 @@ from blm_ai_platform.shared.authorization import require_capability
 from typing import Annotated
 
 import sqlalchemy as sa
+from sqlalchemy.dialects.mysql import insert
 from fastapi import APIRouter, Depends, Path, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,7 +18,7 @@ from blm_ai_platform.auth_service.models import (
     feishu_department, platform_user,
 )
 from blm_ai_platform.auth_service.permissions import audit_change, lock_admin, modification
-from blm_ai_platform.auth_service.system_models import dict_item, dict_type, system_menu
+from blm_ai_platform.auth_service.system_models import dict_item, dict_type, operation_resource, system_menu
 from blm_ai_platform.auth_service.routes import Account, CurrentAccount, Database
 from blm_ai_platform.shared.browser_auth import protect_browser_request
 from blm_ai_platform.shared.errors import AppError
@@ -34,7 +35,7 @@ class VersionInput(BaseModel):
 
 
 class RoleAssignment(VersionInput):
-    role_ids: list[Annotated[int, Field(gt=0, le=2**31 - 1)]] = Field(min_length=1, max_length=100)
+    role_ids: list[Annotated[int, Field(gt=0, le=2**63 - 1)]] = Field(min_length=1, max_length=100)
     managed_department_ids: list[ObjectId] = Field(default_factory=list, max_length=100)
 
     @model_validator(mode="after")
@@ -54,7 +55,7 @@ class UserRecord(BaseModel):
     display_name: str
     department_id: str
     status: int
-    role_ids: list[int]
+    role_ids: list[int | str]
     managed_department_ids: list[str]
     version: int
     department_ids: list[str] = Field(default_factory=list)
@@ -76,8 +77,13 @@ class DepartmentRecord(BaseModel):
     parent_outside_scope: bool = False
 
 
+def role_key(value: int) -> int | str:
+    # 历史角色主键可能超出浏览器安全整数范围
+    return str(value) if value > 2**53 - 1 else value
+
+
 class RoleRecord(BaseModel):
-    id: int
+    id: int | str
     name: str
     permissions: list[str]
     data_scope: str
@@ -133,7 +139,7 @@ async def revoke_sessions(session: AsyncSession, account: Account, user_id: int)
 async def list_users(
     account: CurrentAccount, session: Database,
     page: Annotated[int, Query(ge=1, le=100000)] = 1,
-    page_size: Annotated[int, Query(ge=1, le=50)] = 20,
+    page_size: Annotated[int, Query(ge=1, le=50)] = 10,
     username_prefix: Annotated[str, Query(max_length=64)] = "",
     department_id: Annotated[int | None, Query(ge=0, le=2**63 - 1)] = None,
 ) -> UserPage:
@@ -196,7 +202,7 @@ async def list_users(
                 managed[user_id].append(str(dept_id))
     return UserPage(items=[UserRecord(
         id=str(row["id"]), username=row["username"], display_name=row["display_name"],
-        department_id=str(row["department_id"]), status=row["status"], role_ids=roles[row["id"]],
+        department_id=str(row["department_id"]), status=row["status"], role_ids=[role_key(value) for value in roles[row["id"]]],
         managed_department_ids=managed[row["id"]], version=row["lock_version"],
         department_ids=departments[row["id"]],
     ) for row in rows], total=total or 0, page=page, page_size=page_size)
@@ -205,7 +211,34 @@ async def list_users(
 @router.put("/users/{user_id}/roles", summary="分配已启用角色与明确部门范围；撤销旧会话", status_code=204)
 async def assign_roles(user_id: PathId, body: RoleAssignment, account: CurrentAccount, session: Database) -> None:
     require_permission(account, "role:assign")
-    raise AppError(409, "role_approval_required", "角色分配请到权限中心提交申请，由独立审批人处理")
+    await lock_target(session, account, user_id, body.version)
+    if not account.admin or user_id == account.id or 4 in body.role_ids or await session.scalar(
+            sa.select(auth_user_role.c.id).where(auth_user_role.c.user_id == user_id,
+                auth_user_role.c.role_id == 4, auth_user_role.c.is_deleted == 0)):
+        raise AppError(403, "protected_role", "仅超级管理员可为普通用户分配普通角色")
+    for table, target, field, ids in [(auth_user_role, auth_role, "role_id", body.role_ids),
+            (auth_managed_department, auth_department, "department_id", body.managed_department_ids)]:
+        valid = await session.scalars(sa.select(target.c.id).where(target.c.id.in_(ids),
+            target.c.status == 1, target.c.is_deleted == 0, target.c.tenant_id == 0))
+        if set(valid) != set(map(int, ids)):
+            raise AppError(422, "invalid_assignment", "角色或部门不可用")
+        scope = (table.c.user_id == user_id) & (table.c.tenant_id == 0)
+        if table is auth_user_role:
+            await session.execute(table.update().where(scope).values(is_deleted=1, **modification(account)))
+        else:
+            await session.execute(table.delete().where(scope))
+        for value in ids:
+            stmt = insert(table).values(id=secrets.randbelow(2**63-1)+1, user_id=user_id,
+                **{field:value}, create_user_id=account.id, create_user_name=account.username, **modification(account))
+            if table is auth_user_role:
+                stmt = stmt.on_duplicate_key_update(is_deleted=0,
+                    delegation_id=0, **modification(account))
+            await session.execute(stmt)
+    await revoke_sessions(session, account, user_id)
+    await session.execute(platform_user.update().where(platform_user.c.id == user_id).values(
+        lock_version=platform_user.c.lock_version+1))
+    await audit_change(session, account, "role:assign", user_id, body.model_dump())
+    await session.commit()
 
 @router.get("/departments", summary="按当前公司、本部门及明确管理范围读取部门")
 async def list_departments(account: CurrentAccount, session: Database) -> list[DepartmentRecord]:
@@ -235,9 +268,9 @@ async def list_roles(account: CurrentAccount, session: Database) -> list[RoleRec
         role_permission.c.tenant_id == 0, role_permission.c.is_deleted == 0,
     ))).all()
     scopes = {2: "本人及明确管理部门的员工资料", 4: "公司账号与配置；不含聊天正文"}
-    return [RoleRecord(id=row["id"], name=row["name"],
+    return [RoleRecord(id=role_key(row["id"]), name=row["name"],
         permissions=sorted(permission for role_id, permission in permissions if role_id == row["id"]),
-        data_scope=scopes.get(row["id"], "本人；业务资源另行审批授权")) for row in rows]
+        data_scope=scopes.get(row["id"], "本人及角色授权资源")) for row in rows]
 
 
 @router.get("/identity-audits", summary="分页读取公司身份管理审计，不返回密码或聊天正文")
@@ -246,14 +279,15 @@ async def list_audits(
     page: Annotated[int, Query(ge=1, le=100000)] = 1,
     action: Annotated[str, Query(max_length=128)] = "",
     request_id: Annotated[str, Query(max_length=100)] = "",
-) -> list[AuditRecord]:
+    with_total: bool = False,
+) -> list[AuditRecord] | dict:
     require_permission(account, "audit:read")
     conditions = [auth_audit.c.tenant_id == 0, auth_audit.c.is_deleted == 0]
     if action.strip():
         conditions.append(auth_audit.c.action == action.strip())
     if request_id.strip():
         conditions.append(auth_audit.c.request_id == request_id.strip())
-    rows = (await session.execute(sa.select(auth_audit).where(*conditions).order_by(auth_audit.c.create_date.desc(), auth_audit.c.id.desc()).offset((page - 1) * 20).limit(20))).mappings().all()
+    rows = (await session.execute(sa.select(auth_audit).where(*conditions).order_by(auth_audit.c.create_date.desc(), auth_audit.c.id.desc()).offset((page - 1) * 10).limit(10))).mappings().all()
     actor_ids = {row["create_user_id"] for row in rows}
     actors = (await session.execute(sa.select(platform_user.c.id, platform_user.c.display_name).where(
         platform_user.c.tenant_id == 0, platform_user.c.id.in_(actor_ids)))).all() if actor_ids else []
@@ -262,6 +296,7 @@ async def list_audits(
     for actions, table, column in (
         (("user:", "auth:password:", "feishu:login", "feishu:provision"), platform_user, platform_user.c.display_name),
         (("department:",), auth_department, auth_department.c.name),
+        (("system:resource:",), operation_resource, operation_resource.c.name),
         (("system:role:",), auth_role, auth_role.c.name),
         (("system:menu:",), system_menu, system_menu.c.name),
         (("system:dictionary:save",), dict_type, dict_type.c.name),
@@ -273,7 +308,7 @@ async def list_audits(
                 table.c.tenant_id == 0, table.c.id.in_(ids)))).all())
             target_names.update({row["id"]: names.get(row["target_id"], "") for row in rows
                                  if row["action"].startswith(actions)})
-    return [AuditRecord(
+    items = [AuditRecord(
         id=str(row["id"]), action=row["action"], target_id=str(row["target_id"]),
         actor_id=str(row["create_user_id"]), actor_name=actor_names.get(row["create_user_id"]) or row["create_user_name"],
         target_name=("飞书组织架构" if row["action"] == "feishu:directory:sync" else
@@ -281,3 +316,7 @@ async def list_audits(
                      (row["details"] or {}).get("label") or "历史对象名称不可用"),
         created_at=row["create_date"].isoformat() + "Z", request_id=row["request_id"], details=row["details"],
     ) for row in rows]
+    if not with_total:
+        return items
+    total = await session.scalar(sa.select(sa.func.count()).select_from(auth_audit).where(*conditions))
+    return dict(items=items, total=total, page=page, page_size=10)

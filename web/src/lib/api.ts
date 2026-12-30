@@ -26,7 +26,7 @@ export interface ManagedUser {
     display_name: string;
     department_id: string;
     status: number;
-    role_ids: number[];
+    role_ids: (number | string)[];
     managed_department_ids: string[];
     version: number;
     department_ids?: string[];
@@ -49,6 +49,9 @@ export interface BusinessScope extends BusinessResolvedScope {
 }
 export interface BusinessResourcePage { items: BusinessResource[]; total: number; page: number; page_size: number }
 export interface BusinessAuthorization {
+    renewal?: { available: boolean; enabled: boolean; status: 'active' | 'paused' | 'retry' | 'off'; reason: string; last: number | null };
+    resources?: { owners: number | null; warehouses: number | null; oms_access: boolean; proxy_permission: boolean;
+        admin: boolean; owner_ids: string[]; owner_options: { id: string; name: string; uid: string }[]; selected: string | null } | null;
     status: 'unbound' | 'unauthorized' | 'authorized' | 'expired';
     account: { id: string; username: string; display_name: string } | null;
     expires_at: number | null; ready: boolean;
@@ -58,7 +61,7 @@ export interface DirectorySyncResult {
     departments: number; users: number; created_users: number; updated_users: number; disabled_users: number;
     skipped_users: number; missing_users: number; missing_departments: number; outside_parent_departments: number;
 }
-export interface Role { id: number; name: string; permissions: string[]; data_scope: string }
+export interface Role { id: number | string; name: string; permissions: string[]; data_scope: string }
 export interface IdentityAudit {
     id: string; action: string; target_id: string; actor_id: string; actor_name: string; target_name: string;
     created_at: string; request_id: string; details: Record<string, unknown> | null;
@@ -301,7 +304,9 @@ async function request<T>(path: string, options: RequestInit & { timeoutMs?: num
 
 export const api = {
     businessAuthorization: (signal?: AbortSignal) => request<BusinessAuthorization>('/api/v1/mcp/business/authorization', { signal, timeoutMs: 30000 }),
-    authorizeBusiness: (password: string) => request<{ status: string; expires_at: number }>('/api/v1/mcp/business/authorization/login', { method: 'POST', body: JSON.stringify({ password }), timeoutMs: 30000 }),
+    authorizeBusiness: (password: string, auto_renew: boolean) => request<{ status: string; expires_at: number }>('/api/v1/mcp/business/authorization/login', { method: 'POST', body: JSON.stringify({ password, auto_renew }), timeoutMs: 30000 }),
+    selectOms: (owner_id: string | null) => request('/api/v1/mcp/business/authorization/select', { method: 'POST', body: JSON.stringify({ owner_id }) }),
+    disableBusinessRenewal: () => request('/api/v1/mcp/business/authorization/disable-renewal', { method: 'POST' }),
     revokeBusinessAuthorization: () => request<{ status: string }>('/api/v1/mcp/business/authorization/revoke', { method: 'POST' }),
     businessScope: (id: string, signal?: AbortSignal) => request<BusinessScope>(`/api/v1/mcp/business/users/${encodeURIComponent(id)}/scope`, { signal, timeoutMs: 30000 }),
     businessResources: (kind: 'owner' | 'warehouse', page: number, query: string, signal?: AbortSignal) => request<BusinessResourcePage>(`/api/v1/mcp/business/resources?${new URLSearchParams({ kind, page: String(page), query })}`, { signal, timeoutMs: 30000 }),
@@ -340,7 +345,7 @@ export const api = {
     createSkill: (body: SkillContent, publish = false) => request<{ id: string }>(publish ? '/api/v1/skills?publish_now=true' : '/api/v1/skills', { method: 'POST', body: JSON.stringify(body) }),
     editSkill: (id: string, body: SkillContent & { version: number }, publish = false) => request<void>(`/api/v1/skills/${encodeURIComponent(id)}${publish ? "?publish_now=true" : ""}`, { method: 'PUT', body: JSON.stringify(body) }),
     skillAction: (id: string, action: 'publish' | 'disable' | 'delete', version: number) => request<void>(`/api/v1/skills/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: JSON.stringify({ version }) }),
-    skillRoles: (id: string, version: number, role_ids: string[]) => request<void>(`/api/v1/skills/${encodeURIComponent(id)}/roles`, { method: 'PUT', body: JSON.stringify({ version, role_ids }) }),
+
     skillVersions: (id: string, page: number, signal?: AbortSignal) => request<Paged<SkillVersion>>(`/api/v1/skills/${encodeURIComponent(id)}/versions?page=${page}`, { signal }),
     skillAudits: (page: number, filters: Record<string, string>, signal?: AbortSignal) => request<Paged<SkillAudit>>(`/api/v1/skills/audits?${new URLSearchParams({ page: String(page), ...filters })}`, { signal }),
     chatConversations: (page: number, signal?: AbortSignal) => request<Paged<ChatConversation>>(`/api/v1/chat/conversations?page=${page}`, { signal }),
@@ -390,7 +395,7 @@ export const api = {
     usageTrend: (scope: 'company' | 'department', days: 7 | 30, currency: ModelCurrency, signal?: AbortSignal) => request<UsageTrend>(`/api/v1/${scope === 'company' ? 'admin' : 'department'}/model-usage/trend?days=${days}&currency=${currency}`, { signal }),
     modelUsage: (scope: 'self' | 'company' | 'department', page: number, signal?: AbortSignal, days?: 7 | 30, currency?: ModelCurrency) => request<Paged<UsageAttempt>>(`/api/v1/${scope === 'company' ? 'admin/' : scope === 'department' ? 'department/' : ''}model-usage?page=${page}${days ? `&days=${days}&currency=${currency}` : ''}`, { signal }),
     reconcileUsage: (id: string, body: { version: number; cost_amount: string; reason: string }) => request<void>(`/api/v1/admin/model-usage/${encodeURIComponent(id)}/reconcile`, { method: 'POST', body: JSON.stringify(body) }),
-    invocationBudgets: (page: number, signal?: AbortSignal) => request<{ items: InvocationBudget[] }>('/api/v1/admin/invocation-budgets?page=' + page, { signal }),
+    invocationBudgets: (page: number, signal?: AbortSignal) => request<{ items: InvocationBudget[]; total:number }>('/api/v1/admin/invocation-budgets?page=' + page, { signal }),
     saveInvocationBudget: (body: Omit<InvocationBudget, 'id' | 'subject_name'> & { reason: string }) => request<void>('/api/v1/admin/invocation-budgets', { method: 'PUT', body: JSON.stringify(body) }),
     invocationPrices: (page: number, signal?: AbortSignal) => request<{ items: InvocationPrice[] }>('/api/v1/admin/invocation-prices?page=' + page, { signal }),
     saveInvocationPrice: (routeId: string, body: Omit<InvocationPrice, 'id' | 'route_id'>) => request<void>(`/api/v1/admin/invocation-prices/${encodeURIComponent(routeId)}`, { method: 'PUT', body: JSON.stringify(body) }),
@@ -420,7 +425,7 @@ export const api = {
         if (departmentId) params.set('department_id', departmentId);
         return request<UserPage>(`/api/v1/users?${params}`, { signal });
     },
-    assignRoles: (id: string, body: { role_ids: number[]; managed_department_ids: string[]; version: number }) =>
+    assignRoles: (id: string, body: { role_ids: (number | string)[]; managed_department_ids: string[]; version: number }) =>
         request<void>(`/api/v1/users/${encodeURIComponent(id)}/roles`, { method: 'PUT', body: JSON.stringify(body) }),
     departments: (signal?: AbortSignal) => request<Department[]>('/api/v1/departments', { signal }),
     syncDirectory: () => request<DirectorySyncResult>('/api/v1/auth/feishu/directory/sync', {
@@ -428,7 +433,7 @@ export const api = {
     }),
     roles: (signal?: AbortSignal) => request<Role[]>('/api/v1/roles', { signal }),
     identityAudits: (page: number, signal?: AbortSignal, filters: Record<string, string> = {}) =>
-        request<IdentityAudit[]>(`/api/v1/identity-audits?${new URLSearchParams({ page: String(page), ...filters })}`, { signal }),
+        request<Paged<IdentityAudit>>(`/api/v1/identity-audits?with_total=true&${new URLSearchParams({ page: String(page), ...filters })}`, { signal }),
     deepseek: (signal?: AbortSignal) => request<ProviderOverview>('/api/v1/admin/deepseek', { signal }),
     debugDeepseek: (model: string, prompt: string, max_tokens: number) => request<DebugChatResult>('/api/v1/admin/deepseek/chat', {
         method: 'POST', body: JSON.stringify({ model, prompt, max_tokens }), timeoutMs: 150000,
@@ -461,13 +466,7 @@ export const api = {
     budgetCurrency: (signal?: AbortSignal) => request<BudgetCurrency>('/api/v1/budget-currency', { signal }),
     saveCompanyModelBudget: (currency: ModelCurrency, body: { monthly_limit: string; status: number; version: number; reason: string }) =>
         request<CompanyModelBudget>(`/api/v1/admin/company-model-budgets/${currency}`, { method: 'PUT', body: JSON.stringify(body) }),
-    modelApplications: (admin: boolean, page: number, status: ApplicationStatus, signal?: AbortSignal, modelCode = '') =>
-        request<Paged<ModelApplication>>(`/api/v1/${admin ? 'admin/' : ''}model-applications?${new URLSearchParams({ page: String(page), status, model_code: modelCode })}`, { signal }),
-    applyModel: (body: ApplyModelInput) => request<ModelApplication>('/api/v1/model-applications', { method: 'POST', body: JSON.stringify(body) }),
-    cancelModelApplication: (id: string, version: number) => request<void>(`/api/v1/model-applications/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: JSON.stringify({ version }) }),
-    decideModelApplication: (id: string, body: ModelDecisionInput) => request<ModelApplication>(`/api/v1/admin/model-applications/${encodeURIComponent(id)}/decisions`, { method: 'POST', body: JSON.stringify(body) }),
-    modelGrants: (admin: boolean, page: number, signal?: AbortSignal) => request<Paged<ModelGrant>>(`/api/v1/${admin ? 'admin/' : ''}model-grants?page=${page}`, { signal }),
-    revokeModelGrant: (id: string, body: { version: number; reason: string }) => request<void>(`/api/v1/admin/model-grants/${encodeURIComponent(id)}/revoke`, { method: 'POST', body: JSON.stringify(body) }),
+
 };
 
 export interface McpAcl { users: string[]; roles: string[]; departments: string[] }
@@ -480,6 +479,7 @@ export interface McpCall {
     user_id: string; user_name: string; source: 'manual' | 'chat' | 'agent' | 'direct' | 'history';
     status: number; error_code: string; request_key: string | null; request_id: string;
     elapsed_ms: number | null; result_bytes: number | null; returned: number | null; created_at: string;
+    business_user_id?: string; owner_id?: string;
     argument_names: string[] | null; arguments_digest: string | null; conversation_id: string | null; run_id: string | null;
 }
 export interface McpAudit { id: string; action: string; target_id: string; request_id: string; details: unknown; created_at: string }
@@ -494,17 +494,24 @@ export interface SystemMenu {
     kind: 1 | 2; sort_order: number; visible: number; status: number; version: number; welcome_entry?: boolean;
 }
 export interface SystemRole {
-    id: number; name: string; code: string; remark: string; status: number; version: number;
-    builtin: boolean; permissions: string[]; menu_ids: string[];
+    id: number | string; name: string; code: string; remark: string; status: number; version: number;
+    builtin: boolean; ai_resources: string[]; permissions: string[]; menu_ids: string[];
 }
 export interface DictionaryType { id: string; code: string; name: string; status: number; remark: string; version: number }
 export interface DictionaryItem { id: string; type_id: string; label: string; value: number; status: number; sort_order: number; remark: string; version: number }
 export interface SystemCatalog {
+    ai_resources: { key:string; name:string; parent?:string }[];
     routes: Record<string, string>; icons: string[];
-    permissions: { code: string; name: string; admin_only: boolean }[];
+    permissions: { code: string; name: string; admin_only: boolean; menu_id:string; menu_name:string|null; status:number }[];
 }
 export function systemRead<T>(path: string, signal?: AbortSignal) {
     return request<T>(`/api/v1/system/${path}`, { signal });
+}
+export function deleteOperation(id:string, version:number) {
+    return request<void>(`/api/v1/system/resources/${id}?version=${version}`, {method:'DELETE'});
+}
+export function deleteRole(role: SystemRole) {
+    return request<void>(`/api/v1/system/roles/${role.id}?version=${role.version}`, { method:'DELETE' });
 }
 export function systemSave(path: string, body: object, id?: string | number) {
     return request<{ id: string | number }>(`/api/v1/system/${path}${id === undefined ? '' : `/${encodeURIComponent(id)}`}`, {
@@ -519,6 +526,9 @@ export function can(user: User | null | undefined,code:string) {
     return grants.includes('*') || grants.includes(code) || grants.includes(code.split(':')[0]+':*');
 }
 export function canResource(user:User | null | undefined,type:string,id:string,action:string) {
+    if (user?.admin && ['model','skill','agent','mcp_server','tool'].includes(type)) return true;
+    if (['agent','mcp_server'].includes(type) && ['edit','publish','approve'].includes(action))
+        return can(user,(type === 'agent' ? 'agent:' : 'mcp:')+action);
     return user?.resource_access?.some(v=>v.resource_type===type && v.resource_id===id && v.action===action && v.environment===user?.environment) ?? false;
 }
 export function permissionRead<T>(path:string,signal?:AbortSignal) { return request<T>('/api/v1/permissions/'+path,{signal}); }

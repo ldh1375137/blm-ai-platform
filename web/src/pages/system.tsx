@@ -1,12 +1,14 @@
+import { AccessPagination } from '../components/model-access';
 import { dictionaryLabel, dictionaryOptions, clearDictionaries } from '../lib/dictionaries';
-import { computed, defineComponent, reactive, ref, toRefs, watch } from 'vue';
-import { Activity, ArrowLeftRight, BookOpen, Boxes, Building2, ChartNoAxesCombined, ClipboardList, KeyRound, LayoutDashboard, Menu, Minus, Pencil, Plus, RotateCcw, Search, Settings2, ShieldCheck, Users, Plug } from '@lucide/vue';
+import { computed, defineComponent, h, reactive, ref, toRefs, watch } from 'vue';
+import { menuIcon } from '../components/menu-icons';
+import { ArrowLeftRight, Minus, Pencil, Plus, RotateCcw, Search } from '@lucide/vue';
 
 import type { VNodeChild } from 'vue';
 import { useAuth } from '../auth';
 import { Badge, Button, DetailLink, ErrorNotice, Field, Modal, PageHeader, Panel, SelectValue } from '../components/ui';
-import { systemRead, systemSave,can } from '../lib/api';
-import type { DictionaryItem, DictionaryType, SystemCatalog, SystemMenu, SystemRole } from '../lib/api';
+import { agentRead, api, deleteRole, systemRead, systemSave,can } from '../lib/api';
+import type { ManagedUser, DictionaryItem, DictionaryType, SystemCatalog, SystemMenu, SystemRole } from '../lib/api';
 
 function useConfiguration<T>(path: () => string, allowed: () => boolean) {
     const data = ref<T[]>([]);
@@ -52,7 +54,128 @@ export const RolesPage = defineComponent(() => {
     const list = useConfiguration<SystemRole>(() => 'roles', () => allowed.value);
     const menus = ref<SystemMenu[]>([]);
     const catalog = ref<SystemCatalog | null>(null);
+    const groups = computed(() => {
+        const result = new Map<string, {name:string; items:SystemCatalog['permissions']}>();
+        for (const item of catalog.value?.permissions ?? []) {
+            const group = result.get(item.menu_id) ?? {name:item.menu_name || '未分组', items:[]};
+            group.items.push(item);
+            result.set(item.menu_id,group);
+        }
+        return [...result.values()];
+    });
+    const assigning = ref<SystemRole>();
+    const employees = ref<ManagedUser[]>([]);
+    const employeeSearch = ref('');
+    const employeePage = ref(1);
+    const employeeTotal = ref(0);
+    const changes = ref(new Map<string, ManagedUser>());
+    const loadingMembers = ref(false);
+    watch([assigning, employeeSearch, employeePage], async ([role, name, page], _, cleanup) => {
+        if (!role) return;
+        const controller = new AbortController();
+        cleanup(() => controller.abort());
+        employees.value = [];
+        loadingMembers.value = true;
+        try {
+            const result = await api.users(page, name, '', controller.signal);
+            if (!controller.signal.aborted) {
+                employees.value = result.items;
+                employeeTotal.value = result.total;
+            }
+        } catch (failure) { if (!controller.signal.aborted) error.value = failure; }
+        finally { if (!controller.signal.aborted) loadingMembers.value = false; }
+    });
+    async function saveMembers(role:SystemRole) {
+        busy.value = true;
+        try {
+            for (const member of changes.value.values()) {
+                const ids = member.role_ids.includes(role.id)
+                    ? member.role_ids.filter(id => id !== role.id) : [...member.role_ids, role.id];
+                await api.assignRoles(member.id, {role_ids:ids, version:member.version,
+                    managed_department_ids:member.managed_department_ids});
+                changes.value.delete(member.id);
+                member.role_ids = ids;
+                member.version++;
+            }
+            assigning.value = undefined;
+        } catch (failure) { error.value = failure; }
+        finally { busy.value = false; }
+    }
+    const removing = ref<SystemRole>();
+    async function removeRole() {
+        if (!removing.value) return;
+        busy.value = true;
+        try {
+            await deleteRole(removing.value);
+            removing.value = undefined;
+            list.reload();
+        } catch (failure) { error.value = failure; }
+        finally { busy.value = false; }
+    }
+    const tab = ref('base');
+    const selected = ref<string[]>([]);
+    const keyword = ref('');
+    const onlySelected = ref(false);
+    const tabs = {base:'菜单及操作', model:'模型', mcp_server:'MCP', skill:'Skill', agent:'Agent'};
+    const dependencies = ref<string[]>([]);
+    const dependencyNote = ref('');
+    let dependencyRequest:AbortController | undefined;
+    async function inspectAgent(key:string) {
+        dependencyRequest?.abort();
+        const controller = new AbortController();
+        dependencyRequest = controller;
+        const path = '/'+key.split(':')[1];
+        dependencies.value = [];
+        dependencyNote.value = '正在读取发布版本…';
+        try {
+            const agent = await agentRead<{published_version_id:string}>(path,controller.signal);
+            if (controller.signal.aborted) return;
+            if (!agent.published_version_id || agent.published_version_id==='0') {
+                dependencyNote.value='该 Agent 尚未发布';
+                return;
+            }
+            type Artifact = {model:{product_id:string};skills:{id:string}[];tools:{name:string;contract:{business_system:string}}[]};
+            const {artifact} = await agentRead<{artifact:Artifact}>(path+'/versions/'+agent.published_version_id,controller.signal);
+            if (controller.signal.aborted) return;
+            const required = new Set(['model:'+artifact.model.product_id,...artifact.skills.map(s=>'skill:'+s.id)]);
+            for (const tool of artifact.tools) {
+                required.add('mcp_server:'+tool.contract.business_system);
+                required.add('tool:'+tool.contract.business_system+':'+tool.name);
+            }
+            const missing = [...required].filter(k=>!selected.value.includes(k));
+            const options = catalog.value!.ai_resources;
+            const available = missing.filter(k=>options.some(item=>item.key===k));
+            dependencies.value = available;
+            dependencyNote.value = missing.length ? '缺少依赖：'+missing.map(k=>options.find(v=>v.key===k)?.name ?? k+'（不可用）').join('、') : '当前发布版本的依赖已齐全';
+        } catch (failure) {
+            if (!controller.signal.aborted) { dependencyNote.value='无法读取依赖，请手动核对'; error.value=failure; }
+        }
+    }
+    function toggle(key:string, checked:boolean, parent?:string) {
+        dependencyRequest?.abort();
+        dependencies.value = [];
+        dependencyNote.value = '';
+        const keys = new Set(selected.value);
+        if (checked) {
+            keys.add(key);
+            if (parent) keys.add(parent);
+        } else {
+            keys.delete(key);
+            for (const item of catalog.value?.ai_resources ?? []) if (item.parent === key) keys.delete(item.key);
+        }
+        selected.value = [...keys];
+        if (checked && key.startsWith('agent:')) void inspectAgent(key);
+    }
     const editing = ref<{ item?: SystemRole; detail?: boolean } | null>(null);
+    watch(editing, (value, _, cleanup) => {
+        cleanup(() => dependencyRequest?.abort());
+        dependencies.value = [];
+        dependencyNote.value = '';
+        tab.value = 'base';
+        selected.value = [...(value?.item?.ai_resources ?? [])];
+        keyword.value = '';
+        onlySelected.value = false;
+    });
     const busy = ref(false);
     const error = ref<unknown>(null);
     const filters = reactive({ name: '', code: '', status: '' });
@@ -77,16 +200,16 @@ export const RolesPage = defineComponent(() => {
             await systemSave('roles', { name: String(values.get('name')), code: String(values.get('code')),
                 status: Number(values.get('status')), remark: String(values.get('remark')), version: item?.version ?? 0,
                 permissions: item?.id === 4 ? item.permissions : values.getAll('permissions').map(String),
-                menu_ids: values.getAll('menu_ids').map(String) }, item?.id);
+                ai_resources:selected.value, menu_ids: values.getAll('menu_ids').map(String) }, item?.id);
             editing.value = null; list.reload(); window.dispatchEvent(new Event('blm:navigation-changed'));
-            if (item && user.value?.role_ids.includes(item.id)) forgetSession.value();
+            if (item && user.value?.role_ids.includes(Number(item.id))) forgetSession.value();
         } catch (failure) { error.value = failure; } finally { busy.value = false; }
     }
     return () => {
         if (!allowed.value) return <Panel class="p-4">没有角色管理权限。</Panel>;
         return <>
         <PageHeader eyebrow="SYSTEM" title="角色管理"
-            action={<Button disabled={!catalog.value || list.loading} onClick={() => { error.value = null; editing.value = {}; }}><Plus size={14} />新增</Button>} />
+            action={<Button disabled={!user.value?.admin || !catalog.value || list.loading} onClick={() => { error.value = null; editing.value = {}; }}><Plus size={14} />新增</Button>} />
         <ErrorNotice error={list.error || (!editing.value && error.value)} />
         <Panel class="system-management mb-3">
             <form class="system-filter-bar" style={{ borderBottom: '0' }} onSubmit={event => { event.preventDefault(); query.value = { ...filters }; }}>
@@ -97,11 +220,85 @@ export const RolesPage = defineComponent(() => {
                     <Button type="button" variant="secondary" onClick={() => { Object.assign(filters, { name: '', code: '', status: '' }); query.value = { ...filters }; }}><RotateCcw size={14} />重置</Button></div>
             </form>
         </Panel>
-        <ConfigTable columns={['序号', '角色名称', '角色编码', '类型', '权限数', '状态', '操作']} empty={!filteredRoles.value.length} loading={list.loading}>{filteredRoles.value.map((item, index) => <tr key={item.id}><td>{index + 1}</td><td><DetailLink disabled={!catalog.value} onClick={() => { error.value = null; editing.value = { item, detail: true }; }}>{item.name}</DetailLink></td><td>{item.code}</td><td>{item.builtin ? '内置角色' : '自定义角色'}</td><td>{item.permissions.length}</td><td><Status value={item.status} /></td><td><Button variant="ghost" disabled={!catalog.value} onClick={() => { error.value = null; editing.value = { item }; }}>编辑</Button></td></tr>)}</ConfigTable>
-        {editing.value && catalog.value && <Modal title={editing.value.detail ? '角色详情' : editing.value?.item ? '编辑角色' : '新增'} busy={busy.value} error={error.value} onClose={() => editing.value = null}><form onSubmit={event => void save(event)}><fieldset disabled={busy.value || editing.value.detail} class="space-y-4">
-            <div class="grid gap-4 md:grid-cols-2"><Field label="角色名称" name="name" required maxlength={100} defaultValue={editing.value?.item?.name} /><Field label="角色编码" name="code" required pattern="[a-z][a-z0-9_]*" minlength={3} maxlength={64} readonly={!!editing.value?.item} defaultValue={editing.value?.item?.code} /><StatusField value={editing.value?.item?.status} disabled={editing.value?.item?.builtin} /><Field label="说明" name="remark" maxlength={1000} defaultValue={editing.value?.item?.remark} /></div>
-            <fieldset class="rounded border border-line p-4"><legend class="text-sm font-medium">操作权限</legend><p class="mb-3 text-sm text-muted">新增能力请在权限中心提交“角色能力变更”申请；此处只允许回收已有能力。</p><div class="grid gap-3 md:grid-cols-2">{catalog.value.permissions.map(permission => <label key={permission.code} class="flex gap-2 text-sm"><input type="checkbox" name="permissions" value={permission.code} v-initialChecked={editing.value?.item?.permissions.includes(permission.code)} disabled={editing.value?.item?.id === 4 || !editing.value?.item?.permissions.includes(permission.code)} />{permission.name}{permission.admin_only && <span class="text-muted">（平台管理员）</span>}</label>)}</div></fieldset>
+        <ConfigTable columns={['序号', '角色名称', '角色编码', '类型', '权限数', '状态', '操作']} empty={!filteredRoles.value.length} loading={list.loading}>{filteredRoles.value.map((item, index) => <tr key={item.id}><td>{index + 1}</td><td><DetailLink disabled={!catalog.value} onClick={() => { error.value = null; editing.value = { item, detail: true }; }}>{item.name}</DetailLink></td><td>{item.code}</td><td>{item.builtin ? '内置角色' : '自定义角色'}</td><td>{item.permissions.length}</td><td><Status value={item.status} /></td><td><Button variant="ghost" disabled={!user.value?.admin || item.id === 4 || !catalog.value} onClick={() => { error.value = null; editing.value = { item }; }}>编辑</Button>
+            {user.value?.admin && item.id !== 4 && item.id !== 2 && item.status === 1 &&
+                <Button variant="ghost" onClick={() => {
+                    changes.value.clear(); employeeSearch.value=''; employeePage.value=1;
+                    error.value=null; assigning.value=item;
+                }}>分配用户</Button>}
+            {user.value?.admin && !item.builtin && <Button variant="ghost" onClick={() => { error.value=null; removing.value=item; }}>删除</Button>}
+        </td></tr>)}</ConfigTable>
+        {assigning.value && <Modal title={'分配用户 · '+assigning.value.name} busy={busy.value} error={error.value} onClose={()=>assigning.value=undefined}>
+            <fieldset disabled={busy.value} class="space-y-3">
+                <input class="ui-input" placeholder="按账号前缀查询" value={employeeSearch.value}
+                    onInput={e=>{employeePage.value=1;employeeSearch.value=(e.target as HTMLInputElement).value.trim();}}/>
+                <p>逐人保存，遇错停止。已保存的用户需重新登录，至少保留一个角色。</p>
+                {loadingMembers.value ? '正在加载…' : employees.value.map(member=>{
+                    const assigned = member.role_ids.includes(assigning.value!.id);
+                    return <label class="block" key={member.id}><input type="checkbox"
+                        disabled={member.role_ids.includes(4) || assigned && member.role_ids.length===1}
+                        checked={changes.value.has(member.id) !== assigned}
+                        onChange={()=>changes.value.has(member.id) ? changes.value.delete(member.id) : changes.value.set(member.id,member)}/>
+                        {member.display_name}（{member.username}）</label>;
+                })}
+                <AccessPagination page={employeePage.value} total={employeeTotal.value} loading={loadingMembers.value} onPage={v=>employeePage.value=v}/>
+                <div class="flex gap-2">
+                    <Button disabled={!changes.value.size || loadingMembers.value} onClick={()=>void saveMembers(assigning.value!)}>保存变更（{changes.value.size}）</Button></div>
+            </fieldset>
+        </Modal>}
+        {removing.value && <Modal title="删除角色" busy={busy.value} error={error.value} onClose={()=>removing.value=undefined}>
+            <p class="mb-4">确认删除角色“{removing.value.name}”？</p>
+            <Button busy={busy.value} onClick={()=>void removeRole()}>确认删除</Button>
+        </Modal>}
+        {editing.value && catalog.value && <Modal title={editing.value.detail ? '角色详情' : editing.value?.item ? '编辑角色' : '新增'} busy={busy.value} error={error.value} onClose={() => editing.value = null}><form onSubmit={event => void save(event)}><fieldset disabled={busy.value} class="space-y-4">
+            <fieldset disabled={editing.value.detail} class="grid gap-4 md:grid-cols-2"><Field label="角色名称" name="name" required maxlength={100} defaultValue={editing.value?.item?.name} /><Field label="角色编码" name="code" required pattern="[a-z][a-z0-9_]*" minlength={3} maxlength={64} readonly={!!editing.value?.item} defaultValue={editing.value?.item?.code} /><StatusField value={editing.value?.item?.status} disabled={editing.value?.item?.builtin} /><Field label="说明" name="remark" maxlength={1000} defaultValue={editing.value?.item?.remark} /></fieldset>
+            <div class="flex gap-2">{Object.entries(tabs).map(([key,label]) =>
+                <Button type="button" variant={tab.value === key ? 'primary':'secondary'} onClick={() => tab.value=key}>{label}</Button>)}</div>
+            <div style={{display:tab.value === 'base' ? 'grid':'none'}} class="gap-3">
+            <fieldset class="rounded border border-line p-4"><legend class="text-sm font-medium">操作权限</legend>
+                {groups.value.map(group=><div class="mb-4">
+                    <h3 class="mb-2 font-medium">{group.name}</h3>
+                    <div class="grid gap-3 md:grid-cols-2">{group.items.map(permission=>{
+                        const granted = editing.value?.item?.permissions.includes(permission.code);
+                        return <label key={permission.code} title={permission.code}>
+                            <input type="checkbox" name="permissions" value={permission.code} v-initialChecked={granted}
+                                disabled={editing.value?.detail || permission.code==='*' || permission.code==='role:assign' ||
+                                    permission.status===0 && !granted}/> {permission.name}
+                            {permission.status===0 && <span class="text-muted">（已停用）</span>}
+                            {permission.admin_only && <span class="text-muted">（平台管理员）</span>}
+                        </label>;
+                    })}</div>
+                </div>)}
+            </fieldset>
             <fieldset class="rounded border border-line p-4"><legend class="text-sm font-medium">页面菜单</legend><p class="mb-3 text-xs text-muted">目录自动显示，首页保留。管理员可见全部启用菜单。</p><div class="grid gap-3 md:grid-cols-2">{menus.value.filter(menu => menu.kind === 2).map(menu => <label key={menu.id} class="flex gap-2 text-sm"><input type="checkbox" name="menu_ids" value={menu.id} v-initialChecked={menu.path === '/' || editing.value?.item?.menu_ids.includes(menu.id)} />{menus.value.find(parent => parent.id === menu.parent_id)?.name} / {menu.name}</label>)}</div></fieldset>
+            </div>
+            {tab.value !== 'base' && <div class="space-y-3">
+                <input class="ui-input" placeholder="搜索资源" value={keyword.value} onInput={e => keyword.value=(e.target as HTMLInputElement).value}/>
+                <label><input type="checkbox" checked={onlySelected.value} onChange={() => onlySelected.value=!onlySelected.value}/> 仅显示已授权</label>
+                {tab.value==='agent' && dependencyNote.value && <div class="space-y-2 text-sm">
+                    <p>{dependencyNote.value}</p>
+                    {!!dependencies.value.length && <Button type="button" variant="secondary" onClick={()=>{
+                        selected.value=[...new Set([...selected.value,...dependencies.value])];
+                        dependencies.value=[];
+                        dependencyNote.value='已补充可用依赖，请保存角色';
+                    }}>一并授权（同时允许独立使用）</Button>}
+                </div>}
+                {catalog.value.ai_resources.filter(v => v.key.startsWith(tab.value+':')).map(v => {
+                    const children = catalog.value!.ai_resources.filter(c => c.parent === v.key);
+                    const matches = (name:string) => name.toLowerCase().includes(keyword.value.toLowerCase());
+                    if (onlySelected.value && !selected.value.includes(v.key) || !matches(v.name) && !children.some(c=>matches(c.name))) return null;
+                    return <div key={v.key}><label><input type="checkbox" checked={selected.value.includes(v.key)}
+                        onChange={e=>toggle(v.key,(e.target as HTMLInputElement).checked)}/> {v.name}</label>
+                        {v.key.startsWith('agent:') && selected.value.includes(v.key) && !editing.value?.detail &&
+                            <Button type="button" variant="ghost" onClick={()=>void inspectAgent(v.key)}>检查依赖</Button>}
+                        {!!children.length && !editing.value?.detail && <Button type="button" variant="ghost" onClick={()=>{
+                            selected.value=[...new Set([...selected.value,v.key,...children.map(c=>c.key)])];
+                        }}>全选工具</Button>}
+                        {children.filter(c=>(matches(v.name)||matches(c.name)) && (!onlySelected.value || selected.value.includes(c.key))).map(c=>
+                            <label key={c.key} class="block ml-6"><input type="checkbox" checked={selected.value.includes(c.key)}
+                                onChange={e=>toggle(c.key,(e.target as HTMLInputElement).checked,c.parent)}/> {c.name}</label>)}</div>;
+                })}
+            </div>}
             <p class="text-xs text-muted">修改后关联用户需重新登录；内置角色不可停用，编码不可修改。</p>
             {!editing.value.detail && <Button type="submit" busy={busy.value}>保存角色</Button>}
         </fieldset></form></Modal>}
@@ -122,9 +319,7 @@ export const MenusPage = defineComponent(() => {
     const query = ref({ ...filters });
     const expandedIds = ref<string[]>([]);
     const newParent = ref('0');
-    const menuIcons = { dashboard: LayoutDashboard, boxes: Boxes, users: Users, building: Building2,
-        shield: ShieldCheck, menu: Menu, book: BookOpen, audit: ClipboardList, activity: Activity,
-        chart: ChartNoAxesCombined, settings: Settings2, key: KeyRound, clipboard: ClipboardList, plug: Plug };
+    const selectedIcon = ref('menu');
     const matchingIds = computed(() => {
         const ids = new Set<string>();
         for (const item of list.data) {
@@ -146,7 +341,7 @@ export const MenusPage = defineComponent(() => {
         systemRead<SystemCatalog>('catalog', controller.signal).then(value => { if (!controller.signal.aborted) catalog.value = value; }).catch(failure => { if (!controller.signal.aborted) error.value = failure; });
         onCleanup(() => controller.abort());
     }, { immediate: true, flush: 'post' });
-    function open(item?: SystemMenu, detail = false, parent = '0') { error.value = null; kind.value = item?.kind ?? 2; newParent.value = parent; editing.value = { item, detail }; }
+    function open(item?: SystemMenu, detail = false, parent = '0') { error.value = null; kind.value = item?.kind ?? 2; newParent.value = parent; selectedIcon.value = item?.icon ?? 'menu'; editing.value = { item, detail }; }
     async function save(event: SubmitEvent) {
         event.preventDefault(); if (!editing.value) return;
         const values = new FormData((event.currentTarget as HTMLFormElement)); busy.value = true; error.value = null;
@@ -162,13 +357,13 @@ export const MenusPage = defineComponent(() => {
         return list.data.filter(item => item.parent_id === parent && matchingIds.value.has(item.id)).flatMap(item => {
             const hasChildren = list.data.some(child => child.parent_id === item.id);
             const expanded = filtering.value || expandedIds.value.includes(item.id);
-            const Icon = menuIcons[item.icon as keyof typeof menuIcons] ?? Menu;
+            const Icon = menuIcon(item.icon).component;
             return [<tr key={item.id}>
                 <td><div class="system-tree-name" style={{ paddingLeft: `${depth * 22}px` }}>
                     {hasChildren ? <button class="system-tree-toggle" aria-label={`${expanded ? '折叠' : '展开'}${item.name}`} aria-expanded={expanded}
                         disabled={filtering.value} onClick={() => { expandedIds.value = expanded ? expandedIds.value.filter(id => id !== item.id) : [...expandedIds.value, item.id]; }}>
                         {expanded ? <Minus size={12} /> : <Plus size={12} />}</button> : <span class="system-tree-spacer" />}<DetailLink disabled={!catalog.value} onClick={() => open(item, true)}>{item.name}</DetailLink></div></td>
-                <td><Icon size={16} aria-label={item.icon} /></td>
+                <td><Icon size={16} aria-label={menuIcon(item.icon).label} /></td>
                 <td>{item.kind === 1 ? '目录' : '页面'}</td><td>{item.path || '—'}</td><td>{item.sort_order}</td>
                 <td>{item.visible === 1 ? '显示' : '隐藏'}</td><td><Status value={item.status} /></td>
                 <td class="table-action">{item.kind === 1 && <Button variant="ghost" disabled={!catalog.value} onClick={() => open(undefined, false, item.id)}>新增</Button>}
@@ -201,7 +396,11 @@ export const MenusPage = defineComponent(() => {
             <label><span class="ui-field-label">上级目录</span><select required class="ui-select" name="parent_id" v-initialValue={editing.value?.item?.parent_id ?? newParent.value}><SelectValue /><option value="0">根目录</option>{list.data.filter(item => item.kind === 1 && item.id !== editing.value?.item?.id).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
             <label><span class="ui-field-label">菜单类型</span><select required class="ui-select" value={kind.value} onChange={event => kind.value = Number((event.target as HTMLSelectElement).value) as 1 | 2}><SelectValue /><option value="1">目录</option><option value="2">页面</option></select></label>
             {kind.value === 2 && <label><span class="ui-field-label">页面路由</span><select class="ui-select" name="path" required v-initialValue={editing.value?.item?.path ?? ''}><SelectValue /><option value="" disabled>请选择已实现页面</option>{Object.keys(catalog.value.routes).map(path => <option key={path} value={path}>{path}</option>)}</select></label>}
-            <label><span class="ui-field-label">图标</span><select required class="ui-select" name="icon" v-initialValue={editing.value?.item?.icon ?? 'menu'}><SelectValue />{catalog.value.icons.map(icon => <option key={icon} value={icon}>{icon}</option>)}</select></label><Field label="显示顺序" name="sort_order" type="number" min={0} max={100000} required defaultValue={editing.value?.item?.sort_order ?? 0} />
+            <label><span class="ui-field-label">图标</span><span class="flex items-center gap-2">
+                {h(menuIcon(selectedIcon.value).component, { size: 18, class: 'shrink-0 text-brand', 'aria-hidden': true })}
+                <select required class="ui-select" name="icon" value={selectedIcon.value} onChange={event=>selectedIcon.value=(event.target as HTMLSelectElement).value}>
+                    <SelectValue />{catalog.value.icons.map(icon => <option key={icon} value={icon}>{menuIcon(icon).label}</option>)}
+                </select></span></label><Field label="显示顺序" name="sort_order" type="number" min={0} max={100000} required defaultValue={editing.value?.item?.sort_order ?? 0} />
             <label><span class="ui-field-label">可见性</span><select required class="ui-select" name="visible" v-initialValue={editing.value?.item?.visible ?? 1}><SelectValue /><option value="1">显示</option><option value="0">隐藏</option></select></label><StatusField value={editing.value?.item?.status} />
             <p class="text-xs text-muted md:col-span-2">隐藏或停用目录会隐藏其子菜单；新增页面需分配菜单权限。</p>{!editing.value.detail && <div><Button type="submit" busy={busy.value}>保存菜单</Button></div>}
         </fieldset></form></Modal>}

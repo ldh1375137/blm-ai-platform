@@ -112,7 +112,7 @@ async def load_account(session: AsyncSession, condition, *, settings=None) -> Ac
     )).mappings().one_or_none()
     if row is None:
         return None
-    access = await load_access(session, row["id"])
+    access = await load_access(session, row["id"], {"local":1,"test":2,"production":3}[settings.environment] if settings else 1)
     return Account.model_validate({**row, **access.model_dump(), "admin": 4 in access.role_ids, "environment": {"local":1,"test":2,"production":3}[settings.environment] if settings else 1})
 
 

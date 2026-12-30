@@ -7,19 +7,20 @@ import time
 from pathlib import Path
 from typing import Literal
 
+from blm_ai_platform.auth_service import role_ai
 import psutil
 import sqlalchemy as sa
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.dialects.mysql import insert
 from sqlalchemy.exc import IntegrityError
 
-from blm_ai_platform.auth_service.management import PathId, VersionInput, require_permission
+from blm_ai_platform.auth_service.management import PathId, VersionInput, require_permission, role_key
 from blm_ai_platform.auth_service.models import auth_role, auth_user_role, feishu_identity, local_credential, platform_user
 from blm_ai_platform.auth_service.permissions import audit_change, lock_admin, modification
 from blm_ai_platform.auth_service.routes import CurrentAccount, Database
-from blm_ai_platform.auth_service.system_catalog import ADMIN_ONLY, ICONS, PERMISSIONS, ROUTES, WELCOME_ENTRY_MENUS, tool_permissions
-from blm_ai_platform.auth_service.system_models import dict_item, dict_type, role_menu, role_permission, system_menu
+from blm_ai_platform.auth_service.system_catalog import ADMIN_ONLY, ICONS, ROUTES, WELCOME_ENTRY_MENUS
+from blm_ai_platform.auth_service.system_models import dict_item, dict_type, operation_resource, role_menu, role_permission, system_menu
 from blm_ai_platform.shared.browser_auth import protect_browser_request
 from blm_ai_platform.shared.errors import AppError
 from blm_ai_platform.shared.authorization import capable
@@ -44,6 +45,7 @@ class RoleInput(NamedInput, VersionInput):
     code: str = Field(min_length=3, max_length=64, pattern=r"^[a-z][a-z0-9_]*$")
     remark: str = Field(default="", max_length=1000)
     permissions: list[str] = Field(default_factory=list, max_length=1000)
+    ai_resources: list[str] = Field(default_factory=list)
     menu_ids: list[int] = Field(default_factory=list, max_length=500)
 
 
@@ -99,7 +101,7 @@ async def locked(session, table, object_id, version):
 
 
 async def write_record(session, table, body, object_id, account, action, extra=None):
-    values = body.model_dump(exclude={"version", "permissions", "menu_ids"}) | (extra or {})
+    values = body.model_dump(exclude={"version", "permissions", "menu_ids", "ai_resources"}) | (extra or {})
     if object_id is None:
         if body.version != 0:
             raise AppError(422, "invalid_version", "新增配置的版本必须为0")
@@ -114,7 +116,7 @@ async def write_record(session, table, body, object_id, account, action, extra=N
         await session.execute(statement)
     except IntegrityError:
         raise AppError(409, "configuration_conflict", "编码、名称或数字值已存在") from None
-    details = values | ({"permissions": body.permissions, "menu_ids": body.menu_ids} if isinstance(body, RoleInput) else {})
+    details = values | ({"permissions": body.permissions, "menu_ids": body.menu_ids, "ai_resources": body.ai_resources} if isinstance(body, RoleInput) else {})
     await audit_change(session, account, action, object_id, details)
     return object_id
 
@@ -124,13 +126,103 @@ async def dict_writer(session, account):
     await lock_admin(session,account)
 
 
+CORE_OPERATIONS = {"*", "role:assign", "user:read", "department:read", "system:role:manage",
+                   "system:menu:manage", "system:resource:manage"}
+
+
+class OperationInput(NamedInput, VersionInput):
+    code: str = Field(max_length=100, pattern=r"^(\*|[a-z][a-z0-9_]*(?::[a-z][a-z0-9_]*)+)$")
+    menu_id: int = Field(ge=0, le=2**63-1)
+    remark: str = Field(default="", max_length=500)
+
+
+async def operation_rows(session, keyword="", menu_id=None, status=None, page=None):
+    table = operation_resource
+    query = sa.select(table, system_menu.c.name.label("menu_name")).outerjoin(system_menu,
+        sa.and_(system_menu.c.id == table.c.menu_id, active(system_menu))).where(active(table))
+    if keyword.strip():
+        query = query.where(sa.or_(table.c.code.contains(keyword.strip(), autoescape=True),
+            table.c.name.contains(keyword.strip(), autoescape=True)))
+    if menu_id is not None:
+        query = query.where(table.c.menu_id == menu_id)
+    if status is not None:
+        query = query.where(table.c.status == status)
+    if page:
+        total = await session.scalar(sa.select(sa.func.count()).select_from(query.subquery()))
+        query = query.offset((page-1)*10).limit(10)
+    rows = (await session.execute(query.order_by(table.c.create_date.desc(), table.c.id.desc()))).mappings()
+    items = [record(row) | {"menu_id":str(row["menu_id"]), "admin_only":row["code"] in ADMIN_ONLY,
+        "protected":row["code"] in CORE_OPERATIONS} for row in rows]
+    return {"items":items, "total":total} if page else items
+
+
+@router.get("/resources", summary="分页查询操作资源")
+async def resources(account: CurrentAccount, session: Database, page:int=Query(1,ge=1,le=100000),
+                    keyword:str=Query("",max_length=100), menu_id:int | None=None, status:int | None=Query(None,ge=0,le=1)):
+    require_permission(account, "system:resource:manage")
+    data = await operation_rows(session, keyword, menu_id, status, page)
+    menus = await session.execute(sa.select(system_menu.c.id, system_menu.c.name).where(
+        active(system_menu), system_menu.c.kind == 2).order_by(system_menu.c.sort_order, system_menu.c.id))
+    return data | {"menus":[{"id":str(key),"name":name} for key,name in menus]}
+
+
+async def operation_writer(session, account):
+    await lock_admin(session, account)
+    if not account.admin:
+        raise AppError(403, "resource_admin_required", "仅超级管理员可维护操作资源")
+
+
+async def save_operation(session, account, body, object_id=None):
+    await operation_writer(session, account)
+    old = await locked(session, operation_resource, object_id, body.version) if object_id else None
+    if old and old["code"] != body.code:
+        raise AppError(422, "immutable_permission", "权限标识不能修改")
+    if not old and (body.code == "*" or body.code.startswith("tool:")):
+        raise AppError(422, "reserved_permission", "全局权限与工具调用标识为系统保留")
+    if body.code in CORE_OPERATIONS and not body.status:
+        raise AppError(409, "protected_operation", "核心权限不能停用")
+    if body.menu_id or not old or old["menu_id"]:
+        if not await session.scalar(sa.select(system_menu.c.id).where(active(system_menu),
+                system_menu.c.kind == 2, system_menu.c.id == body.menu_id)):
+            raise AppError(422, "invalid_menu", "请选择有效的页面菜单")
+    key = await write_record(session, operation_resource, body, object_id, account, "system:resource:save")
+    await session.commit()
+    return {"id":str(key)}
+
+
+@router.post("/resources", status_code=201, summary="新增操作资源")
+async def create_operation(body:OperationInput, account:CurrentAccount, session:Database):
+    return await save_operation(session, account, body)
+
+
+@router.put("/resources/{object_id}", summary="编辑或启停操作资源")
+async def update_operation(object_id:PathId, body:OperationInput, account:CurrentAccount, session:Database):
+    return await save_operation(session, account, body, object_id)
+
+
+@router.delete("/resources/{object_id}", status_code=204, summary="删除未分配的自定义操作资源")
+async def delete_operation(object_id:PathId, version:int, account:CurrentAccount, session:Database):
+    await operation_writer(session, account)
+    old = await locked(session, operation_resource, object_id, version)
+    if old["builtin"]:
+        raise AppError(409, "builtin_resource", "内置资源不能删除")
+    if await session.scalar(sa.select(role_permission.c.id).where(active(role_permission),
+            role_permission.c.permission == old["code"])):
+        raise AppError(409, "operation_in_use", "请先在角色管理中解除该资源的授权")
+    await session.execute(operation_resource.update().where(operation_resource.c.id == object_id).values(
+        is_deleted=1, delete_user_id=account.id, delete_user_name=account.username,
+        delete_date=sa.func.utc_timestamp(), **modification(account)))
+    await audit_change(session, account, "system:resource:delete", object_id, {"code":old["code"]})
+    await session.commit()
+
+
 @router.get("/catalog", summary="查询可配置的真实路由、图标和操作，不支持任意代码注入")
 async def catalog(account: CurrentAccount, session: Database):
     if not capable(account,"system:menu:manage") and not capable(account,"system:role:manage"):
         raise AppError(403,"permission_denied","没有配置目录查看能力")
-    known = {**PERMISSIONS, **await tool_permissions(session)}
-    return {"routes": ROUTES, "icons": ICONS,
-            "permissions": [{"code": code, "name": name, "admin_only": code in ADMIN_ONLY} for code, name in known.items()]}
+    permissions = await operation_rows(session)
+    return {"ai_resources": await role_ai.options(session) if account.admin else [], "routes": ROUTES, "icons": ICONS,
+            "permissions": permissions}
 
 
 @router.get("/host-metrics", summary="读取认证服务所在部署节点的即时资源使用情况")
@@ -161,7 +253,7 @@ async def navigation(account: CurrentAccount, session: Database):
     for row in rows:
         if row["path"] == "/team-usage" and not (account.admin or 2 in account.role_ids):
             continue
-        if row["kind"] != 2 or (not account.admin and row["id"] not in granted and row["path"] not in ("/permissions", "/")):
+        if row["kind"] != 2 or (not account.admin and row["id"] not in granted and row["path"] != "/"):
             continue
         if row["path"] == "/skills/audits" and not capable(account, "log:metadata:read"):
             continue
@@ -204,7 +296,10 @@ async def save_menu(body, account, session, object_id=None):
         raise AppError(409, "duplicate_menu_path", "此路由已配置菜单，请编辑现有菜单")
     if object_id and body.kind == 2 and any(row["parent_id"] == object_id for row in rows):
         raise AppError(409, "menu_has_children", "有子菜单的目录不能改为页面")
-    protected = {30, 101, 303, 304}
+    if object_id and body.kind == 1 and await session.scalar(sa.select(operation_resource.c.id).where(
+            active(operation_resource), operation_resource.c.menu_id == object_id)):
+        raise AppError(409, "menu_has_operations", "存在关联操作资源，不能改为目录")
+    protected = {30, 101, 303, 304, 313}
     if object_id in protected:
         old = by_id.get(object_id)
         if old and (body.status != 1 or body.visible != 1 or body.parent_id != old["parent_id"] or body.kind != old["kind"] or body.path != old["path"]):
@@ -230,7 +325,9 @@ async def roles(account: CurrentAccount, session: Database):
     rows = (await session.execute(sa.select(auth_role).where(active(auth_role)).order_by(auth_role.c.id))).mappings().all()
     grants = (await session.execute(sa.select(role_permission.c.role_id, role_permission.c.permission).where(active(role_permission)))).all()
     links = (await session.execute(sa.select(role_menu.c.role_id, role_menu.c.menu_id).where(active(role_menu)))).all()
-    return [record(row) | {"id": row["id"], "builtin": row["id"] <= 5,
+    resources = (await session.execute(sa.select(role_ai.links))).all()
+    return [record(row) | {"ai_resources": [f"{r.resource_type}:{r.resource_id}" for r in resources if r.role_id == row["id"]],
+        "id": role_key(row["id"]), "builtin": row["id"] <= 5,
         "permissions": [permission for role_id, permission in grants if role_id == row["id"]],
         "menu_ids": [str(menu_id) for role_id, menu_id in links if role_id == row["id"]]} for row in rows]
 
@@ -238,37 +335,29 @@ async def roles(account: CurrentAccount, session: Database):
 async def save_role(body, account, session, object_id=None):
     require_permission(account, "system:role:manage")
     await lock_admin(session, account)
-    known = PERMISSIONS.keys() | (await tool_permissions(session)).keys()
+    if not account.admin or object_id == 4:
+        raise AppError(403, "protected_role", "仅超级管理员可维护普通角色")
+    known = set(await session.scalars(sa.select(operation_resource.c.code).where(active(operation_resource),
+        operation_resource.c.status == 1)))
+    if object_id:
+        # 允许保留或回收已停用的关联，禁止新授予
+        known.update(await session.scalars(sa.select(role_permission.c.permission).where(
+            active(role_permission), role_permission.c.role_id == object_id)))
     if len(set(body.permissions)) != len(body.permissions) or set(body.permissions)-known:
         raise AppError(422, "invalid_permission", "权限码不存在或重复")
-    if object_id != 4 and "*" in body.permissions:
-        raise AppError(403, "root_permission_protected", "全局能力仅供现有根管理员角色")
-    previous = set((await session.scalars(sa.select(role_permission.c.permission).where(
-        active(role_permission), role_permission.c.role_id == object_id))).all()) if object_id else set()
-    additions = set(body.permissions) - previous
-    if additions:
-        raise AppError(409, "role_approval_required", "角色新增能力须到权限中心申请独立审批；可先保存无新增能力的角色")
-    if not account.admin:
-        from blm_ai_platform.auth_service.governance import boundary
-        members=(await session.execute(sa.select(platform_user.c.id,platform_user.c.department_id).join(
-            auth_user_role,auth_user_role.c.user_id==platform_user.c.id).where(active(platform_user),
-            active(auth_user_role),auth_user_role.c.role_id==object_id))).mappings().all()
-        if not members: members=[dict(id=account.id,department_id=account.department_id)]
-        for member in members:
-            await boundary(session,account,member,permissions=body.permissions,roles=[object_id] if object_id else [])
+    if {"*", "role:assign"}.intersection(body.permissions):
+        raise AppError(403, "root_permission_protected", "全局能力和角色分配仅限超级管理员")
     if object_id:
         old = await locked(session, auth_role, object_id, body.version)
         if body.code != old["code"]:
             raise AppError(422, "immutable_role_code", "角色编码不能修改")
         if object_id <= 5 and body.status != 1:
             raise AppError(409, "builtin_role", "内置角色不能停用")
-        if object_id == 4 and "*" not in body.permissions:
-            raise AppError(409, "protected_administrator", "根管理员必须保留全局能力")
     menu_ids = set(body.menu_ids)
     available = set((await session.scalars(sa.select(system_menu.c.id).where(active(system_menu), system_menu.c.id.in_(menu_ids)))).all())
     if menu_ids != available:
         raise AppError(422, "invalid_menu", "菜单不存在")
-    if (object_id == 4 and 101 not in menu_ids) or (object_id != 4 and not menu_ids.intersection({101, 102})):
+    if not menu_ids.intersection({101, 102}):
         raise AppError(422, "required_home", "须保留欢迎页菜单；其他角色也可沿用逻辑模型菜单")
     object_id = await write_record(session, auth_role, body, object_id, account, "system:role:save")
     for table, field, values in [(role_permission, "permission", body.permissions), (role_menu, "menu_id", list(menu_ids))]:
@@ -277,11 +366,31 @@ async def save_role(body, account, session, object_id=None):
             statement = insert(table).values(id=secrets.randbelow(2**63-1)+1, role_id=object_id, **{field:value},
                 create_user_id=account.id, create_user_name=account.username, **modification(account))
             await session.execute(statement.on_duplicate_key_update(is_deleted=0, **modification(account)))
+    await role_ai.save_links(session, object_id, body.ai_resources, account.id)
     affected = sa.select(auth_user_role.c.user_id).where(active(auth_user_role), auth_user_role.c.role_id == object_id)
     await session.execute(platform_user.update().where(active(platform_user), platform_user.c.id.in_(affected)).values(
         session_version=platform_user.c.session_version+1, lock_version=platform_user.c.lock_version+1, **modification(account)))
     await session.commit()
     return {"id": object_id}
+
+
+@router.delete("/roles/{object_id}", status_code=204, summary="删除未分配的普通角色")
+async def delete_role(object_id: PathId, version: int, account: CurrentAccount, session: Database):
+    await lock_admin(session, account)
+    if not account.admin or object_id <= 5:
+        raise AppError(403, "protected_role", "不可删除内置角色或无权限")
+    await locked(session, auth_role, object_id, version)
+    if await session.scalar(sa.select(auth_user_role.c.id).where(active(auth_user_role),
+            auth_user_role.c.role_id == object_id, auth_user_role.c.valid_until > sa.func.utc_timestamp())):
+        raise AppError(409, "role_in_use", "请先解除用户关联")
+    for table in (role_permission, role_menu):
+        await session.execute(table.update().where(active(table), table.c.role_id == object_id)
+            .values(is_deleted=1, **modification(account)))
+    await session.execute(role_ai.links.delete().where(role_ai.links.c.role_id == object_id))
+    await session.execute(auth_role.update().where(auth_role.c.id == object_id)
+        .values(is_deleted=1, **modification(account)))
+    await audit_change(session, account, "system:role:delete", object_id, {})
+    await session.commit()
 
 
 @router.post("/roles", status_code=201, summary="创建自定义角色，数据范围为本人")

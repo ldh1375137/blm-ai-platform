@@ -12,7 +12,6 @@ import { CostTrendsPage } from './pages/cost-trends';
 import { BudgetSettingsPage } from './pages/budget-settings';
 import { IdentityAuditsPage } from './pages/identity-audits';
 import { LoginPage } from './pages/login';
-import { ApprovalsPage } from './pages/model-applications';
 import { LogicalModelsPage } from './pages/model-catalog';
 import { ModelUsagePage } from './pages/model-usage';
 import { ModelsPage } from './pages/models';
@@ -20,7 +19,7 @@ import { McpPage } from './pages/mcp';
 import { OrganizationPage } from './pages/organization';
 import { OverviewPage } from './pages/overview';
 import { SecurityPage } from './pages/security';
-import { PermissionsPage, GovernedResourcesPage } from './pages/permissions';
+import { ResourcesPage, GovernedResourcesPage } from './pages/permissions';
 import { SkillsPage, SkillAuditsPage } from './pages/skills';
 import { AgentsPage } from './pages/agents';
 import { DictionariesPage, MenusPage, RolesPage } from './pages/system';
@@ -33,7 +32,7 @@ export const router = createRouter({
             { path: '', component: Layout, children: [
                 { path: '', component: OverviewPage },
                 { path: 'chat', component: ChatPage },
-                { path:'permissions',component:PermissionsPage },
+                { path:'resources',component:ResourcesPage },
                 { path:'connections',component:GovernedResourcesPage,props:{connections:true} },
                 { path:'client-applications',component:GovernedResourcesPage },
                 { path:'client-applications/:appId(\\d+)/keys',component:ApplicationKeysPage,meta:{menuPath:'/client-applications'} },
@@ -52,9 +51,8 @@ export const router = createRouter({
                 { path: 'team-usage', component: ModelUsagePage, props: { team: true } },
                 { path: 'invocation-settings', component: CostTrendsPage },
                 { path: 'budget-settings', component: BudgetSettingsPage },
+                { path: 'applications', redirect: '/model-catalog' },
                 { path: 'model-catalog', component: LogicalModelsPage },
-                { path: 'applications', redirect: { path: '/model-catalog', query: { view: 'access' } } },
-                { path: 'approvals', component: ApprovalsPage },
                 { path: 'model-publishing', redirect: '/model-catalog' },
                 { path: 'tools', redirect: '/mcp/tools' },
                 { path: 'mcp', redirect: '/mcp/tools' },

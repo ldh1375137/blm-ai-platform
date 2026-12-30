@@ -8,7 +8,7 @@ export const CatalogPage = defineComponent((props: { kind: 'models' | 'tools' })
     const Icon = computed(() => models.value ? Boxes : Plug);
     const details = computed(() => models.value ? [
         { icon: Layers3, title: '统一模型目录', text: '查看适用场景与可用能力。' },
-        { icon: ShieldCheck, title: '受控使用', text: '申请使用资格，按批准范围访问模型资源。' },
+        { icon: ShieldCheck, title: '受控使用', text: '按角色授权范围使用模型资源。' },
         { icon: Workflow, title: '清晰的用量', text: '查看 Token 消耗与月度金额预算。' },
     ] : [
         { icon: Plug, title: '连接业务工具', text: '通过 MCP 目录发现团队可用的工具。' },

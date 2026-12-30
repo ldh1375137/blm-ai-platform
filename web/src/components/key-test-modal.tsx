@@ -1,14 +1,13 @@
 import { formatMoney } from '../lib/money';
 import { computed, defineComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
-import { api, type KeyTestContext, type KeyTestResult, type ModelGrant } from '../lib/api';
+import { api, type KeyTestContext, type KeyTestResult, type ModelProduct } from '../lib/api';
 import { requestKey } from '../lib/request-key';
-import { shanghaiTime } from './model-access';
 import { Badge, Button, ErrorNotice, Modal } from './ui';
 
 export const KeyTestModal = defineComponent((props: { onClose: () => void }) => {
-    const grants = shallowRef<ModelGrant[]>([]);
+    const grants = shallowRef<ModelProduct[]>([]);
     const selectedCode = ref('');
-    const selected = computed(() => grants.value.find(item => item.product_code === selectedCode.value));
+    const selected = computed(() => grants.value.find(item => item.code === selectedCode.value));
     const context = shallowRef<KeyTestContext | null>(null);
     const result = shallowRef<KeyTestResult | null>(null);
     const error = ref<unknown>(null);
@@ -24,15 +23,15 @@ export const KeyTestModal = defineComponent((props: { onClose: () => void }) => 
 
     onMounted(async () => {
         try {
-            const items: ModelGrant[] = [];
+            const items: ModelProduct[] = [];
             for (let page = 1; ; page++) {
-                const data = await api.modelGrants(false, page, controller.signal);
+                const data = await api.modelCatalog(page, controller.signal);
                 if (controller.signal.aborted) return;
                 items.push(...data.items);
                 if (items.length >= data.total || !data.items.length) break;
             }
-            grants.value = items.filter(item => item.status === 'active' && item.invocation_available);
-            selectedCode.value = grants.value[0]?.product_code ?? '';
+            grants.value = items.filter(item => item.available && item.route);
+            selectedCode.value = grants.value[0]?.code ?? '';
         } catch (failure) { if (!controller.signal.aborted) error.value = failure; }
         finally { if (!controller.signal.aborted) loading.value = false; }
     });
@@ -78,15 +77,15 @@ export const KeyTestModal = defineComponent((props: { onClose: () => void }) => 
         <div class="space-y-4">
             <p class="text-sm">将使用当前 Key 发起一次收费调用。</p>
             <ErrorNotice error={error.value} />
-            {loading.value ? <p role="status">正在读取本人模型授权…</p> : !grants.value.length ? <p>暂无有效模型授权，请先前往“模型目录”申请并获批。</p> : <>
+            {loading.value ? <p role="status">正在读取本人模型授权…</p> : !grants.value.length ? <p>暂无有效模型授权，请联系管理员配置角色模型权限。</p> : <>
                 {<form onSubmit={event => void run(event)} class="space-y-4">
                     <fieldset disabled={running.value} class="space-y-4">
                         <label class="block"><span class="ui-field-label">测试模型</span><select class="ui-select" value={selectedCode.value} onChange={event => selectedCode.value = (event.target as HTMLSelectElement).value}>
-                            {grants.value.map(item => <option key={item.id} value={item.product_code}>{item.product_name} · {item.product_code}</option>)}
+                            {grants.value.map(item => <option key={item.id} value={item.code}>{item.name} · {item.code}</option>)}
                         </select></label>
-                        {selected.value && <dl class="grid gap-3 text-sm md:grid-cols-2">
+                        {selected.value?.route && <dl class="grid gap-3 text-sm md:grid-cols-2">
                             <div><dt class="text-muted">API 地址</dt><dd class="break-all">{window.location.origin}/v1/chat/completions</dd></div>
-                            <div><dt class="text-muted">授权有效期至</dt><dd>{shanghaiTime(selected.value.valid_until)}</dd></div>
+
                             <div><dt class="text-muted">数据发送至</dt><dd class="break-all">{selected.value.route.provider} / {selected.value.route.model} · {selected.value.route.destination}</dd></div>
                             <div><dt class="text-muted">测试文本</dt><dd>请回复 OK</dd></div>
                         </dl>}

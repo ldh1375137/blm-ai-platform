@@ -36,7 +36,7 @@ async def configured_api_tools(db, settings):
 
 
 def builtin_catalog_query(revision):
-    if revision == MCP_SERVICE_PROFILE_REVISION:
+    if revision in BUSINESS_TOOL_CONFIG_REVISIONS and revision >= MCP_SERVICE_PROFILE_REVISION:
         return sa.select(builtin_catalog)
     c = builtin_catalog.c
     return sa.select(c.business_system, c.removed_tools, c.is_deleted, c.lock_version)

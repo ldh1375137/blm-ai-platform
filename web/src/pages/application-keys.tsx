@@ -2,7 +2,7 @@ import { defineComponent, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import { useAuth } from '../auth';
 import { Button, ErrorNotice, Field, Modal, PageHeader, Panel } from '../components/ui';
-import { endOfDay, shanghaiTime } from '../components/model-access';
+import { AccessPagination, PAGE_SIZE, endOfDay, shanghaiTime } from '../components/model-access';
 import { applicationKeyRead, applicationKeySave } from '../lib/api';
 import { requestKey } from '../lib/request-key';
 
@@ -53,9 +53,9 @@ export const ApplicationKeysPage = defineComponent(() => {
             action={<div class="flex gap-2"><RouterLink to="/client-applications" class="ui-button ui-button--secondary">返回应用</RouterLink><Button onClick={()=>open('issue')}>签发Key</Button></div>}/>
         <ErrorNotice error={error.value}/>{notice.value&&<p role="status" class="mb-3 text-sm">{notice.value}</p>}
         <Panel><div class="table-scroll"><table class="ui-table min-w-[800px]"><thead><tr>{['序号','公开标识','持有人','允许模型 / 访问组','有效期','状态','操作'].map(v=><th key={v}>{v}</th>)}</tr></thead><tbody>
-            {items.value.map((v,i)=><tr key={v.id}><td>{(page.value-1)*20+i+1}</td><td class="font-mono">{v.public_id}</td><td>{v.user_id}</td><td>{v.allowed_models.join('、')||'继承持有人模型范围'}<br/>访问组：{v.access_group_id==='0'?'未绑定':v.access_group_id}</td><td>{shanghaiTime(v.valid_until)}</td><td>{{active:'有效',expired:'已过期',revoked:'已撤销'}[v.status]}</td><td class="table-action">{v.user_id===auth.user?.id&&<Button variant="ghost" onClick={()=>open('issue',v)}>轮换</Button>}{v.status==='active'&&<Button variant="ghost" onClick={()=>open('revoke',v)}>撤销</Button>}</td></tr>)}
+            {items.value.map((v,i)=><tr key={v.id}><td>{(page.value-1)*PAGE_SIZE+i+1}</td><td class="font-mono">{v.public_id}</td><td>{v.user_id}</td><td>{v.allowed_models.join('、')||'继承持有人模型范围'}<br/>访问组：{v.access_group_id==='0'?'未绑定':v.access_group_id}</td><td>{shanghaiTime(v.valid_until)}</td><td>{{active:'有效',expired:'已过期',revoked:'已撤销'}[v.status]}</td><td class="table-action">{v.user_id===auth.user?.id&&<Button variant="ghost" onClick={()=>open('issue',v)}>轮换</Button>}{v.status==='active'&&<Button variant="ghost" onClick={()=>open('revoke',v)}>撤销</Button>}</td></tr>)}
         </tbody></table></div>{!items.value.length&&<p class="p-4 text-muted">{loading.value?'读取中…':'暂无可查看的应用Key'}</p>}
-            <div class="table-pagination"><span>共{total.value}条 · 第{page.value}页</span><div class="flex gap-2"><Button variant="secondary" disabled={loading.value||page.value===1} onClick={()=>page.value--}>上一页</Button><Button variant="secondary" disabled={loading.value||page.value*20>=total.value} onClick={()=>page.value++}>下一页</Button></div></div>
+            <AccessPagination page={page.value} total={total.value} loading={loading.value} onPage={v=>page.value=v}/>
         </Panel>
         {modal.value&&<Modal title={modal.value==='revoke'?'撤销应用Key':selected.value?'轮换应用Key':'签发应用Key'} error={modalError.value} busy={busy.value} onClose={()=>{modal.value=null;command.value=null;}}>
             <form onSubmit={event=>void save(event)} class="space-y-4"><fieldset disabled={busy.value} class="space-y-4">

@@ -46,6 +46,12 @@ def validate_tools(settings, definitions):
             api_url(settings, item.origin, item.path)
             if item.business_system is None:
                 item.business_system = urlsplit(item.origin).hostname.split("-")[0].upper()
+            if item.business_system == "OMS":
+                if (item.origin != "https://oms-test.uparcel.cn" or item.system != "OMS"
+                        or not item.identity_site or item.identity_site.system != "OMS"):
+                    raise ValueError()
+            elif item.origin == "https://oms-test.uparcel.cn" or item.system == "OMS":
+                raise ValueError()
             if item.identity_site is not None:
                 api_url(settings, item.identity_site.origin, "/wms/user/getInfo")
             for field, path in item.dictionaries.items():

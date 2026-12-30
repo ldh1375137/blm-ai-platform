@@ -1,7 +1,7 @@
 import { defineComponent, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import { agentConversationRead } from '../lib/api';
 import { Badge, Button, ErrorNotice } from '../components/ui';
-import { AccessPagination, shanghaiTime } from '../components/model-access';
+import { PAGE_SIZE, AccessPagination, shanghaiTime } from '../components/model-access';
 
 interface TaskCard {
     id:string;agent_id:string;version_id:string;status:string;answer:string;created_at:string;
@@ -41,7 +41,7 @@ export const AgentChatCards=defineComponent((props:{conversationId:string;onOpen
             </details>
             <Button variant="secondary" onClick={()=>props.onOpen(task.agent_id,task.id)}>查看任务详情</Button>
         </article>)}
-        {total.value>20&&<AccessPagination page={page.value} total={total.value} loading={loading.value} onPage={value=>{page.value=value;void load();}}/>}
+        {total.value>PAGE_SIZE&&<AccessPagination page={page.value} total={total.value} loading={loading.value} onPage={value=>{page.value=value;void load();}}/>}
         {!!error.value&&<Button variant="secondary" onClick={()=>void load()}>重新读取任务卡</Button>}
     </section>;
 },{name:'AgentChatCards',props:['conversationId','onOpen']});
