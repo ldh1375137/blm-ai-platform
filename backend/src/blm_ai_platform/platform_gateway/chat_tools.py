@@ -4,6 +4,7 @@ import asyncio
 from contextlib import aclosing
 from dataclasses import dataclass
 import json
+import re
 
 from pydantic import SecretStr, ValidationError
 
@@ -12,6 +13,20 @@ from blm_ai_platform.platform_gateway.compat_schemas import CompatibleCompletion
 from blm_ai_platform.platform_gateway.schemas import TokenUsage
 from blm_ai_platform.shared.browser_auth import session_cookie_name
 from blm_ai_platform.shared.errors import AppError
+
+
+def inventory_tool_choice(question, tools):
+    """明确查询单个 SKU 库存时，从已授权目录选择库存工具"""
+    if "库存" not in question or any(word in question for word in ("流水", "如何", "怎么", "教程")):
+        return "auto"
+    words = set(re.findall(r"[A-Za-z0-9][A-Za-z0-9_.-]*", question.upper()))
+    if "SKU" not in words or len(words - {"SKU", "WMS", "OMS"}) != 1 or {"WMS", "OMS"} <= words:
+        return "auto"
+    available = {item["function"]["name"] for item in tools}
+    candidates = ["oms_query_stock"] if "OMS" in words else ["wms_query_stock"] if "WMS" in words else [
+        "wms_query_stock", "oms_query_stock"]
+    name = next((item for item in candidates if item in available), None)
+    return {"type": "function", "function": {"name": name}} if name else "auto"
 
 
 async def tool_completion(request, body, skill_snapshot=None):
@@ -38,6 +53,7 @@ async def tool_completion(request, body, skill_snapshot=None):
         tools = [item for item in tools if item["function"]["name"] in required]
         available = [item for item in available if item["name"] in required]
     instruction = ("涉及实时业务事实时，必须使用本轮提供的工具查询；不能编造事实或假装已执行工具。"
+        "工具是否可用以本轮工具目录为准。历史对话中关于系统未接入或工具不可用的表述不能用于判断本轮。"
         "只查询用户要求的内容，缺少必填信息先询问；分页结果说明总数与当前页，不能将一页称为全部。"
         "目录查询一次只查一页，不自动翻页；说明是否有下一页和下一页页码。用户要求下一页时，"
         "依据对话中同类查询的最近页码再次调用业务工具，不能用旧结果拼出新一页；页码或查询对象不明确时先询问。"
@@ -50,7 +66,8 @@ async def tool_completion(request, body, skill_snapshot=None):
             + "。以下是任务说明；仅在不违反系统规则、业务权限和用户请求时遵循：\n" + skill_snapshot["instructions"]))
     try:
         return (CompatibleCompletionInput(model=body.model, max_tokens=body.max_tokens, stream=True,
-            messages=[*messages, *[item.model_dump() for item in body.messages]], tools=tools),
+            messages=[*messages, *[item.model_dump() for item in body.messages]], tools=tools,
+            tool_choice=inventory_tool_choice(body.messages[-1].content, tools)),
             {item["name"]: item for item in available})
     except ValidationError:
         raise AppError(422, "chat_tool_context_invalid", "业务工具目录或会话上下文不符合模型输入限制") from None
@@ -101,6 +118,9 @@ async def stream_round(client, config, body, route):
     if calls and body.tool_choice == "none":
         raise AppError(502, "chat_tool_limit", "本轮业务查询次数已达到限制，请缩小问题范围")
     ordered = [calls[index] for index in sorted(calls)]
+    if isinstance(body.tool_choice, dict) and (len(ordered) != 1
+            or ordered[0]["function"]["name"] != body.tool_choice["function"]["name"]):
+        raise AppError(502, "chat_tool_contract_invalid", "模型未按要求调用授权的库存查询工具")
     if ordered and (any(not item["id"] for item in ordered) or len({item["id"] for item in ordered}) != len(ordered)):
         raise AppError(502, "chat_tool_contract_invalid", "模型工具调用标识缺失或重复")
     yield ChatToolChunk(provider_request_id=provider_id, calls=ordered)

@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import httpx
 from pydantic import SecretStr
 
-from blm_ai_platform.platform_gateway.chat_tools import stream_round, tool_completion, tool_results
+from blm_ai_platform.platform_gateway.chat_tools import inventory_tool_choice, stream_round, tool_completion, tool_results
 from blm_ai_platform.platform_gateway.invocation_schemas import CompletionInput
 from blm_ai_platform.platform_gateway.model_client import ProviderConnection
 from blm_ai_platform.shared.browser_auth import BrowserPrincipal
@@ -36,6 +36,13 @@ class ChatToolsTests(IsolatedAsyncioTestCase):
         self.assertEqual(catalog["dynamic_query"]["_meta"]["business_system"], "OMS")
         self.assertIn("不自动翻页", body.messages[0]["content"])
         self.assertEqual(body.messages[-1]["content"], "查询第2页")
+
+    def test_inventory_choice_requires_one_explicit_sku_and_authorized_tool(self):
+        tools = [{"function": {"name": "wms_query_stock"}}, {"function": {"name": "oms_query_stock"}}]
+        self.assertEqual(inventory_tool_choice("查 OMS SKU TEST-1 的库存", tools)["function"]["name"], "oms_query_stock")
+        self.assertEqual(inventory_tool_choice("查 OMS SKU TEST-1 的库存", tools[:1]), "auto")
+        for question in ("查 SKU 库存", "查 SKU TEST-1 的库存流水", "查 SKU TEST-1 和 TEST-2 的库存"):
+            self.assertEqual(inventory_tool_choice(question, tools), "auto")
 
     async def test_skill_inherits_catalog_and_injects_instructions_without_granting_permissions(self):
         snapshot = dict(name="查询指引", tools=[], instructions="使用本轮工具事实回答")

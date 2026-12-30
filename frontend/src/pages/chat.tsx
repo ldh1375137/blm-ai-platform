@@ -22,6 +22,7 @@ markdown.renderer.rules.table_open = () => '<div class="chat-table-scroll"><tabl
 markdown.renderer.rules.table_close = () => '</table></div>';
 
 const running = (state?: string) => state === 'created' || state === 'running';
+const chatOutputTokenLimit = 1024;
 const stateLabels: Record<string, string> = { created: '准备中', running: '生成中', succeeded: '已完成', failed: '失败', cancelled: '已停止', interrupted: '已中断' };
 const stateName = (state: string) => stateLabels[state] ?? state;
 
@@ -230,7 +231,7 @@ export const ChatPage = defineComponent(() => {
         }
         const id = selectedId.value;
         const body = retry && uncertain.value?.conversationId === id ? uncertain.value.body : {
-            request_key: requestKey(), model: model.value, max_tokens: selectedModel.value!.max_tokens,
+            request_key: requestKey(), model: model.value, max_tokens: Math.min(selectedModel.value!.max_tokens, chatOutputTokenLimit),
             content: regenerate ? '' : draft.value, regenerate, skill_id: skillId.value,
         };
         pending.value = true; error.value = null; modalError.value = null;

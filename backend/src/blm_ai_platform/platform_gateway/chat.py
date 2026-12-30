@@ -538,7 +538,7 @@ async def execute_run(request, actor, run_id, conversation_id, assistant_id, bod
                     try:
                         body = CompatibleCompletionInput.model_validate({**body.model_dump(),
                             "messages": [*body.messages, dict(role="assistant", content=round_content or None, tool_calls=calls), *results],
-                            "tool_choice": "none" if tool_round == 2 else "auto"})
+                            "tool_choice": "none" if tool_round == 2 or isinstance(body.tool_choice, dict) else "auto"})
                     except ValidationError:
                         raise AppError(422, "chat_context_too_large", "包含业务查询结果的上下文超过限制，请缩小查询范围") from None
                     principal = await request.app.state.internal_client.get_browser_principal(SecretStr(
