@@ -55,27 +55,29 @@ class LogicalRelationMigrationTests(AccessMySQLFixture):
             engine = create_mysql_engine(cls.root_settings.model_copy(update={"database": cls.database}))
             try:
                 async with engine.begin() as connection:
-                    for table, values in (
-                        (auth.platform_user, dict(id=901, username="migration_fixture", status=1)),
-                        (auth.local_credential, dict(id=902, user_id=901)),
-                        (auth.auth_department, dict(id=903, name="迁移部门")),
-                        (auth.auth_user_role, dict(id=904, user_id=901, role_id=1)),
-                        (auth.auth_managed_department, dict(id=905, user_id=901, department_id=903)),
-                        (auth.feishu_identity, dict(id=906, user_id=901, app_id="cli_fixture",
+                    metadata = sa.MetaData()
+                    await connection.run_sync(lambda sync: metadata.reflect(bind=sync))
+                    for table_name, values in (
+                        ("platform_user", dict(id=901, username="migration_fixture", status=1)),
+                        ("local_credential", dict(id=902, user_id=901)),
+                        ("auth_department", dict(id=903, name="迁移部门")),
+                        ("auth_user_role", dict(id=904, user_id=901, role_id=1)),
+                        ("auth_managed_department", dict(id=905, user_id=901, department_id=903)),
+                        ("auth_feishu_identity", dict(id=906, user_id=901, app_id="cli_fixture",
                                                    tenant_key="fixture", open_id="ou_fixture")),
-                        (auth.feishu_department, dict(id=907, department_id=903, tenant_key="fixture",
+                        ("auth_feishu_department", dict(id=907, department_id=903, tenant_key="fixture",
                                                      open_department_id="od-fixture")),
-                        (resources.model_provider, dict(id=9901, code="migration_fixture")),
-                        (resources.model_credential, dict(id=9902, provider_id=9901)),
-                        (resources.model_resource, dict(id=9903, provider_id=9901, model_code="fixture")),
-                        (access.model_product, dict(id=9910, code="migration_fixture")),
-                        (access.model_route, dict(id=9911, product_id=9910)),
-                        (access.model_application, dict(id=9912, applicant_id=901, product_id=9910, route_id=9911)),
-                        (access.model_decision, dict(id=9913, application_id=9912)),
-                        (access.model_grant, dict(id=9914, application_id=9912)),
-                        (access.grant_budget, dict(id=9915, grant_id=9914)),
+                        ("fd_model_provider", dict(id=9901, code="migration_fixture")),
+                        ("fd_model_credential", dict(id=9902, provider_id=9901)),
+                        ("fd_model_resource", dict(id=9903, provider_id=9901, model_code="fixture")),
+                        ("fd_model_product", dict(id=9910, code="migration_fixture")),
+                        ("fd_model_route", dict(id=9911, product_id=9910)),
+                        ("od_model_application", dict(id=9912, applicant_id=901, product_id=9910, route_id=9911)),
+                        ("od_model_approval_decision", dict(id=9913, application_id=9912)),
+                        ("fd_model_grant", dict(id=9914, application_id=9912)),
+                        ("fn_model_grant_budget", dict(id=9915, grant_id=9914)),
                     ):
-                        await connection.execute(table.insert().values(**values))
+                        await connection.execute(metadata.tables[table_name].insert().values(**values))
             finally:
                 await engine.dispose()
 

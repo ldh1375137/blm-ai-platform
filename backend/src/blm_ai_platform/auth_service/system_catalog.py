@@ -1,5 +1,12 @@
 """系统配置允许绑定的已实现路由和操作，不将数据库内容作为可执行代码"""
 
+import json
+from pathlib import Path
+
+import sqlalchemy as sa
+
+from blm_ai_platform.shared.db.schema import BUSINESS_TOOL_CONFIG_REVISION
+
 PERMISSIONS = {
     "user:read": "查看用户", "department:read": "查看部门", "audit:read": "查看审计",
     "role:assign": "分配角色",
@@ -49,7 +56,7 @@ DEFAULT_MENUS = [
     (402, 40, "个人资料", "/security", "shield", 2, 20),
     (208, 20, "预算配置", "/budget-settings", "settings", 2, 25),
     (60, 0, "MCP 管理", "", "plug", 1, 23),
-    (601, 60, "服务登记", "/mcp/servers", "boxes", 2, 20),
+    (601, 60, "MCP 服务", "/mcp/servers", "boxes", 2, 20),
     (602, 60, "管理审计", "/mcp/audits", "audit", 2, 30),
     (603, 60, "调用记录", "/mcp/calls", "clipboard", 2, 40),
     (90, 0, "Skill管理", "", "book", 1, 24),
@@ -92,10 +99,24 @@ ROUTES.update({"/skills":"skill:read", "/skills/manage":"skill:edit", "/models":
     "/model-publishing":"model:publish", "/approvals":"model:subscription:review",
     "/employee-keys":"key:manage", "/budget-settings":"budget:manage", "/invocation-settings":"cost:read",
     "/mcp/servers":"mcp:read", "/mcp/audits":"log:metadata:read"})
-import json
-from pathlib import Path
-for tool in json.loads((Path(__file__).resolve().parents[3]/"config/business-tools.test.json").read_text(encoding="utf-8")):
-    PERMISSIONS["tool:"+tool["name"]+":call"] = "调用工具："+tool.get("title",tool["name"])
+PERMISSIONS["tool:*"] = "tool全部能力（不包含对象授权）"
+
+
+async def tool_permissions(db):
+    remote_names = (await db.scalars(sa.text(
+        "SELECT DISTINCT name FROM fd_mcp_tool_version WHERE tenant_id=0 AND is_deleted=0"))).all()
+    permissions = {f"tool:{name}:call": f"调用工具：{name}" for name in remote_names}
+    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) == BUSINESS_TOOL_CONFIG_REVISION:
+        rows = (await db.execute(sa.text("SELECT name, JSON_UNQUOTE(JSON_EXTRACT(definition, '$.title')) AS title "
+            "FROM fd_mcp_builtin_tool_config"))).all()
+        permissions.update({f"tool:{name}:call": f"调用工具：{title or name}" for name, title in rows})
+    else:
+        path = Path(__file__).resolve().parents[3] / "config/business-tools.test.json"
+        for tool in json.loads(path.read_text(encoding="utf-8")):
+            permissions[f"tool:{tool['name']}:call"] = f"调用工具：{tool.get('title') or tool['name']}"
+    return permissions
+
+
 for domain in {k.split(":",1)[0] for k in list(PERMISSIONS) if ":" in k}:
     PERMISSIONS[domain+":*"] = domain+"全部能力（不包含对象授权）"
 

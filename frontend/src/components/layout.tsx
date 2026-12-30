@@ -1,8 +1,9 @@
-import { computed, defineComponent, onBeforeUnmount, onMounted, provide, ref, shallowRef, toRefs, watch } from 'vue';
+import { computed, defineComponent, inject, onBeforeUnmount, onMounted, provide, ref, shallowRef, toRefs, watch } from 'vue';
 import { House, ChartNoAxesCombined, Activity, ArrowLeft, ArrowLeftRight, Boxes, Building2, ChevronDown, ClipboardList, LayoutDashboard, LogOut, Menu, PanelLeftClose, PanelLeftOpen, PanelsTopLeft, Search, Settings2, Users, X, ShieldCheck, BookOpen, KeyRound, Plug } from '@lucide/vue';
 
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router';
 import { useAuth } from '../auth';
+import { activeMenuTitle } from '../app';
 import { Brand } from './brand';
 import { Button, ErrorNotice } from './ui';
 import { systemRead } from '../lib/api';
@@ -39,6 +40,11 @@ export const Layout = defineComponent(() => {
     })));
     const items = computed(() => navigation.value);
     const current = computed(() => items.value.find(item => item.path === pathname.value));
+    const menuTitle = inject(activeMenuTitle);
+    if (menuTitle) {
+        watch(current, item => { menuTitle.value = item && { path: item.path, name: item.title }; }, { immediate: true });
+        onBeforeUnmount(() => { menuTitle.value = undefined; });
+    }
     const visibleTabs = computed(() => tabs.value.filter(path => items.value.some(item => item.path === path)));
     watch(() => [user.value?.id, menuRevision.value], (_value, _previous, onCleanup) => {
         const controller = new AbortController();

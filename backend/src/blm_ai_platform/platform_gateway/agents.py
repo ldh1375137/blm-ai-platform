@@ -13,7 +13,8 @@ from blm_ai_platform.platform_gateway.access import (
 )
 from blm_ai_platform.platform_gateway.access_models import grant_budget, model_grant, model_product
 from blm_ai_platform.platform_gateway.agent_models import agent, agent_audit, agent_version
-from blm_ai_platform.platform_gateway.agent_schemas import AgentCandidate, AgentCreate, AgentDraft, AgentEdit, AgentLimits
+from blm_ai_platform.platform_gateway.agent_runtime_models import agent_run
+from blm_ai_platform.platform_gateway.agent_schemas import AgentCandidate, AgentCreate, AgentDelete, AgentDraft, AgentEdit, AgentLimits
 from blm_ai_platform.platform_gateway.invocation import identifier
 from blm_ai_platform.platform_gateway.skill_models import skill, skill_version
 from blm_ai_platform.shared.authorization import capable, require_capability, require_resource
@@ -93,7 +94,8 @@ async def registration_options(actor: Employee, db: Database, page: Page = 1):
 
 @router.get("/options", summary="读取候选版本允许引用的模型、Skill版本和只读工具")
 async def options(actor: Employee, db: Database, request: Request):
-    require_capability(actor, "agent:edit")
+    if not capable(actor, "agent:create"):
+        require_capability(actor, "agent:edit")
     models = (await db.execute(sa.select(model_product.c.id, model_product.c.name).where(
         common_filter(model_product), model_product.c.status == 1))).mappings().all()
     skills = []
@@ -102,8 +104,8 @@ async def options(actor: Employee, db: Database, request: Request):
             .select_from(skill.join(skill_version, skill.c.published_version_id == skill_version.c.id))
             .where(common_filter(skill), common_filter(skill_version), skill.c.status == 1,
                 skill_version.c.skill_id == skill.c.id))).mappings().all()
-    from blm_ai_platform.mcp_gateway.business_api import api_tools
-    tools = [tool for tool in api_tools(request.app.state.settings) if capable(actor, "tool:" + tool.name + ":call")]
+    from blm_ai_platform.mcp_gateway.business_api import active_api_tools
+    tools = [tool for tool in await active_api_tools(db, request.app.state.settings) if capable(actor, "tool:" + tool.name + ":call")]
     model_ids = await reference_model_ids(db, actor)
     return dict(default_limits=AgentLimits.model_validate(request.app.state.settings.agent_default_limits).model_dump(), models=[dict(id=str(row["id"]), name=row["name"]) for row in models
         if str(row["id"]) in model_ids],
@@ -111,12 +113,12 @@ async def options(actor: Employee, db: Database, request: Request):
         tools=[dict(name=tool.name, title=tool.title or tool.name) for tool in tools])
 
 
-@router.post("", status_code=201, summary="创建空草稿，随后由认证服务登记对象授权")
+@router.post("", status_code=201, summary="创建并保存草稿，随后由认证服务登记对象授权")
 async def create(body: AgentCreate, actor: Employee, db: Database, request: Request):
     require_capability(actor, "agent:create")
     ident = identifier()
-    draft = AgentDraft().model_dump()
-    await db.execute(agent.insert().values(id=ident, **body.model_dump(), draft=draft, **author(actor)))
+    draft = body.draft.model_dump()
+    await db.execute(agent.insert().values(id=ident, **body.model_dump(exclude={"draft"}), draft=draft, **author(actor)))
     await record_audit(db, request, actor, ident, "agent:create", None,
         dict(code=body.code, lock_version=0, draft_hash=canonical_hash(draft)))
     await db.commit()
@@ -147,6 +149,24 @@ async def edit(agent_id: PathId, body: AgentEdit, actor: Employee, db: Database,
             description_hash=canonical_hash(body.description)))
     await db.commit()
     return dict(lock_version=body.lock_version + 1)
+
+
+@router.post("/{agent_id}/delete", summary="删除未发布或已停用的Agent，保留历史版本与任务记录")
+async def delete_agent(agent_id: PathId, body: AgentDelete, actor: Employee, db: Database, request: Request):
+    require_capability(actor, "agent:edit")
+    require_resource(actor, "agent", agent_id, "edit")
+    row = await definition(db, agent_id, lock_version=body.lock_version)
+    if row["status"] == 1:
+        raise AppError(409, "agent_delete_published", "请先停用已发布的Agent")
+    active = await db.scalar(sa.select(agent_run.c.id).where(common_filter(agent_run),
+        agent_run.c.agent_id == agent_id, agent_run.c.status.not_in((3, 4, 5))).limit(1).with_for_update(read=True))
+    if active is not None:
+        raise AppError(409, "agent_delete_active_run", "Agent仍有未结束的任务，请先处理任务")
+    await db.execute(agent.update().where(common_filter(agent), agent.c.id == agent_id)
+        .values(is_deleted=1, **modification(actor)))
+    await record_audit(db, request, actor, agent_id, "agent:delete", dict(status=row["status"]), dict(logical_delete=True))
+    await db.commit()
+    return dict(status="deleted")
 
 
 async def artifact(db, actor, request, row):
@@ -187,8 +207,8 @@ async def artifact(db, actor, request, row):
         if len(versions) != len(draft.skill_version_ids):
             raise AppError(409, "agent_skill_unavailable", "引用的Skill已停用或发布版本已变化")
         skills = [row["snapshot"] for row in sorted(versions, key=lambda item: item["id"])]
-    from blm_ai_platform.mcp_gateway.business_api import api_tools
-    tools = {tool.name: tool for tool in api_tools(request.app.state.settings)}
+    from blm_ai_platform.mcp_gateway.business_api import active_api_tools
+    tools = {tool.name: tool for tool in await active_api_tools(db, request.app.state.settings)}
     contracts = []
     for name in sorted(draft.tools):
         require_capability(actor, "tool:" + name + ":call")

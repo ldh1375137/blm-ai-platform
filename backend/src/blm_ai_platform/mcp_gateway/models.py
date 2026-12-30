@@ -6,6 +6,20 @@ from blm_ai_platform.platform_gateway.models import audit_columns
 
 metadata = sa.MetaData()
 
+builtin_catalog = sa.Table("fd_mcp_builtin_catalog", metadata,
+    sa.Column("business_system", sa.String(3), primary_key=True),
+    sa.Column("removed_tools", sa.JSON, nullable=False),
+    sa.Column("is_deleted", sa.Integer, nullable=False),
+    sa.Column("lock_version", sa.BigInteger, nullable=False))
+
+
+builtin_tool_config = sa.Table("fd_mcp_builtin_tool_config", metadata,
+    sa.Column("name", sa.String(64), primary_key=True),
+    sa.Column("business_system", sa.String(3), nullable=False),
+    sa.Column("definition", sa.JSON, nullable=False),
+    sa.Column("enabled", sa.Integer, nullable=False),
+    sa.Column("sort_order", sa.Integer, nullable=False))
+
 
 def column(name, kind, comment, default="0"):
     return sa.Column(name, kind, nullable=False, server_default=default, comment=comment)

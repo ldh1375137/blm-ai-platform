@@ -65,14 +65,18 @@ async def mcp_target_principal(user_id: int, request: Request,
     dependencies=[Depends(protect_browser_request)], summary="按固定路由转发MCP管理与手动调用")
 async def forward(resource: str, request: Request, actor: Annotated[BrowserPrincipal, Depends(require_browser_principal)]):
     reads = {"servers", "tools", "calls", "audits"}
-    writes = r"(?:servers|servers/[1-9][0-9]{0,18}/(?:enable|disable|discover)|tools/[1-9][0-9]{0,18}/(?:publish|disable|call))"
+    writes = r"(?:servers|servers/[1-9][0-9]{0,18}/(?:enable|disable|discover|delete)|tools/[1-9][0-9]{0,18}/(?:publish|disable|call|delete))"
+    delete_preview = r"servers/[1-9][0-9]{0,18}/delete-preview"
+    builtin_preview = r"builtin/servers/(?:ams|wms|oms)/delete-preview"
+    builtin_delete = r"builtin/servers/(?:ams|wms|oms)(?:/tools/[A-Za-z][A-Za-z0-9_]{0,63})?/delete"
     state_path = r"tools/[1-9][0-9]{0,18}/calls/[0-9a-fA-F-]{36}"
     business_user = r"business/users/[1-9][0-9]{0,18}/scope"
     business_account = r"business/accounts/[1-9][0-9]{0,18}/scope"
-    if not (request.method == "GET" and (resource in reads or re.fullmatch(state_path, resource)
+    if not (request.method == "GET" and (resource in reads or re.fullmatch(state_path, resource) or re.fullmatch(delete_preview, resource)
+                or re.fullmatch(builtin_preview, resource)
                 or resource in {"business/resources", "business/scope", "business/accounts", "business/bindings", "business/authorization"}
                 or re.fullmatch(business_user, resource) or re.fullmatch(business_account, resource)) or
-            request.method == "POST" and (re.fullmatch(writes, resource) or re.fullmatch(business_user, resource)
+            request.method == "POST" and (re.fullmatch(writes, resource) or re.fullmatch(builtin_delete, resource) or re.fullmatch(business_user, resource)
                 or resource in {"business/mcp", "business/authorization/login", "business/authorization/revoke"}
                 or re.fullmatch(r"business/mcp/(ams|wms|oms)", resource))):
         raise AppError(404, "mcp_route_missing", "MCP接口不存在")
@@ -110,7 +114,7 @@ async def forward(resource: str, request: Request, actor: Annotated[BrowserPrinc
                     registration=await request.app.state.internal_client.client.post(auth_url,
                         headers={"Cookie":headers["Cookie"],"X-Requested-With":"XMLHttpRequest"},json={"server_id":int(data["id"])},timeout=10)
                     if registration.status_code!=200:
-                        raise AppError(409,"resource_registration_pending","服务已保存，权限目录登记未成功，请在权限中心补登记该服务ID")
+                        raise AppError(409,"resource_registration_pending","服务已保存，权限配置未完成。请在权限中心按服务 ID 补录权限")
                 return JSONResponse(data, status_code=response.status_code, headers={"Cache-Control": "no-store"})
     except (httpx.RequestError, TimeoutError):
         raise AppError(503, "mcp_service_unavailable", "MCP服务暂不可用；请先核对调用记录，不自动重试") from None

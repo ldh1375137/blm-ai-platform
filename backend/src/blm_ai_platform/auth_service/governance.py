@@ -16,7 +16,7 @@ from blm_ai_platform.auth_service.governance_models import (
 )
 from blm_ai_platform.auth_service.models import auth_role, auth_user_role, platform_user
 from blm_ai_platform.auth_service.routes import CurrentAccount, Database, SessionStore, session_key, limit_login, password_matches
-from blm_ai_platform.auth_service.system_catalog import PERMISSIONS
+from blm_ai_platform.auth_service.system_catalog import PERMISSIONS, tool_permissions
 from blm_ai_platform.auth_service.system_models import role_permission
 from blm_ai_platform.auth_service.permissions import lock_admin
 from blm_ai_platform.shared.authorization import capable, require_capability, require_resource, matches
@@ -158,13 +158,12 @@ async def check_resource(db, scope):
         resource.c.resource_type == scope["resource_type"], resource.c.resource_id == int(scope["resource_id"]),
         resource.c.environment == scope["environment"]))
     if not row:
-        raise AppError(404, "resource_unavailable", "资源未登记或已停用")
+        raise AppError(404, "resource_unavailable", "资源未配置或已停用")
 
 
 @router.get("/catalog", summary="固定能力、资源动作与本人有效授权来源")
 async def catalog(actor: CurrentAccount,db:Database):
-    tools=(await db.scalars(sa.text("SELECT DISTINCT name FROM fd_mcp_tool_version WHERE tenant_id=0 AND is_deleted=0"))).all()
-    permissions={**PERMISSIONS,**{"tool:"+name+":call":"调用工具："+name for name in tools}}
+    permissions = {**PERMISSIONS, **await tool_permissions(db)}
     boundaries=(await db.execute(sa.select(delegation.c.resources).where(active(delegation),delegation.c.status==1,
         delegation.c.admin_user_id==actor.id,delegation.c.valid_until>now()))).scalars().all()
     return dict(delegable_scopes=[scope for values in boundaries for scope in (values or [])],permissions=[dict(code=k,name=v) for k,v in permissions.items()], actions={k:sorted(v) for k,v in ACTIONS.items()},
@@ -186,7 +185,8 @@ async def resources(actor: CurrentAccount, db: Database, page: int = Query(1,ge=
 
 
 @router.get("/requests", summary="本人申请或有审批资格的待审记录")
-async def requests(actor: CurrentAccount, db: Database, page: int = Query(1,ge=1), pending: bool = False):
+async def requests(actor: CurrentAccount, db: Database, page: int = Query(1,ge=1), pending: bool = False,
+    target_user_id: Annotated[int | None, Query(ge=1, le=9223372036854775807)] = None):
     cond=[active(approval)]
     if pending:
         require_capability(actor,"admin:approval:decide")
@@ -196,6 +196,8 @@ async def requests(actor: CurrentAccount, db: Database, page: int = Query(1,ge=1
                 sa.or_(platform_user.c.id.in_(actor.management_user_ids),
                     platform_user.c.department_id.in_(actor.management_department_ids)))))
     else:cond.append(approval.c.requested_by==actor.id)
+    if target_user_id is not None:
+        cond.append(approval.c.target_user_id == target_user_id)
     rows=(await db.execute(sa.select(approval).where(*cond).order_by(approval.c.id.desc()).offset((page-1)*20).limit(20))).mappings().all()
     items=[]
     for r in rows:
@@ -218,15 +220,11 @@ async def apply(body: GrantRequest, actor: CurrentAccount, db: Database):
     if body.target_user_id!=actor.id:require_capability(actor,"admin:approval:decide")
     payload=body.payload
     registered=set(PERMISSIONS)
-    if body.kind in {"role_definition","delegation"}:
-        registered.update("tool:"+name+":call" for name in (await db.scalars(sa.text(
-            "SELECT DISTINCT name FROM fd_mcp_tool_version WHERE tenant_id=0 AND is_deleted=0"))).all())
+    if body.kind in {"permission", "role_definition", "delegation"}:
+        registered.update(await tool_permissions(db))
     if body.kind=="permission":
-        remote_code=payload.get("permission","")
-        remote_name=remote_code[5:-5] if isinstance(remote_code,str) and remote_code.startswith("tool:") and remote_code.endswith(":call") else ""
-        known_remote=await db.scalar(sa.text("SELECT id FROM fd_mcp_tool_version WHERE tenant_id=0 AND is_deleted=0 AND name=:n LIMIT 1"),dict(n=remote_name)) if remote_name else None
-        if set(payload)!={"permission"} or not isinstance(payload["permission"],str) or (payload["permission"] not in PERMISSIONS and not known_remote):
-            raise AppError(422,"invalid_permission","请选择已登记权限码")
+        if set(payload)!={"permission"} or not isinstance(payload["permission"],str) or payload["permission"] not in registered:
+            raise AppError(422,"invalid_permission","请选择已有权限码")
     elif body.kind=="resource":
         payload=checked_scope(payload);await check_resource(db,payload)
     elif body.kind=="roles":
@@ -413,10 +411,12 @@ async def revoke(kind:Literal["permission","resource","delegation","log_scope","
 
 
 @router.get("/logs", summary="限定管理范围的权限变更元数据")
-async def logs(actor:CurrentAccount,db:Database,page:int=Query(1,ge=1)):
+async def logs(actor:CurrentAccount,db:Database,page:int=Query(1,ge=1), action: Annotated[str, Query(max_length=128)] = ""):
     require_capability(actor,"log:metadata:read")
     cond=[active(permission_log)]
     if not actor.admin:cond.append(permission_log.c.create_user_id==actor.id)
+    if action.strip():
+        cond.append(permission_log.c.action.startswith(action.strip(), autoescape=True))
     rows=(await db.execute(sa.select(permission_log).where(*cond).order_by(permission_log.c.id.desc()).offset((page-1)*20).limit(20))).mappings().all()
     return {"items":[dict(id=str(r["id"]),action=r["action"],target_id=str(r["target_id"]),actor=r["create_user_name"],
         created_at=r["create_date"].isoformat()+"Z",details=r["details"]) for r in rows],
@@ -500,7 +500,7 @@ async def edit_application(app_id: int, body: ApplicationEdit, actor: CurrentAcc
     metadata = (await db.execute(sa.select(resource).where(
         application_resources(actor), resource.c.resource_id == app_id).with_for_update())).mappings().one_or_none()
     if not metadata:
-        raise AppError(404, "app_resource_missing", "当前环境没有登记此应用")
+        raise AppError(404, "app_resource_missing", "当前环境未配置此应用")
     config = {**(metadata["configuration"] or {}), "purpose": body.purpose}
     await db.execute(client_application.update().where(client_application.c.id == app_id).values(
         name=body.name, lock_version=body.version + 1))
@@ -561,7 +561,7 @@ async def register_mcp(body:McpRegistration,actor:CurrentAccount,db:Database):
     require_capability(actor,"mcp:edit")
     source=(await db.execute(sa.text("SELECT id,name,create_user_id FROM fd_mcp_server WHERE tenant_id=0 AND is_deleted=0 AND id=:i"),dict(i=body.server_id))).mappings().one_or_none()
     if not source or (source["create_user_id"]!=actor.id and not actor.admin):
-        raise AppError(403,"resource_registration_denied","只能登记本人创建或根管理员复核的服务")
+        raise AppError(403,"resource_registration_denied","只能为本人新增或根管理员复核的服务配置权限")
     existing=await db.scalar(sa.select(resource.c.id).where(active(resource),resource.c.resource_type=="mcp_server",
         resource.c.resource_id==body.server_id,resource.c.environment==actor.environment).with_for_update())
     if existing:return {"id":str(existing),"replayed":True}
@@ -607,7 +607,7 @@ async def register_agent(body: AgentRegistration, actor: CurrentAccount, db: Dat
     source = (await db.execute(sa.text("SELECT id,name,create_user_id FROM fd_agent "
         "WHERE tenant_id=0 AND is_deleted=0 AND id=:i FOR SHARE"), dict(i=int(body.agent_id)))).mappings().one_or_none()
     if not source or (source["create_user_id"] != actor.id and not actor.admin):
-        raise AppError(403, "resource_registration_denied", "只能登记本人创建或根管理员复核的Agent")
+        raise AppError(403, "resource_registration_denied", "只能为本人新增或根管理员复核的 Agent 配置权限")
     existing = await db.scalar(sa.select(resource.c.id).where(active(resource), resource.c.resource_type == "agent",
         resource.c.resource_id == source["id"], resource.c.environment == actor.environment).with_for_update())
     if existing:

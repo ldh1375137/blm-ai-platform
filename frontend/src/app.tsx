@@ -1,5 +1,6 @@
 import { LoaderCircle, WifiOff } from '@lucide/vue';
-import { defineComponent, nextTick, watch } from 'vue';
+import { computed, defineComponent, nextTick, provide, shallowRef, watch } from 'vue';
+import type { InjectionKey, ShallowRef } from 'vue';
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router';
 import { useAuth } from './auth';
 import { Brand } from './components/brand';
@@ -21,20 +22,28 @@ export const SessionGate = defineComponent(() => {
     };
 }, { name: 'SessionGate' });
 
+export const activeMenuTitle: InjectionKey<ShallowRef<{ path: string; name: string } | undefined>> = Symbol('activeMenuTitle');
+
 export const App = defineComponent(() => {
     const route = useRoute();
     const auth = useAuth();
-    watch(() => [route.path, auth.user?.admin] as const, async ([pathname]) => {
+    const menuTitle = shallowRef<{ path: string; name: string }>();
+    provide(activeMenuTitle, menuTitle);
+    const menuPath = computed(() => typeof route.meta.menuPath === 'string' ? route.meta.menuPath : route.path);
+    watch([menuPath, menuTitle], ([pathname, selected]) => {
         const titles: Record<string, string> = {
-            '/permissions':'权限中心','/connections':'业务连接','/client-applications':'应用接入','/': '工作台', '/login': '登录', '/models': '模型资源', '/tools': 'MCP 管理', '/chat': 'Chat 对话',
+            '/permissions':'权限中心','/connections':'业务连接','/client-applications':'应用接入','/': '工作台', '/login': '登录', '/models': '模型接入', '/tools': 'MCP 管理', '/chat': 'Chat 对话',
             '/accounts': '用户管理', '/security': '个人资料', '/services': '服务监控', '/skills': 'Skill配置', '/agents': 'Agent配置',
             '/skills/releases': '版本与发布', '/skills/audits': '操作日志', '/agents/tasks': '任务管理', '/agents/releases': '评测与发布',
             '/organization': '部门管理', '/roles': '角色管理', '/menus': '菜单管理', '/dictionaries': '字典管理', '/identity-audits': '操作审计',
             '/model-catalog': '内部模型', '/approvals': '使用审批', '/model-publishing': '模型发布',
             '/api-keys': '访问密钥', '/employee-keys': '员工密钥', '/usage': '用量记录', '/team-usage': '员工用量', '/invocation-settings': '成本趋势', '/budget-settings': '预算配置',
-            '/mcp/tools': '工具目录', '/mcp/servers': '服务登记', '/mcp/audits': '管理审计', '/mcp/calls': '调用记录',
+            '/mcp/tools': 'MCP 工具', '/mcp/servers': 'MCP 服务', '/mcp/audits': '管理审计', '/mcp/calls': '调用记录',
         };
-        document.title = `${titles[typeof route.meta.menuPath === 'string' ? route.meta.menuPath : pathname] ?? '页面未找到'} · BLM AI`;
+        const title = selected?.path === pathname ? selected.name : titles[pathname];
+        document.title = `${title ?? '页面未找到'} · BLM AI`;
+    }, { immediate: true });
+    watch(() => [route.path, auth.user?.admin] as const, async () => {
         await nextTick();
         document.getElementById('main-content')?.focus();
     }, { immediate: true, flush: 'post' });

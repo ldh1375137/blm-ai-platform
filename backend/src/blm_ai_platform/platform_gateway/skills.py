@@ -77,25 +77,25 @@ async def record_audit(db, request, actor, skill_id, action, details):
         request_id=get_request_context(request).request_id, details=details, **author(actor)))
 
 
-async def tool_options(request):
-    from blm_ai_platform.mcp_gateway.business_api import api_tools
-    return [dict(name=t.name,title=t.title or t.name) for t in api_tools(request.app.state.settings)]
+async def tool_options(request, db):
+    from blm_ai_platform.mcp_gateway.business_api import active_api_tools
+    return [dict(name=t.name,title=t.title or t.name) for t in await active_api_tools(db, request.app.state.settings)]
 
 
-async def check_tools(request, names):
+async def check_tools(request, db, names):
     # 空范围继承运行时目录，保存及发布不依赖MCP在线
     if not names:
         return
-    available = {item["name"] for item in await tool_options(request)}
+    available = {item["name"] for item in await tool_options(request, db)}
     if set(names) - available:
         raise AppError(409, "skill_tools_unavailable", "所选工具已不可用，请重新选择")
 
 
 @router.get("/options", summary="管理员读取可选只读工具和启用角色")
-async def options(actor: Employee, request: Request, include_tools: bool = True):
+async def options(actor: Employee, request: Request, db: Database, include_tools: bool = True):
     require_capability(actor, "skill:edit")
     roles = []
-    return dict(tools=await tool_options(request) if include_tools else [], roles=roles)
+    return dict(tools=await tool_options(request, db) if include_tools else [], roles=roles)
 
 
 @router.get("/available", summary="员工读取有权使用的已发布Skill")
@@ -135,7 +135,7 @@ async def available_detail(skill_id: PathId, actor: Employee, db: Database):
 @router.post("", summary="管理员创建Skill草稿", status_code=201)
 async def create(body: SkillInput, actor: Employee, db: Database, request: Request):
     require_capability(actor, "skill:edit")
-    await check_tools(request, body.tools)
+    await check_tools(request, db, body.tools)
     skill_id = identifier()
     await db.execute(skill.insert().values(id=skill_id, **body.model_dump(), **author(actor)))
     await record_audit(db, request, actor, skill_id, "skill:create", dict(
@@ -156,7 +156,7 @@ async def detail(skill_id: PathId, actor: Employee, db: Database):
 @router.put("/{skill_id}", summary="管理员修改草稿，不改变已发布内容")
 async def edit(skill_id: PathId, body: SkillEditInput, actor: Employee, db: Database, request: Request):
     require_capability(actor, "skill:edit")
-    await check_tools(request, body.tools)
+    await check_tools(request, db, body.tools)
     row = await require_skill(db, skill_id, version=body.version)
     if body.code != row["code"]:
         raise AppError(422, "skill_code_immutable", "Skill编码创建后不可修改")
@@ -173,7 +173,7 @@ async def edit(skill_id: PathId, body: SkillEditInput, actor: Employee, db: Data
 async def publish(skill_id: PathId, body: SkillVersionInput, actor: Employee, db: Database, request: Request):
     require_capability(actor, "skill:publish")
     row = await require_skill(db, skill_id, version=body.version)
-    await check_tools(request, row["tools"] or [])
+    await check_tools(request, db, row["tools"] or [])
     # 种子草稿和在线编辑遵循相同的内容约束
     content = SkillInput.model_validate({key: row[key] for key in SkillInput.model_fields})
     version_id, number = identifier(), row["version_number"] + 1

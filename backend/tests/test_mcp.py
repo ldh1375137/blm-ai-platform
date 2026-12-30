@@ -12,12 +12,18 @@ from uuid import uuid4
 
 import httpx
 from pydantic import SecretStr, ValidationError
+import sqlalchemy as sa
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from test_model_access import AccessMySQLFixture
 from blm_ai_platform.mcp_gateway import routes, transport
-from blm_ai_platform.mcp_gateway.schemas import CallInput, PublishInput, ServerInput, encoded, schema_check, validate_value
+from blm_ai_platform.mcp_gateway.business_api import active_api_tools
+from blm_ai_platform.mcp_gateway.models import builtin_catalog, builtin_tool_config
+from blm_ai_platform.mcp_gateway.schemas import CallInput, PublishInput, ServerDeleteInput, ServerInput, VersionInput, encoded, schema_check, validate_value
 from blm_ai_platform.platform_gateway import mcp as entry
 from blm_ai_platform.shared.app_factory import create_service_app
 from blm_ai_platform.shared.browser_auth import BrowserPrincipal
+from blm_ai_platform.shared.db.connection import create_mysql_engine
 from blm_ai_platform.shared.errors import AppError
 from blm_ai_platform.shared.settings import ServiceSettings
 from blm_ai_platform.shared.service_auth import issue_service_token
@@ -232,6 +238,117 @@ class TransportTests(IsolatedAsyncioTestCase):
         with patch.object(transport, "rpc", new=AsyncMock(return_value=(dict(tools=[SNAPSHOT, SNAPSHOT]), None))):
             with self.assertRaises(AppError):
                 await transport.discover(None, SOURCE, {})
+
+
+class DeletionTests(IsolatedAsyncioTestCase):
+    async def test_service_deletion_uses_complete_preview_and_commits_service_and_tools_together(self):
+        db = db_fixture(SOURCE)
+        db.execute.return_value.all.return_value = [SimpleNamespace(id=11, name="lookup", lock_version=0),
+            SimpleNamespace(id=12, name="lookup", lock_version=3)]
+        owner = actor(permissions=["mcp:edit"], resource_access=server_access("edit"))
+        preview = await routes.preview_server_deletion(10, owner, db)
+        self.assertEqual([item["id"] for item in preview["tools"]], ["11", "12"])
+        db.commit.assert_not_awaited()
+        body = ServerDeleteInput(version=preview["version"], tools_digest=preview["tools_digest"])
+        result = await routes.delete_server(10, body, owner, db, request_fixture())
+        self.assertEqual(result, {"status": "deleted", "deleted_tool_count": 2})
+        updates = [item.args[0] for item in db.execute.await_args_list if item.args[0].is_update]
+        self.assertEqual([stmt.table.name for stmt in updates], [routes.tool.name, routes.server.name])
+        self.assertTrue(all(stmt.compile().params["is_deleted"] == 1 for stmt in updates))
+        db.commit.assert_awaited_once()
+
+    async def test_service_deletion_refuses_stale_tool_list_and_foreign_service(self):
+        db = db_fixture(SOURCE)
+        db.execute.return_value.all.return_value = [SimpleNamespace(id=11, name="lookup", lock_version=0)]
+        owner = actor(permissions=["mcp:edit"], resource_access=server_access("edit"))
+        preview = await routes.preview_server_deletion(10, owner, db)
+        db.execute.return_value.all.return_value.append(SimpleNamespace(id=12, name="extra", lock_version=0))
+        body = ServerDeleteInput(version=preview["version"], tools_digest=preview["tools_digest"])
+        with self.assertRaisesRegex(AppError, "mcp_server_tools_changed"):
+            await routes.delete_server(10, body, owner, db, request_fixture())
+        with self.assertRaisesRegex(AppError, "resource_access_denied"):
+            await routes.preview_server_deletion(10, actor(permissions=["mcp:edit"], resource_access=server_access("edit", server_id="99")), db)
+        self.assertFalse(any(item.args[0].is_update for item in db.execute.await_args_list))
+        db.commit.assert_not_awaited()
+
+    async def test_tool_deletion_only_marks_selected_tool_version(self):
+        db = db_fixture(dict(id=11, server_id=10, lock_version=0))
+        owner = actor(permissions=["mcp:publish"], resource_access=server_access("publish"))
+        await routes.delete_tool(11, VersionInput(version=0), owner, db, request_fixture())
+        [update] = [item.args[0] for item in db.execute.await_args_list if item.args[0].is_update]
+        self.assertEqual(update.table.name, routes.tool.name)
+        self.assertEqual(update.compile().params["is_deleted"], 1)
+        self.assertIn(11, update.compile().params.values())
+        db.commit.assert_awaited_once()
+
+
+class McpDeletionMySQLTests(AccessMySQLFixture):
+    @classmethod
+    async def create_runtime_user(cls):
+        await super().create_runtime_user()
+        engine = create_mysql_engine(cls.root_settings.model_copy(update={"database": cls.database}))
+        try:
+            async with engine.begin() as db:
+                for table, grants in ((routes.server, "SELECT, UPDATE"), (routes.tool, "SELECT, UPDATE"),
+                    (routes.audit, "INSERT"), (builtin_catalog, "SELECT, UPDATE")):
+                    await db.execute(sa.text(f"GRANT {grants} ON `{cls.database}`.`{table.name}` TO '{cls.runtime_user}'@'localhost'"))
+        finally:
+            await engine.dispose()
+
+    async def asyncSetUp(self):
+        self.root_engine = create_mysql_engine(self.root_settings.model_copy(update={"database": self.database}))
+        self.engine = create_mysql_engine(self.root_settings.model_copy(update={"database": self.database,
+            "username": self.runtime_user, "password": self.runtime_password}))
+        self.addAsyncCleanup(self.root_engine.dispose)
+        self.addAsyncCleanup(self.engine.dispose)
+
+    async def test_service_cascade_updates_only_confirmed_service_and_preserves_audit(self):
+        async with self.root_engine.begin() as db:
+            await db.execute(routes.server.insert(), [dict(id=10, name="删除试验"), dict(id=20, name="独立服务")])
+            await db.execute(routes.tool.insert(), [dict(id=11, server_id=10, name="同名工具", snapshot_digest="a" * 64),
+                dict(id=12, server_id=10, name="同名工具", snapshot_digest="b" * 64),
+                dict(id=21, server_id=20, name="独立工具", snapshot_digest="c" * 64)])
+        owner = actor(permissions=["mcp:edit"], resource_access=server_access("edit"))
+        sessions = async_sessionmaker(self.engine)
+        async with sessions() as db:
+            preview = await routes.preview_server_deletion(10, owner, db)
+        self.assertEqual([item["id"] for item in preview["tools"]], ["11", "12"])
+        async with sessions() as db:
+            result = await routes.delete_server(10, ServerDeleteInput(version=preview["version"],
+                tools_digest=preview["tools_digest"]), owner, db, request_fixture())
+        self.assertEqual(result["deleted_tool_count"], 2)
+        async with self.root_engine.connect() as db:
+            self.assertEqual(dict((await db.execute(sa.select(routes.server.c.id, routes.server.c.is_deleted)
+                .where(routes.server.c.id.in_([10, 20])))).all()), {10: 1, 20: 0})
+            self.assertEqual(dict((await db.execute(sa.select(routes.tool.c.id, routes.tool.c.is_deleted)
+                .where(routes.tool.c.id.in_([11, 12, 21])))).all()), {11: 1, 12: 1, 21: 0})
+            details = await db.scalar(sa.select(routes.audit.c.details).where(routes.audit.c.target_id == 10,
+                routes.audit.c.action == "server:delete"))
+            self.assertEqual(details["tool_ids"], ["11", "12"])
+
+
+    async def test_database_catalog_change_and_builtin_deletions_are_visible_to_consumers(self):
+        async with self.root_engine.begin() as db:
+            await db.execute(builtin_tool_config.update().where(builtin_tool_config.c.name == "list_owners")
+                .values(definition=sa.func.json_set(builtin_tool_config.c.definition, "$.title", "数据库货主查询")))
+        admin = actor(admin=True, permissions=["mcp:edit", "mcp:publish"])
+        request = request_fixture()
+        sessions = async_sessionmaker(self.engine)
+        async with sessions() as db:
+            catalog = await active_api_tools(db, request.app.state.settings)
+            self.assertEqual(len(catalog), 13)
+            self.assertEqual(next(item.title for item in catalog if item.name == "list_owners"), "数据库货主查询")
+            await routes.delete_builtin_tool("ams", "list_owners", VersionInput(version=0), admin, db, request)
+        async with sessions() as db:
+            preview = await routes.preview_builtin_server_deletion("ams", admin, db, request)
+            self.assertEqual([item["id"] for item in preview["tools"]], ["list_warehouses"])
+            result = await routes.delete_builtin_server("ams", ServerDeleteInput(version=preview["version"],
+                tools_digest=preview["tools_digest"]), admin, db, request)
+            self.assertEqual(result["deleted_tool_count"], 1)
+        async with sessions() as db:
+            catalog = await active_api_tools(db, request.app.state.settings)
+            self.assertEqual(len(catalog), 11)
+            self.assertTrue(all(item.business_system != "AMS" for item in catalog))
 
 
 class LifecycleTests(IsolatedAsyncioTestCase):
@@ -463,10 +580,21 @@ class EntryTests(IsolatedAsyncioTestCase):
         for headers in [{}, {"X-Requested-With": "XMLHttpRequest", "Origin": "https://evil.test"}]:
             response = await self.http.post("/api/v1/mcp/servers", json={}, headers=headers)
             self.assertEqual(response.status_code, 403)
-        for path in ["other", "tools/1/delete", "servers/0/enable", "servers/1/enable/extra"]:
+        for path in ["other", "tools/1/purge", "servers/0/delete", "servers/1/enable/extra"]:
             response = await self.http.post("/api/v1/mcp/" + path, json={}, headers={"X-Requested-With": "XMLHttpRequest"})
             self.assertEqual(response.status_code, 404)
         self.assertEqual(self.forwarded, [])
+
+    async def test_delete_preview_and_confirm_are_forwarded_to_mcp(self):
+        preview = await self.http.get("/api/v1/mcp/servers/10/delete-preview")
+        self.assertEqual(preview.status_code, 200)
+        payload = dict(version=0, tools_digest="a" * 64)
+        response = await self.http.post("/api/v1/mcp/servers/10/delete", json=payload,
+            headers={"X-Requested-With": "XMLHttpRequest"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual([req.url.path for req in self.forwarded], ["/internal/v1/mcp/servers/10/delete-preview",
+            "/internal/v1/mcp/servers/10/delete"])
+        self.assertEqual(json.loads(self.forwarded[-1].content), payload)
 
     async def test_write_forwards_exact_json_once_and_rejects_oversize(self):
         body = dict(request_key=str(uuid4()), arguments=dict(query="fixture"))

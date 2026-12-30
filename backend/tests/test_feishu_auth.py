@@ -11,6 +11,7 @@ import httpx
 
 from test_system_management import MemorySessions
 from blm_ai_platform.auth_service import feishu, management, routes
+from blm_ai_platform.auth_service.models import auth_user_role, feishu_identity, local_credential, platform_user
 from blm_ai_platform.shared.app_factory import create_service_app
 from blm_ai_platform.shared.errors import AppError
 from blm_ai_platform.shared.settings import ServiceSettings
@@ -76,7 +77,7 @@ class FeishuAuthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.begin()).status_code, 503)
 
     async def test_local_lan_callback_is_used_in_authorization_url(self):
-        callback = "http://192.168.2.58:5137/api/v1/auth/feishu/callback"
+        callback = self.settings.feishu_redirect_uri
         self.app.state.settings = self.settings.model_copy(update={"environment": "local", "feishu_redirect_uri": callback})
         response = await self.begin()
         self.assertEqual(response.status_code, 200)
@@ -297,8 +298,11 @@ class FeishuProvisioningTests(unittest.IsolatedAsyncioTestCase):
             statements.append(statement)
             result = MagicMock()
             if statement.is_select:
-                row = employee if statement.get_final_froms()[0].name == "platform_user" else existing
-                result.mappings.return_value.one_or_none.return_value = row
+                source = statement.get_final_froms()[0]
+                if source is platform_user:
+                    result.mappings.return_value.one_or_none.return_value = employee
+                elif source is feishu_identity:
+                    result.mappings.return_value.one_or_none.return_value = existing
             return result
 
         session.execute.side_effect = execute
@@ -315,46 +319,46 @@ class FeishuProvisioningTests(unittest.IsolatedAsyncioTestCase):
         return session, statements, None
 
     def inserts(self, statements, table):
-        return [statement.compile().params for statement in statements if statement.is_insert and statement.table.name == table]
+        return [statement.compile().params for statement in statements if statement.is_insert and statement.table is table]
 
     async def test_first_login_provisions_employee_only_and_no_password(self):
         session, statements, failure = await self.provision()
         self.assertIsNone(failure)
-        self.assertEqual([row["role_id"] for row in self.inserts(statements, "auth_user_role")], [1])
-        self.assertEqual(self.inserts(statements, "platform_user")[0]["admin"], 0)
-        self.assertEqual(self.inserts(statements, "local_credential"), [])
+        self.assertEqual([row["role_id"] for row in self.inserts(statements, auth_user_role)], [1])
+        self.assertEqual(self.inserts(statements, platform_user)[0]["admin"], 0)
+        self.assertEqual(self.inserts(statements, local_credential), [])
         session.commit.assert_awaited_once()
 
     async def test_explicit_admin_is_granted_only_when_creating_identity(self):
         _, statements, failure = await self.provision(administrator="ou_fixture")
         self.assertIsNone(failure)
-        self.assertEqual([row["role_id"] for row in self.inserts(statements, "auth_user_role")], [1, 4])
-        self.assertEqual(self.inserts(statements, "platform_user")[0]["admin"], 1)
+        self.assertEqual([row["role_id"] for row in self.inserts(statements, auth_user_role)], [1, 4])
+        self.assertEqual(self.inserts(statements, platform_user)[0]["admin"], 1)
 
     async def test_other_employee_never_receives_bootstrap_admin(self):
         _, statements, _ = await self.provision(administrator="ou_someone_else")
-        self.assertEqual([row["role_id"] for row in self.inserts(statements, "auth_user_role")], [1])
+        self.assertEqual([row["role_id"] for row in self.inserts(statements, auth_user_role)], [1])
 
     async def test_existing_employee_keeps_roles_and_unchanged_sessions(self):
         _, statements, failure = await self.provision(administrator="ou_fixture",
             existing=dict(user_id=101, status=1, is_deleted=0), employee=dict(display_name="合成", department_id=0, status=1))
         self.assertIsNone(failure)
-        self.assertEqual(self.inserts(statements, "auth_user_role"), [])
-        self.assertFalse(any(statement.is_update and statement.table.name == "platform_user" for statement in statements))
+        self.assertEqual(self.inserts(statements, auth_user_role), [])
+        self.assertFalse(any(statement.is_update and statement.table is platform_user for statement in statements))
 
     async def test_department_change_increments_session_version_without_changing_roles(self):
         _, statements, failure = await self.provision(existing=dict(user_id=101, status=1, is_deleted=0),
             employee=dict(display_name="合成", department_id=20, status=1), departments=[("od_fixture", "合成部门")])
         self.assertIsNone(failure)
-        changes = [statement for statement in statements if statement.is_update and statement.table.name == "platform_user"]
+        changes = [statement for statement in statements if statement.is_update and statement.table is platform_user]
         self.assertEqual(changes[0].compile().params["department_id"], 10)
-        self.assertIn("session_version=(platform_user.session_version +", str(changes[0]))
-        self.assertEqual(self.inserts(statements, "auth_user_role"), [])
+        self.assertIn(f"session_version=({platform_user.name}.session_version +", str(changes[0]))
+        self.assertEqual(self.inserts(statements, auth_user_role), [])
 
     async def test_inactive_employee_is_disabled_before_login_rejected(self):
         session, statements, failure = await self.provision(inactive=True, existing=dict(user_id=101, status=1, is_deleted=0))
         self.assertEqual(failure.code, "feishu_employee_unavailable")
-        changes = [statement for statement in statements if statement.is_update and statement.table.name == "platform_user"]
+        changes = [statement for statement in statements if statement.is_update and statement.table is platform_user]
         self.assertEqual(changes[0].compile().params["status"], 0)
         session.commit.assert_awaited_once()
 
@@ -362,5 +366,5 @@ class FeishuProvisioningTests(unittest.IsolatedAsyncioTestCase):
         session, statements, failure = await self.provision(existing=dict(user_id=101, status=1, is_deleted=0),
             employee=dict(display_name="合成", department_id=0, status=2))
         self.assertEqual(failure.code, "feishu_employee_pending_sync")
-        self.assertFalse(any(statement.is_update and statement.table.name == "platform_user" for statement in statements))
+        self.assertFalse(any(statement.is_update and statement.table is platform_user for statement in statements))
         session.commit.assert_not_awaited()

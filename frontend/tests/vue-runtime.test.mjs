@@ -102,9 +102,11 @@ test('Agent formal task closure confirms and blocks while costs remain unknown',
         costs:[{attempt_id:'9931',status:1,currency:1,cost:'0',reserved:'1',tokens:0}]};
     agentCostPending=true;agentRequests.length=0;
     try {
-        await navigate('/agents/tasks','任务管理');await click('任务');
+        await navigate('/agents/tasks','任务管理');
+        await waitFor("[...document.querySelectorAll('tbody button')].some(button => button.textContent.trim() === '任务' && !button.disabled)");
+        await click('任务');
         await waitFor("document.querySelector('dialog')?.innerText.includes('9930')");
-        await click('查看进度');await waitFor("document.querySelector('dialog')?.innerText.includes('待核验，保留预占')");
+        await click('9930', 'document.querySelector("dialog tbody")');await waitFor("document.querySelector('dialog')?.innerText.includes('待核验，保留预占')");
         await click('关闭未知结果任务');
         assert.equal(agentRequests.filter(v=>v.path.endsWith('/reconcile')).length,0);
         await waitFor("[...document.querySelectorAll('dialog button')].some(v=>v.textContent.trim()==='确认关闭未知任务'&&!v.disabled)");
@@ -176,7 +178,7 @@ test('Agent sandbox retries one request, streams progress and confirms cancellat
         await waitFor("[...document.querySelectorAll('button')].some(v=>v.textContent.trim()==='沙箱任务')");
         await click('沙箱任务');
         await waitFor("document.querySelector('dialog').innerText.includes('暂无本人任务')");
-        await click('创建沙箱任务');
+        await click('新增', 'document.querySelector("dialog .page-actions")');
         await waitFor("document.querySelector('dialog select')?.value === '9910'");
         await fill('dialog textarea','浏览器合成沙箱输入');
         await click('提交沙箱任务');
@@ -219,7 +221,7 @@ test('Agent sandbox view permission does not expose task submission', async () =
         await waitFor("[...document.querySelectorAll('button')].some(v=>v.textContent.trim()==='沙箱任务')");
         await click('沙箱任务');
         await waitFor("document.querySelector('dialog').innerText.includes('暂无本人任务')");
-        assert.equal(await evaluate("[...document.querySelectorAll('dialog button')].some(v=>v.textContent.includes('创建沙箱任务'))"),false);
+        assert.equal(await evaluate("[...document.querySelectorAll('dialog button')].some(v=>v.textContent.trim()==='新增')"),false);
     } finally {
         for(const key of Object.keys(user)) if(!(key in previous))delete user[key];
         Object.assign(user,previous); menus.splice(menus.findIndex(v=>v.id==='9900'),1); agentSandboxEnabled=false;
@@ -234,15 +236,18 @@ test('Agent M1 creation retries registration without duplicating the draft', asy
     agentDraft = undefined; agentRequests.length = 0; agentRegistrationFailed = true;
     try {
         await navigate('/agents', 'Agent管理');
-        await click('创建Agent');
+        await click('新增', 'document.querySelector(".page-actions")');
+        await waitFor("!!document.querySelector('dialog input[name=code]')");
         await fill('dialog input[name=code]', 'browser-agent');
-        await fill('dialog input[name=name]', '浏览器合成Agent');
-        await click('创建并登记', 'document.querySelector("dialog")');
+        await fill('dialog input:not([name])', '浏览器合成Agent');
+        await evaluate("const select = document.querySelector('dialog select[required]'); select.value = '42'; select.dispatchEvent(new Event('change', { bubbles: true }));");
+        await click('保存', 'document.querySelector("dialog")');
         await waitFor("document.querySelector('dialog').innerText.includes('登记暂不可用')");
         assert.equal(agentRequests.filter(v=>v.path==='/api/v1/agents'&&v.method==='POST').length, 1);
+        assert.equal(agentRequests.find(v=>v.path==='/api/v1/agents'&&v.method==='POST').body.draft.model_product_id, '42');
         agentRegistrationFailed = false;
-        await click('重试登记', 'document.querySelector("dialog")');
-        await waitFor("!document.querySelector('dialog') && document.body.innerText.includes('Agent已创建并登记')");
+        await click('重试权限配置', 'document.querySelector("dialog")');
+        await waitFor("!document.querySelector('dialog') && document.body.innerText.includes('Agent已新增')");
         assert.equal(agentRequests.filter(v=>v.path==='/api/v1/agents'&&v.method==='POST').length, 1);
         assert.equal(agentRequests.filter(v=>v.path==='/api/v1/permissions/resources/agent').length, 2);
         assert.equal(await evaluate("!!document.querySelector('tbody') && ![...document.querySelectorAll('tbody button')].some(v=>v.textContent.includes('编辑'))"), true);
@@ -270,7 +275,7 @@ test('Agent menus separate configuration, tasks and release actions', async () =
         await evaluate("document.querySelector('.app-menu a[href=\"/agents/tasks\"]').click()");
         await waitFor("location.pathname==='/agents/tasks' && document.body.innerText.includes('菜单拆分Agent')");
         assert.ok((await buttons()).includes('沙箱审批'));assert.ok((await buttons()).includes('任务'));
-        assert.ok(!(await buttons()).includes('创建Agent'));assert.ok(!(await buttons()).includes('生成候选'));
+        assert.ok(!(await buttons()).includes('新增'));assert.ok(!(await buttons()).includes('生成候选'));
         await navigate('/agents/releases','评测与发布');await waitFor("document.body.innerText.includes('菜单拆分Agent')");
         assert.ok((await buttons()).includes('评测与发布'));assert.ok(!(await buttons()).includes('沙箱任务'));
         const loadedAt=await evaluate('performance.timeOrigin');
@@ -346,6 +351,7 @@ before(async () => {
                         status = 201; agentDraft = {id:'9901', ...body, status:0, lock_version:0, updated_at:'2026-12-28T06:00:00Z'};
                         data = {id:'9901', lock_version:0, registration_required:true};
                     } else if (path === '/api/v1/agents') data = {items:agentDraft ? [agentDraft] : [], total:agentDraft ? 1 : 0,sandbox_enabled:agentSandboxEnabled};
+                    else if(path==='/api/v1/agents/options') data={models:[{id:'42',name:'合成模型'}],skills:[],tools:[]};
                     else if(path==='/api/v1/agents/9901') data=agentDraft;
                     else if(path==='/api/v1/agents/9901/actions') data={items:agentActions};
                     else if(path==='/api/v1/agents/9901/eval-suites/current') data=agentSuite??null;
@@ -729,7 +735,7 @@ test('Role form initializes and resets native checkbox and select defaults', asy
 test('Menu type reactivity serializes a number and removes the directory route field', async () => {
     await navigate('/menus', '菜单管理');
     await waitFor('!!document.querySelector(".ui-table tbody tr")');
-    await click('新增', 'document.querySelector(".system-table-toolbar")');
+    await click('新增', 'document.querySelector(".page-actions")');
     await waitFor('!!document.querySelector("dialog[open]")');
     await fill('dialog [name=name]', '测试目录');
     await evaluate('(() => { const select = [...document.querySelectorAll("dialog select")].find(el => !el.name); select.value = "1"; select.dispatchEvent(new Event("change", { bubbles: true })); })()');
@@ -791,9 +797,19 @@ test('Approval page defaults to all application statuses', async () => {
     menus.push({ id: '203', parent_id: '20', path: '/approvals', name: '使用审批', kind: 2, icon: 'menu', visible: 1, status: 1 });
     businessRequests.length = 0;
     await navigate('/approvals', '使用审批');
-    await waitFor("!!document.querySelector('#application-status')");
-    assert.equal(await evaluate("document.querySelector('#application-status').value"), '');
+    await waitFor("!!document.querySelector('.system-filter-bar select')");
+    assert.equal(await evaluate("document.querySelector('.system-filter-bar select').value"), '');
     assert.ok(businessRequests.some(item => item.path === '/api/v1/admin/model-applications' && new URLSearchParams(item.search).get('status') === ''));
+    await waitFor("document.title === '使用审批 · BLM AI'");
+    await fill('.system-filter-bar input', 'deepseek');
+    businessRequests.length = 0;
+    await click('查询', 'document.querySelector(".system-filter-actions")');
+    assert.ok(businessRequests.some(item => item.path === '/api/v1/admin/model-applications' && new URLSearchParams(item.search).get('model_code') === 'deepseek'));
+    await waitFor("!document.querySelector('.system-filter-actions button[type=reset]').disabled");
+    businessRequests.length = 0;
+    await click('重置', 'document.querySelector(".system-filter-actions")');
+    assert.equal(await evaluate("document.querySelector('.system-filter-bar input').value"), '');
+    assert.ok(businessRequests.some(item => item.path === '/api/v1/admin/model-applications' && new URLSearchParams(item.search).get('model_code') === ''));
 });
 
 test('Only the current menu group expands after navigation', async () => {
@@ -1037,7 +1053,7 @@ test('Chat creates directly, sends with Enter, escapes HTML and refreshes withou
     menus.push({ id: '105', parent_id: '10', path: '/chat', name: 'Chat 对话', kind: 2, icon: 'menu', visible: 1, status: 1 });
     chatRequests.length = 0;
     await navigate('/chat', '今天有什么可以帮你');
-    await click('新建对话');
+    await click('新增', 'document.querySelector(".chat-history")');
     await waitFor("location.pathname === '/chat/901' && !!document.querySelector('.chat-composer textarea')");
     assert.equal(await evaluate("!!document.querySelector('dialog[open]')"), false);
     await waitFor("document.querySelector('#chat-model')?.value === 'fixture-chat'");
@@ -1177,8 +1193,8 @@ test('Chat stop requires confirmation and deletion removes the conversation thro
 test('Publishing submits independent approved backup prices and resets backup on the next model', async () => {
     menus.push({ id: '202', parent_id: '20', path: '/model-publishing', name: '模型发布', kind: 2, icon: 'menu', visible: 1, status: 1 });
     await navigate('/model-publishing', '模型发布');
-    await waitFor("[...document.querySelectorAll('button')].some(el => el.textContent.trim() === '发布逻辑模型' && !el.disabled)");
-    await click('发布逻辑模型');
+    await waitFor("[...document.querySelectorAll('button')].some(el => el.textContent.trim() === '新增' && !el.disabled)");
+    await click('新增');
     await waitFor("!!document.querySelector('dialog[open]')");
     await fill('input[name=code]', 'fixture-backup');
     await fill('input[name=name]', '合成主备模型');
@@ -1195,8 +1211,8 @@ test('Publishing submits independent approved backup prices and resets backup on
     assert.deepEqual(submitted.fallback, { resource_id: '802', price: { currency: 'USD', input_per_million: '3',
         output_per_million: '5', max_output_tokens: 8, source: '' } });
     assert.equal(submitted.price.max_output_tokens, 16);
-    await waitFor("[...document.querySelectorAll('button')].some(el => el.textContent.trim() === '发布逻辑模型' && !el.disabled)");
-    await click('发布逻辑模型');
+    await waitFor("[...document.querySelectorAll('button')].some(el => el.textContent.trim() === '新增' && !el.disabled)");
+    await click('新增');
     await waitFor("!!document.querySelector('dialog[open]')");
     assert.equal(await evaluate("document.querySelector('dialog input[type=checkbox]').checked"), false);
     assert.equal(await evaluate("!!document.querySelector('[name=fallback_resource]')"), false);
@@ -1209,13 +1225,13 @@ test('MCP registration discovery and reviewed ACL publish stay in independent di
         menus.push({ id: String(index), parent_id: '20', path: '/mcp/' + section, name, kind: 2, icon: 'menu', visible: 1, status: 1 });
     }
     await navigate('/mcp/servers', 'MCP 服务');
-    await click('登记服务');
+    await click('新增', 'document.querySelector(".page-actions")');
     await waitFor('!!document.querySelector("dialog[open]")');
     const fields = ['合成MCP服务', '测试负责人', 'https://mcp.test/rpc', 'fixture-ref'];
     for (let index = 0; index < fields.length; index++) {
         await evaluate(`(() => { const input = document.querySelectorAll('dialog input')[${index}]; input.value = ${JSON.stringify(fields[index])}; input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     }
-    await click('保存登记');
+    await click('保存', 'document.querySelector("dialog")');
     await waitFor('!document.querySelector("dialog[open]") && document.body.innerText.includes("合成MCP服务")');
     assert.deepEqual(mcpRequests.find(item => item.method === 'POST').body, { name: fields[0], owner: fields[1], endpoint: fields[2], credential_ref: fields[3], environment: 1 });
     await click('启用'); await click('确认');
@@ -1225,7 +1241,7 @@ test('MCP registration discovery and reviewed ACL publish stay in independent di
     await navigate('/mcp/tools', 'MCP 工具');
     await waitFor('document.body.innerText.includes("search_public")');
     assert.equal(await evaluate('[...document.querySelectorAll("button")].find(el => el.textContent.trim() === "调用").disabled'), true);
-    await click('契约详情');
+    await click('search_public', 'document.querySelector("tbody")');
     await waitFor('document.querySelector("dialog")?.innerText.includes("additionalProperties")');
     await evaluate('document.querySelector("dialog button[aria-label=关闭弹窗]").click()');
     await click('发布版本');
@@ -1285,9 +1301,9 @@ test('Skill acceptance: compact edit, permission entry, publish, logs and respon
     if (!menus.some(item => item.id === '106')) menus.push({ id: '106', parent_id: '90', path: '/skills', name: 'Skill配置', kind: 2, icon: 'menu', visible: 1, status: 1 });
     menus.push({id:'901',parent_id:'90',path:'/skills/releases',name:'版本与发布',kind:2,icon:'clipboard',visible:1,status:1},
         {id:'902',parent_id:'90',path:'/skills/audits',name:'操作日志',kind:2,icon:'audit',visible:1,status:1});
-    await navigate('/skills', '创建Skill');
+    await navigate('/skills', '新增');
     assert.equal(await evaluate('document.title'), 'Skill配置 · BLM AI');
-    await click('创建Skill');
+    await click('新增');
     await waitFor("!!document.querySelector('#skill-form input:not([disabled])')");
     assert.equal(await evaluate("document.querySelector('.skill-advanced').open"), false);
     for (const [index, value] of ['验收查询', 'acceptance-skill', '合成数据查询'].entries()) {
@@ -1351,10 +1367,10 @@ test('Skill acceptance: employee published view and Chat composer preserve versi
     user.admin = false;
     const management=user.permissions;user.permissions=management.filter(v=>!v.startsWith('skill:'));
     await navigate('/skills', '验收查询');
-    assert.equal(await evaluate("[...document.querySelectorAll('button')].some(item => item.textContent.trim() === '创建Skill')"), false);
+    assert.equal(await evaluate("[...document.querySelectorAll('button')].some(item => item.textContent.trim() === '新增')"), false);
     user.admin = true;user.permissions=management;
     await navigate('/chat', '今天有什么可以帮你');
-    await click('新建对话');
+    await click('新增', 'document.querySelector(".chat-history")');
     await waitFor("location.pathname === '/chat/901' && document.querySelector('#chat-content:not([disabled])') && document.querySelector('#chat-model')?.value === 'fixture-chat'");
     await waitFor("!!document.querySelector('#chat-skill option[value=\"801\"]')");
     await evaluate("const select = document.querySelector('#chat-skill'); select.value = '801'; select.dispatchEvent(new Event('change', { bubbles: true }));");
@@ -1382,8 +1398,9 @@ test('Management acceptance: role actions, explicit filters, reset and modal at 
     for (const width of [1440, 390]) {
         await command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
         await navigate('/roles', '测试角色');
-        await waitFor("!document.querySelector('.system-filter-bar > button').disabled");
-        assert.equal(await evaluate("document.querySelector('.system-filter-bar').firstElementChild.textContent.trim()"), '新增角色');
+        await waitFor("document.querySelector('.page-actions button')?.disabled === false");
+        assert.equal(await evaluate("document.querySelector('.page-actions').firstElementChild.textContent.trim()"), '新增');
+        assert.equal(await evaluate("document.querySelector('.page-actions').getBoundingClientRect().bottom <= document.querySelector('.system-filter-bar').getBoundingClientRect().top"), true);
         assert.equal(await evaluate("(() => { const form = document.querySelector('.system-filter-bar'); const a = form.firstElementChild.getBoundingClientRect(); const q = form.querySelector('.system-filter-actions').getBoundingClientRect(); return a.x < q.x || a.y < q.y; })()"), true);
         assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true);
         assert.equal(await evaluate("document.querySelector('h1').classList.contains('sr-only')"), true);
@@ -1407,7 +1424,7 @@ test('Management acceptance: role actions, explicit filters, reset and modal at 
         await click('查询');
         await waitFor("document.querySelector('tbody').innerText.includes('暂无数据')");
         await click('重置');
-        await click('新增角色');
+        await click('新增', 'document.querySelector(".page-actions")');
         await waitFor("!!document.querySelector('dialog[open] input[name=name]')");
         assert.equal(await evaluate("(() => { const r = document.querySelector('dialog').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; })()"), true);
         await click('关闭', 'document.querySelector("dialog")');
@@ -1421,10 +1438,10 @@ test('Management acceptance: dictionary create stays left and opens a dismissibl
     for (const width of [1440, 390]) {
         await command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
         await navigate('/dictionaries', '字典类型');
-        assert.equal(await evaluate("document.querySelector('.system-type-heading').firstElementChild.textContent.trim()"), '新建');
+        assert.equal(await evaluate("document.querySelector('.system-type-heading').firstElementChild.textContent.trim()"), '新增');
         assert.equal(await evaluate("(() => { const row = document.querySelector('.system-type-heading'); return row.querySelector('button').getBoundingClientRect().x < row.querySelector('h2').getBoundingClientRect().x; })()"), true);
         assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true);
-        await click('新建', 'document.querySelector(".system-type-heading")');
+        await click('新增', 'document.querySelector(".system-type-heading")');
         await waitFor("!!document.querySelector('dialog[open] input[name=code]')");
         await click('关闭', 'document.querySelector("dialog")');
         await waitFor("!document.querySelector('dialog[open]')");

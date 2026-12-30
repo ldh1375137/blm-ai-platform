@@ -11,6 +11,18 @@ export const Button = defineComponent((props: ButtonHTMLAttributes & {
     {props.busy && <LoaderCircle size={16} class="animate-spin" aria-hidden="true" />}{slots.default?.()}
 </button>, { name: 'Button', inheritAttrs: false, props: ['variant', 'busy', 'disabled'] });
 
+export const DetailLink = defineComponent((props: ButtonHTMLAttributes, { slots }) => () =>
+    <button type="button" class="cursor-pointer text-brand no-underline disabled:cursor-default disabled:text-muted"
+        aria-haspopup="dialog" disabled={props.disabled}>{slots.default?.()}</button>,
+{ name: 'DetailLink', props: ['disabled'] });
+
+export const FilterActions = defineComponent((props: { disabled?: boolean }) => () =>
+    <div class="system-filter-actions">
+        <Button type="submit" disabled={props.disabled}>查询</Button>
+        <Button type="reset" variant="secondary" disabled={props.disabled}>重置</Button>
+    </div>,
+{ name: 'FilterActions', props: ['disabled'] });
+
 type FieldProps = InputHTMLAttributes & { label: string; hint?: string; defaultValue?: string | number };
 
 export const Field = defineComponent((props: FieldProps, { attrs }) => {

@@ -139,7 +139,7 @@ async def main():
     try:
         # 在认领前核对新结构，避免旧库任务被错误标记为执行失败。
         async with store.sessions() as db:
-            if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {"20261228_0031", "20261228_0032", "20261229_0033"}:
+            if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {"20261228_0031", "20261228_0032", "20261229_0033", "20261230_0034", "20261230_0035"}:
                 raise AppError(503, "agent_checkpoint_migration_required", "检查点需先完成0031迁移")
         while not stop.is_set():
             await store.reconcile()

@@ -134,3 +134,10 @@ GRANT UPDATE ON `blm_ai_platform`.`fn_model_usage_attempt` TO 'blmai_platform'@'
 GRANT SELECT ON `blm_ai_platform`.`od_virtual_key_command` TO 'blmai_platform'@'localhost';
 GRANT INSERT ON `blm_ai_platform`.`od_virtual_key_command` TO 'blmai_platform'@'localhost';
 GRANT UPDATE (`name`) ON `blm_ai_platform`.`sys_role` TO 'blmai_auth'@'localhost';
+
+-- Built-in business tool definitions
+GRANT SELECT ON `blm_ai_platform`.`fd_mcp_builtin_catalog` TO 'blmai_platform'@'localhost';
+GRANT SELECT, UPDATE ON `blm_ai_platform`.`fd_mcp_builtin_catalog` TO 'blmai_mcp'@'localhost';
+GRANT SELECT ON `blm_ai_platform`.`fd_mcp_builtin_tool_config` TO 'blmai_platform'@'localhost';
+GRANT SELECT ON `blm_ai_platform`.`fd_mcp_builtin_tool_config` TO 'blmai_mcp'@'localhost';
+GRANT SELECT ON `blm_ai_platform`.`fd_mcp_builtin_tool_config` TO 'blmai_auth'@'localhost';

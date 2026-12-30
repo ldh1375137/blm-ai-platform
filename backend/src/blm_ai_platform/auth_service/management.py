@@ -244,11 +244,16 @@ async def list_roles(account: CurrentAccount, session: Database) -> list[RoleRec
 async def list_audits(
     account: CurrentAccount, session: Database,
     page: Annotated[int, Query(ge=1, le=100000)] = 1,
+    action: Annotated[str, Query(max_length=128)] = "",
+    request_id: Annotated[str, Query(max_length=100)] = "",
 ) -> list[AuditRecord]:
     require_permission(account, "audit:read")
-    rows = (await session.execute(sa.select(auth_audit).where(
-        auth_audit.c.tenant_id == 0, auth_audit.c.is_deleted == 0,
-    ).order_by(auth_audit.c.create_date.desc(), auth_audit.c.id.desc()).offset((page - 1) * 20).limit(20))).mappings().all()
+    conditions = [auth_audit.c.tenant_id == 0, auth_audit.c.is_deleted == 0]
+    if action.strip():
+        conditions.append(auth_audit.c.action == action.strip())
+    if request_id.strip():
+        conditions.append(auth_audit.c.request_id == request_id.strip())
+    rows = (await session.execute(sa.select(auth_audit).where(*conditions).order_by(auth_audit.c.create_date.desc(), auth_audit.c.id.desc()).offset((page - 1) * 20).limit(20))).mappings().all()
     actor_ids = {row["create_user_id"] for row in rows}
     actors = (await session.execute(sa.select(platform_user.c.id, platform_user.c.display_name).where(
         platform_user.c.tenant_id == 0, platform_user.c.id.in_(actor_ids)))).all() if actor_ids else []

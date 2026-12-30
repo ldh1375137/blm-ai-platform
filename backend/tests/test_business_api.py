@@ -37,12 +37,12 @@ class BusinessApiTests(IsolatedAsyncioTestCase):
                 {"page": 2} if arguments is None else arguments,
                 self.scope if scope is None else scope, SecretStr("Bearer synthetic"))
 
-    async def test_twelve_configured_tools_use_expected_systems(self):
+    async def test_seeded_business_tools_use_expected_systems(self):
         self.assertEqual({name: tool.business_system for name, tool in self.tools.items()},
             dict(list_warehouses="AMS", list_owners="AMS", outbound_progress="WMS", oms_query_products="OMS",
                 wms_inbound_progress="WMS", wms_query_stock="WMS", wms_query_stock_movements="WMS",
                 wms_query_exceptions="WMS", wms_query_work_orders="WMS", oms_inbound_progress="OMS",
-                oms_outbound_progress="OMS", oms_query_stock="OMS"))
+                oms_outbound_progress="OMS", oms_query_stock="OMS", wms_query_returns="WMS"))
         self.assertTrue(all(tool.readonly_confirmed for tool in self.tools.values()))
 
     async def test_owner_api_pagination_and_field_allowlist_replace_direct_sql(self):
@@ -146,19 +146,19 @@ class BusinessApiTests(IsolatedAsyncioTestCase):
         request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=self.settings)))
         for system, names in (("ams", {"list_owners", "list_warehouses"}),
                 ("wms", {"outbound_progress", "wms_inbound_progress", "wms_query_stock",
-                    "wms_query_stock_movements", "wms_query_exceptions", "wms_query_work_orders"}),
+                    "wms_query_stock_movements", "wms_query_exceptions", "wms_query_work_orders", "wms_query_returns"}),
                 ("oms", {"oms_query_products", "oms_inbound_progress", "oms_outbound_progress", "oms_query_stock"})):
             result = await business.business_rpc(business.BusinessRpcInput(jsonrpc="2.0", id=1, method="tools/list"),
                 BrowserPrincipal(id="201", username="fixture", display_name="fixture", admin=False, permissions=["tool:*", "credential:use"],
                     resource_access=[dict(resource_type="connector", resource_id=str(value), action="use_credential", environment=1) for value in (1,2,3)]),
-                None, request, system)
+                SimpleNamespace(scalar=AsyncMock(return_value="20261229_0033")), request, system)
             self.assertEqual({tool["name"] for tool in result["result"]["tools"]}, names)
 
     async def test_mcp_cross_system_call_cannot_reach_binding_or_business_api(self):
         request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=self.settings)))
         with patch.object(business, "effective_scope", new=AsyncMock()) as scope:
             result = await business.business_rpc(business.BusinessRpcInput(jsonrpc="2.0", id=1,
-                method="tools/call", params=dict(name="list_owners", arguments={})), None, None, request, "oms")
+                method="tools/call", params=dict(name="list_owners", arguments={})), None, SimpleNamespace(scalar=AsyncMock(return_value="20261229_0033")), request, "oms")
         self.assertEqual(result["error"]["code"], -32602)
         scope.assert_not_awaited()
 
@@ -167,7 +167,7 @@ class BusinessApiTests(IsolatedAsyncioTestCase):
         actor = BrowserPrincipal(id="201", username="fixture", display_name="fixture", admin=True,
             permissions=["tool:outbound_progress:call", "credential:use"], resource_access=[
                 dict(resource_type="connector", resource_id="2", action="use_credential", environment=1)])
-        db = SimpleNamespace(commit=AsyncMock())
+        db = SimpleNamespace(commit=AsyncMock(), scalar=AsyncMock(return_value="20261229_0033"))
         with patch.object(business, "effective_scope", new=AsyncMock(return_value=self.scope)), \
                 patch.object(business, "authorized_token", new=AsyncMock(side_effect=AppError(
                     403, "business_authorization_required", "授权已过期"))), \

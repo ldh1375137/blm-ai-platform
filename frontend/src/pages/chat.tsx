@@ -401,7 +401,7 @@ export const ChatPage = defineComponent(() => {
             {historyOpen.value && <button type="button" class="chat-history-backdrop" aria-label="关闭历史会话" onClick={() => historyOpen.value = false} />}
             <aside class="chat-history" aria-label="会话侧栏">
                 <div class="chat-history-heading"><h1>Chat 对话</h1><button type="button" class="chat-icon chat-mobile-history" aria-label="关闭历史会话" onClick={() => historyOpen.value = false}><X size={18} /></button></div>
-                <Button class="chat-new" variant="secondary" busy={modalBusy.value && !dialog.value} disabled={pending.value || modalBusy.value} onClick={() => void createConversation()}><Plus size={16} />新建对话</Button>
+                <Button class="chat-new" variant="secondary" busy={modalBusy.value && !dialog.value} disabled={pending.value || modalBusy.value} onClick={() => void createConversation()}><Plus size={16} />新增</Button>
                 <div class="chat-history-label"><span>历史会话</span></div>
                 <ErrorNotice error={listError.value} />
                 <nav aria-label="历史会话" class="chat-history-list">
@@ -431,7 +431,7 @@ export const ChatPage = defineComponent(() => {
                     <ErrorNotice error={skillError.value} />
                     {uncertain.value && uncertain.value.conversationId !== selectedId.value && <p role="alert">有一轮提交结果尚未确认，请先 <RouterLink to={`/chat/${uncertain.value.conversationId}`} class="text-brand">返回原会话恢复提交</RouterLink>。</p>}
                 </div>
-                {!selectedId.value ? <div class="chat-empty"><div class="chat-empty-mark"><Sparkles size={28} /></div><h2>今天有什么可以帮你？</h2><p>{selectedSkill.value ? `已选择Skill：${selectedSkill.value.name} · v${selectedSkill.value.version}，新建对话后使用。` : '开始新对话，或继续历史会话。'}</p><Button busy={modalBusy.value} disabled={pending.value} onClick={() => void createConversation()}><Plus size={16} />新建对话</Button></div>
+                {!selectedId.value ? <div class="chat-empty"><div class="chat-empty-mark"><Sparkles size={28} /></div><h2>今天有什么可以帮你？</h2><p>{selectedSkill.value ? `已选择Skill：${selectedSkill.value.name} · v${selectedSkill.value.version}，新增对话后使用。` : '请从会话列表新增对话，或继续历史会话。'}</p></div>
                 : !detail.value ? <div class="chat-empty"><p>{loading.value ? '正在读取会话…' : '会话读取失败，请重新打开页面或返回历史列表。'}</p>{!loading.value && <Button variant="secondary" onClick={() => void refresh()}>重试读取</Button>}</div> : <>
                     <div ref={messagesBox} role="log" aria-label="对话消息" aria-live="off" class="chat-messages">
                         <div class="chat-reading-column">

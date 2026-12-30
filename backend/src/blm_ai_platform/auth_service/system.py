@@ -13,7 +13,7 @@ from blm_ai_platform.auth_service.management import PathId, VersionInput, requir
 from blm_ai_platform.auth_service.models import auth_role, auth_user_role, feishu_identity, local_credential, platform_user
 from blm_ai_platform.auth_service.permissions import audit_change, lock_admin, modification
 from blm_ai_platform.auth_service.routes import CurrentAccount, Database
-from blm_ai_platform.auth_service.system_catalog import ADMIN_ONLY, ICONS, PERMISSIONS, ROUTES, WELCOME_ENTRY_MENUS
+from blm_ai_platform.auth_service.system_catalog import ADMIN_ONLY, ICONS, PERMISSIONS, ROUTES, WELCOME_ENTRY_MENUS, tool_permissions
 from blm_ai_platform.auth_service.system_models import dict_item, dict_type, role_menu, role_permission, system_menu
 from blm_ai_platform.shared.browser_auth import protect_browser_request
 from blm_ai_platform.shared.errors import AppError
@@ -123,8 +123,7 @@ async def dict_writer(session, account):
 async def catalog(account: CurrentAccount, session: Database):
     if not capable(account,"system:menu:manage") and not capable(account,"system:role:manage"):
         raise AppError(403,"permission_denied","没有配置目录查看能力")
-    known={**PERMISSIONS,**{"tool:"+name+":call":"调用工具："+name for name in (await session.scalars(sa.text(
-        "SELECT DISTINCT name FROM fd_mcp_tool_version WHERE tenant_id=0 AND is_deleted=0"))).all()}}
+    known = {**PERMISSIONS, **await tool_permissions(session)}
     return {"routes": ROUTES, "icons": ICONS,
             "permissions": [{"code": code, "name": name, "admin_only": code in ADMIN_ONLY} for code, name in known.items()]}
 
@@ -215,9 +214,7 @@ async def roles(account: CurrentAccount, session: Database):
 async def save_role(body, account, session, object_id=None):
     require_permission(account, "system:role:manage")
     await lock_admin(session, account)
-    known=set(PERMISSIONS)
-    known.update("tool:"+name+":call" for name in (await session.scalars(sa.text(
-        "SELECT DISTINCT name FROM fd_mcp_tool_version WHERE tenant_id=0 AND is_deleted=0"))).all())
+    known = PERMISSIONS.keys() | (await tool_permissions(session)).keys()
     if len(set(body.permissions)) != len(body.permissions) or set(body.permissions)-known:
         raise AppError(422, "invalid_permission", "权限码不存在或重复")
     if object_id != 4 and "*" in body.permissions:

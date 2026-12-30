@@ -1,7 +1,7 @@
 import { defineComponent, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import { useAuth } from '../auth';
 import { AccessPagination, shanghaiTime } from '../components/model-access';
-import { Badge, Button, ErrorNotice } from '../components/ui';
+import { Badge, Button, DetailLink, ErrorNotice, FilterActions } from '../components/ui';
 import { agentRead, agentSave, can, canResource } from '../lib/api';
 import { requestKey } from '../lib/request-key';
 
@@ -134,17 +134,16 @@ export const AgentRuns = defineComponent((props:{agentId:string;onBusy:(busy:boo
         <p class="text-muted">{props.formal?'正式任务固定当前发布版本，模型用量计入本人预算，业务工具只读。':'沙箱仅验证任务执行与恢复，不调用模型或业务工具。'}关闭弹窗不会取消任务。</p>
         <ErrorNotice error={error.value}/>
         {mode.value==='list'?<>
-            <form class="system-filter-bar" onSubmit={event=>{event.preventDefault();page.value=1;void list();}}>
+            {runnable()&&<div class="page-actions flex"><Button disabled={loading.value} onClick={()=>void create()}>新增</Button></div>}
+            <form class="system-filter-bar" onReset={event=>{event.preventDefault();status.value='';page.value=1;void list();}} onSubmit={event=>{event.preventDefault();page.value=1;void list();}}>
                 {!props.formal&&<label>任务状态<select class="ui-select" value={status.value} onChange={event=>status.value=(event.currentTarget as HTMLSelectElement).value}>
                     <option value="">全部</option>{['queued','running','succeeded','failed','cancelled'].map((name,index)=><option key={name} value={String(index+1)}>{states[name]}</option>)}
                 </select></label>}
-                <Button type="submit" variant="secondary" disabled={loading.value}>查询</Button>
-                {runnable()&&<Button type="button" disabled={loading.value} onClick={()=>void create()}>{props.formal?'创建Agent任务':'创建沙箱任务'}</Button>}
+                <FilterActions disabled={loading.value}/>
             </form>
-            <div class="table-scroll"><table class="ui-table"><thead><tr><th>序号</th><th>任务ID</th><th>创建时间</th><th>状态</th><th>操作</th></tr></thead>
-                <tbody>{items.value.map((run,index)=><tr key={run.id}><td class="table-index">{(page.value-1)*20+index+1}</td><td>{run.id}</td><td>{shanghaiTime(run.created_at)}</td>
-                    <td class="table-status"><Badge>{run.cancel_requested&&active(run)?'取消处理中':states[run.status]}</Badge></td>
-                    <td class="table-action"><Button variant="ghost" onClick={()=>void show(run.id)}>查看进度</Button></td></tr>)}</tbody></table></div>
+            <div class="table-scroll"><table class="ui-table"><thead><tr><th>序号</th><th>任务ID</th><th>创建时间</th><th>状态</th></tr></thead>
+                <tbody>{items.value.map((run,index)=><tr key={run.id}><td class="table-index">{(page.value-1)*20+index+1}</td><td><DetailLink onClick={()=>void show(run.id)}>{run.id}</DetailLink></td><td>{shanghaiTime(run.created_at)}</td>
+                    <td class="table-status"><Badge>{run.cancel_requested&&active(run)?'取消处理中':states[run.status]}</Badge></td></tr>)}</tbody></table></div>
             {!items.value.length&&<p role="status">{loading.value?'正在读取…':error.value?'读取失败，请重试':'暂无本人任务'}</p>}
             <AccessPagination page={page.value} total={total.value} loading={loading.value} onPage={value=>{page.value=value;void list();}}/>
         </>:mode.value==='submit'?<form class="space-y-4" onSubmit={submit}>

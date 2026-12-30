@@ -50,7 +50,7 @@ async def access(request, db, actor, agent_id, *, execute=False):
             raise AppError(503, "agent_runtime_disabled", "正式Agent任务尚未启用")
         require_capability(actor, "agent:run")
         require_resource(actor, "agent", agent_id, "run")
-    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {"20261228_0032", "20261229_0033"}:
+    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {"20261228_0032", "20261229_0033", "20261230_0034", "20261230_0035"}:
         raise AppError(503, "agent_delivery_migration_required", "正式Agent需完成0032迁移与授权")
     return await definition(db, agent_id)
 

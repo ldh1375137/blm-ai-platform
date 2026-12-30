@@ -14,7 +14,7 @@ from blm_ai_platform.platform_gateway.access import author, common_filter, modif
 from blm_ai_platform.shared.browser_auth import session_cookie_name
 from blm_ai_platform.shared.errors import AppError
 from blm_ai_platform.shared.authorization import capable, require_capability, resource_allowed, require_resource, environment_id
-from blm_ai_platform.mcp_gateway.business_api import api_tools, call_api_tool
+from blm_ai_platform.mcp_gateway.business_api import active_api_tools, call_api_tool
 from blm_ai_platform.mcp_gateway.schemas import encoded
 from blm_ai_platform.mcp_gateway.business_sessions import authorized_token
 from blm_ai_platform.shared.agent_contracts import AgentToolInput
@@ -31,7 +31,7 @@ async def agent_tool(body: AgentToolInput, request: Request, db: Database,
     actor = await request.app.state.internal_client.agent_principal(
         body.model_dump(exclude={"name", "contract_hash", "arguments"}))
     from blm_ai_platform.platform_gateway.agents import canonical_hash
-    tool = next((item for item in api_tools(request.app.state.settings) if item.name == body.name), None)
+    tool = next((item for item in await active_api_tools(db, request.app.state.settings) if item.name == body.name), None)
     if not tool or canonical_hash(tool.model_dump(mode="json")) != body.contract_hash:
         raise AppError(409, "agent_tool_changed", "执行时工具契约已变化")
     require_capability(actor, "tool:" + body.name + ":call")
@@ -226,7 +226,7 @@ async def business_rpc(body: BusinessRpcInput, actor: Actor, db: Database, reque
     elif body.method == "tools/list":
         result = dict(tools=[dict(name=item.name, title=item.title, description=item.description, inputSchema=item.inputSchema,
             _meta=dict(business_system=item.business_system, server_name=f"{item.business_system} 业务查询服务"),
-            annotations=dict(readOnlyHint=True, destructiveHint=False)) for item in api_tools(request.app.state.settings)
+            annotations=dict(readOnlyHint=True, destructiveHint=False)) for item in await active_api_tools(db, request.app.state.settings)
             if (business_system is None or item.business_system.lower() == business_system)
             and capable(actor, "tool:"+item.name+":call")
             and capable(actor, "credential:use")
@@ -234,7 +234,7 @@ async def business_rpc(body: BusinessRpcInput, actor: Actor, db: Database, reque
                 "use_credential",environment_id(request.app.state.settings))])
     elif body.method == "tools/call":
         name, arguments = body.params.get("name"), body.params.get("arguments", {})
-        tool = next((item for item in api_tools(request.app.state.settings) if item.name == name), None)
+        tool = next((item for item in await active_api_tools(db, request.app.state.settings) if item.name == name), None)
         if (not tool or business_system is not None and tool.business_system.lower() != business_system
             or set(body.params) - {"name", "arguments"}):
             return dict(jsonrpc="2.0", id=body.id, error=dict(code=-32602, message="业务工具或参数无效"))

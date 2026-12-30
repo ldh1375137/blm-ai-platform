@@ -124,11 +124,11 @@ const ProviderPanel = defineComponent((props: { provider: 'deepseek' | 'qwen'; o
         {saved.value && <p role="status" class="mb-4 rounded bg-brand-soft p-3 text-sm text-brand">{saved.value}</p>}
         <ErrorNotice error={connectionError.value} />
         <div class="mt-4 grid items-start gap-4 xl:grid-cols-[1fr_1.25fr]">
-            <Panel><div class="border-b border-line px-4 py-3"><h2 class="text-sm font-semibold">已登记模型资源</h2><p class="mt-1 text-xs leading-5 text-muted">发布后可在对话中使用。</p></div>
+            <Panel><div class="border-b border-line px-4 py-3"><h2 class="text-sm font-semibold">已配置模型资源</h2><p class="mt-1 text-xs leading-5 text-muted">发布后可在对话中使用。</p></div>
                 <fieldset class="space-y-3 p-5" disabled={pending.value || loading.value}><legend class="sr-only">查看模型资源</legend>
                     {overview.value?.models.map(model => <label key={model.id} class={`block cursor-pointer rounded border p-4 transition ${selectedModel.value === model.id ? 'border-brand/50 bg-brand-soft/50' : 'border-line hover:border-brand/30'}`}>
                         <div class="flex items-center gap-3"><input type="radio" name="selected_model" value={model.id} checked={selectedModel.value === model.id} onInput={() => selectedModel.value = model.id} class="h-4 w-4 shrink-0 accent-brand" /><div class="min-w-0"><h3 class="break-all text-sm font-medium">{model.name || model.id}</h3>{model.name && <p class="mt-1 break-all font-mono text-xs text-muted">{model.id}</p>}</div></div>
-                        <dl class="mt-4 flex flex-wrap gap-x-6 gap-y-2 pl-7 text-sm text-muted"><div><dt>上下文窗口</dt><dd class="mt-1 font-mono text-ink">{model.context_window?.toLocaleString() ?? '未登记'}</dd></div><div><dt>模型输出上限</dt><dd class="mt-1 font-mono text-ink">{model.max_output_tokens?.toLocaleString()}</dd></div><div><dt>状态</dt><dd class="mt-1 text-ink">{model.status === 1 ? '启用' : '停用'}</dd></div></dl>
+                        <dl class="mt-4 flex flex-wrap gap-x-6 gap-y-2 pl-7 text-sm text-muted"><div><dt>上下文窗口</dt><dd class="mt-1 font-mono text-ink">{model.context_window?.toLocaleString() ?? '未配置'}</dd></div><div><dt>模型输出上限</dt><dd class="mt-1 font-mono text-ink">{model.max_output_tokens?.toLocaleString()}</dd></div><div><dt>状态</dt><dd class="mt-1 text-ink">{model.status === 1 ? '启用' : '停用'}</dd></div></dl>
                     </label>)}
                     {!overview.value?.models.length && <div class="px-4 py-10 text-center text-sm leading-7 text-muted">{loading.value ? '正在读取可用模型…' : '暂无可用目录，请检查连接状态。'}</div>}
                 </fieldset>

@@ -63,6 +63,7 @@ for (const path of [
     '/api/v1/chat/conversations/123/runs',
     '/api/v1/chat/runs/456/events',
     '/api/v1/mcp/servers',
+    '/api/v1/mcp/servers/10/delete-preview',
     '/api/v1/mcp/tools',
     '/api/v1/mcp/calls?page=2',
     '/api/v1/mcp/audits?page=1',

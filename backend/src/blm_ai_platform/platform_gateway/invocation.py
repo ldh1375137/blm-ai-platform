@@ -579,7 +579,7 @@ async def reserve(session, actor, key, body, request_key, request, *, fallback=F
     previous = await session.scalar(sa.select(usage_attempt.c.id).where(common_filter(usage_attempt),
         usage_attempt.c.user_id == int(actor.id), usage_attempt.c.request_key == request_key))
     if previous:
-        raise AppError(409, "invocation_already_recorded", "该调用已登记；不重发厂商请求，请查询用量记录；正文不缓存")
+        raise AppError(409, "invocation_already_recorded", "该调用已记录；不重发厂商请求，请查询用量记录；正文不缓存")
     inflight = await session.scalar(sa.select(usage_attempt.c.id).where(common_filter(usage_attempt),
         usage_attempt.c.user_id == int(actor.id), usage_attempt.c.status == 1, usage_attempt.c.error_code == "").limit(1))
     recent = await session.scalar(sa.select(sa.func.count()).select_from(usage_attempt).where(common_filter(usage_attempt),
@@ -623,20 +623,20 @@ async def reserve(session, actor, key, body, request_key, request, *, fallback=F
     resource = (await session.execute(sa.select(model_resource).where(
         common_filter(model_resource), model_resource.c.id == route["resource_id"]).with_for_update())).mappings().one()
     if body.max_tokens > resource["debug_max_tokens"]:
-        raise AppError(422, "model_output_limit", "输出Token超过该模型登记的官方上限")
+        raise AppError(422, "model_output_limit", "输出Token超过该模型配置的官方上限")
     if native and isinstance(body, ResponsesInput):
         if route["provider_code"] != "deepseek" or route["model_code"] not in {"deepseek-flash", "deepseek-v4-pro"}:
             raise AppError(422, "responses_provider_unsupported", "Responses仅支持DeepSeek官方原生型号")
         thinking = (body.reasoning or {}).get("effort", "none") != "none"
         if resource["thinking_mode"] != (1 if thinking else 2):
-            raise AppError(422, "unsupported_model_mode", "请求推理模式与登记资源不一致")
+            raise AppError(422, "unsupported_model_mode", "请求推理模式与已配置资源不一致")
     elif resource["thinking_mode"] != 2:
         raise AppError(403, "unsupported_model_mode", "当前仅开放明确关闭思考的文本资源")
     context_window = resource["context_window"]
     if native or fallback or context_window > 0:
         input_bound = len(json.dumps(messages, ensure_ascii=False).encode("utf-8")) + 64 * len(messages) + 256
         if context_window <= 0 or input_bound + body.max_tokens > context_window:
-            raise AppError(422, "model_context_too_large", "须登记上下文窗口，且完整输入与输出上限不得超过该窗口")
+            raise AppError(422, "model_context_too_large", "须配置上下文窗口，且完整输入与输出上限不得超过该窗口")
     provider = (await session.execute(sa.select(model_provider).where(
         common_filter(model_provider), model_provider.c.id == route["provider_id"]).with_for_update())).mappings().one()
     credential = (await session.execute(sa.select(model_credential).where(common_filter(model_credential),

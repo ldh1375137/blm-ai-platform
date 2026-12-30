@@ -309,12 +309,18 @@ export const api = {
     saveBusinessScope: (id: string, body: { version: number; source_digest: string; binding: BusinessBinding | null; confirmed: true }) => request<{ version: number }>(`/api/v1/mcp/business/users/${encodeURIComponent(id)}/scope`, { method: 'POST', body: JSON.stringify(body), timeoutMs: 30000 }),
     mcpServers: (signal?: AbortSignal, name = '') => request<{ items: McpServer[] }>(`/api/v1/mcp/servers?name=${encodeURIComponent(name)}`, { signal }),
     mcpTools: (signal?: AbortSignal, name = '') => request<{ items: McpTool[] }>(`/api/v1/mcp/tools?name=${encodeURIComponent(name)}`, { signal }),
-    mcpCalls: (page: number, signal?: AbortSignal) => request<Paged<McpCall>>(`/api/v1/mcp/calls?page=${page}`, { signal }),
-    mcpAudits: (page: number, signal?: AbortSignal) => request<Paged<McpAudit>>(`/api/v1/mcp/audits?page=${page}`, { signal }),
+    mcpCalls: (page: number, signal?: AbortSignal, filters: Record<string, string> = {}) => request<Paged<McpCall>>(`/api/v1/mcp/calls?${new URLSearchParams({ page: String(page), ...filters })}`, { signal }),
+    mcpAudits: (page: number, signal?: AbortSignal, filters: Record<string, string> = {}) => request<Paged<McpAudit>>(`/api/v1/mcp/audits?${new URLSearchParams({ page: String(page), ...filters })}`, { signal }),
     mcpRegister: (body: McpServerInput) => request<{ id: string }>('/api/v1/mcp/servers', { method: 'POST', body: JSON.stringify(body) }),
     mcpServerAction: (id: string, action: 'enable' | 'disable' | 'discover', version: number) => request<{ added?: number; discovered?: number }>(`/api/v1/mcp/servers/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: JSON.stringify({ version }), timeoutMs: 35000 }),
+    mcpServerDeletePreview: (id: string) => request<{ version: number; tools_digest: string; tools: { id: string; name: string; version: number }[] }>(`/api/v1/mcp/servers/${encodeURIComponent(id)}/delete-preview`),
+    mcpDeleteServer: (id: string, version: number, tools_digest: string) => request<{ deleted_tool_count: number }>(`/api/v1/mcp/servers/${encodeURIComponent(id)}/delete`, { method: 'POST', body: JSON.stringify({ version, tools_digest }) }),
+    mcpBuiltinDeletePreview: (system: string) => request<{ version: number; tools_digest: string; tools: { id: string; name: string }[] }>(`/api/v1/mcp/builtin/servers/${encodeURIComponent(system.toLowerCase())}/delete-preview`),
+    mcpDeleteBuiltinServer: (system: string, version: number, tools_digest: string) => request<{ deleted_tool_count: number }>(`/api/v1/mcp/builtin/servers/${encodeURIComponent(system.toLowerCase())}/delete`, { method: 'POST', body: JSON.stringify({ version, tools_digest }) }),
+    mcpDeleteBuiltinTool: (system: string, name: string, version: number) => request<void>(`/api/v1/mcp/builtin/servers/${encodeURIComponent(system.toLowerCase())}/tools/${encodeURIComponent(name)}/delete`, { method: 'POST', body: JSON.stringify({ version }) }),
     mcpPublish: (id: string, body: { version: number; acl: McpAcl; readonly_public_confirmed: boolean; review_note: string }) => request<void>(`/api/v1/mcp/tools/${encodeURIComponent(id)}/publish`, { method: 'POST', body: JSON.stringify(body) }),
     mcpDisable: (id: string, version: number) => request<void>(`/api/v1/mcp/tools/${encodeURIComponent(id)}/disable`, { method: 'POST', body: JSON.stringify({ version }) }),
+    mcpDeleteTool: (id: string, version: number) => request<void>(`/api/v1/mcp/tools/${encodeURIComponent(id)}/delete`, { method: 'POST', body: JSON.stringify({ version }) }),
     mcpCall: (id: string, request_key: string, args: Record<string, unknown>) => request<{ id: string; status: number; replayed: boolean; result: unknown }>(`/api/v1/mcp/tools/${encodeURIComponent(id)}/call`, { method: 'POST', body: JSON.stringify({ request_key, arguments: args }), timeoutMs: 35000 }),
     mcpCallState: (id: string, key: string) => request<{ id: string; status: number; replayed: boolean; result: unknown }>(`/api/v1/mcp/tools/${encodeURIComponent(id)}/calls/${encodeURIComponent(key)}`),
     chatModels: (signal?: AbortSignal) => request<{ items: ChatModel[] }>('/api/v1/chat/models', { signal }),
@@ -413,8 +419,8 @@ export const api = {
         method: 'POST', timeoutMs: 150000,
     }),
     roles: (signal?: AbortSignal) => request<Role[]>('/api/v1/roles', { signal }),
-    identityAudits: (page: number, signal?: AbortSignal) =>
-        request<IdentityAudit[]>(`/api/v1/identity-audits?page=${page}`, { signal }),
+    identityAudits: (page: number, signal?: AbortSignal, filters: Record<string, string> = {}) =>
+        request<IdentityAudit[]>(`/api/v1/identity-audits?${new URLSearchParams({ page: String(page), ...filters })}`, { signal }),
     deepseek: (signal?: AbortSignal) => request<ProviderOverview>('/api/v1/admin/deepseek', { signal }),
     debugDeepseek: (model: string, prompt: string, max_tokens: number) => request<DebugChatResult>('/api/v1/admin/deepseek/chat', {
         method: 'POST', body: JSON.stringify({ model, prompt, max_tokens }), timeoutMs: 150000,
@@ -444,8 +450,8 @@ export const api = {
     budgetCurrency: (signal?: AbortSignal) => request<BudgetCurrency>('/api/v1/budget-currency', { signal }),
     saveCompanyModelBudget: (currency: ModelCurrency, body: { monthly_limit: string; status: number; version: number; reason: string }) =>
         request<CompanyModelBudget>(`/api/v1/admin/company-model-budgets/${currency}`, { method: 'PUT', body: JSON.stringify(body) }),
-    modelApplications: (admin: boolean, page: number, status: ApplicationStatus, signal?: AbortSignal) =>
-        request<Paged<ModelApplication>>(`/api/v1/${admin ? 'admin/' : ''}model-applications?${new URLSearchParams({ page: String(page), status })}`, { signal }),
+    modelApplications: (admin: boolean, page: number, status: ApplicationStatus, signal?: AbortSignal, modelCode = '') =>
+        request<Paged<ModelApplication>>(`/api/v1/${admin ? 'admin/' : ''}model-applications?${new URLSearchParams({ page: String(page), status, model_code: modelCode })}`, { signal }),
     applyModel: (body: ApplyModelInput) => request<ModelApplication>('/api/v1/model-applications', { method: 'POST', body: JSON.stringify(body) }),
     cancelModelApplication: (id: string, version: number) => request<void>(`/api/v1/model-applications/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: JSON.stringify({ version }) }),
     decideModelApplication: (id: string, body: ModelDecisionInput) => request<ModelApplication>(`/api/v1/admin/model-applications/${encodeURIComponent(id)}/decisions`, { method: 'POST', body: JSON.stringify(body) }),
@@ -455,9 +461,9 @@ export const api = {
 
 export interface McpAcl { users: string[]; roles: string[]; departments: string[] }
 export interface McpServerInput { name: string; endpoint: string; owner: string; environment: 1 | 2; credential_ref: string }
-export interface McpServer extends McpServerInput { id: string; status: number; version: number; builtin?: boolean; business_system?: 'AMS' | 'WMS' | 'OMS'; tool_count?: number }
+export interface McpServer extends McpServerInput { id: string; status: number; version: number; builtin?: boolean; deletable?: boolean; business_system?: 'AMS' | 'WMS' | 'OMS'; tool_count?: number }
 export interface McpTool { id: string; server_id: string; server_name: string; name: string; snapshot: Record<string, unknown>;
-    digest: string; status: number; server_status: number; version: number; available: boolean; acl: McpAcl | null; review_note: string; builtin?: boolean }
+    digest: string; status: number; server_status: number; version: number; available: boolean; acl: McpAcl | null; review_note: string; builtin?: boolean; deletable?: boolean; business_system?: 'AMS' | 'WMS' | 'OMS' }
 export interface McpCall { id: string; tool_id: string; user_id: string; status: number; error_code: string;
     request_key: string; request_id: string; elapsed_ms: number; result_bytes: number; created_at: string }
 export interface McpAudit { id: string; action: string; target_id: string; request_id: string; details: unknown; created_at: string }

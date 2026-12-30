@@ -4,7 +4,7 @@ import { Plus, RotateCcw, Search } from '@lucide/vue';
 
 import { useAuth } from '../auth';
 import { AccessPagination, shanghaiTime } from '../components/model-access';
-import { Badge, Button, ErrorNotice, Field, Modal, PageHeader, Panel } from '../components/ui';
+import { Badge, Button, DetailLink, ErrorNotice, Field, Modal, PageHeader, Panel } from '../components/ui';
 import { api, can } from '../lib/api';
 import type { SkillAudit, SkillContent, SkillDetail, SkillOptions, SkillSummary, SkillVersion } from '../lib/api';
 
@@ -148,7 +148,7 @@ const SkillSection = defineComponent((props: { manage: boolean; section?:'config
         if (props.manage && !can(auth.user,'skill:read')) return <ErrorNotice error="没有Skill查看能力。" />;
         return <>
             <PageHeader eyebrow="SKILLS" title={{config:'Skill配置',release:'版本与发布',audits:'操作日志'}[props.section||'config']} action={(!props.section||props.section==='config')&&can(auth.user,'skill:edit')
-                ? <Button onClick={() => void open('edit')}><Plus size={14} />创建Skill</Button> : undefined} />
+                ? <Button onClick={() => void open('edit')}><Plus size={14} />新增</Button> : undefined} />
             <ErrorNotice error={error.value} />{notice.value && <p role="status" class="mb-3 text-sm text-brand">{notice.value}</p>}
             <Panel><form class="system-filter-bar" onSubmit={search}>
                 <label>Skill名称<input class="ui-input" value={name.value} maxlength={100} placeholder="请输入名称前缀"
@@ -160,10 +160,10 @@ const SkillSection = defineComponent((props: { manage: boolean; section?:'config
                 <thead><tr>{['序号', 'Skill名称', '编码', '用途', '发布版本', ...(props.manage ? ['状态'] : []), '操作'].map(title =>
                     <th key={title} class={title === '操作' || title === '状态' ? 'table-action' : undefined}>{title}</th>)}</tr></thead>
                 <tbody>{props.manage ? items.value.map((item, index) => <tr key={item.id}>
-                    <td class="table-index">{(page.value - 1) * 20 + index + 1}</td><td>{item.name}</td><td>{item.code}</td><td>{item.description}</td>
+                    <td class="table-index">{(page.value - 1) * 20 + index + 1}</td><td><DetailLink onClick={() => void open('detail',item.id)}>{item.name}</DetailLink></td><td>{item.code}</td><td>{item.description}</td>
                     <td>{item.published_version ? `v${item.published_version}` : '未发布'}</td>
                     <td class="table-action"><Badge tone={item.status === 1 ? 'success' : 'neutral'}>{labels[item.status]}</Badge></td>
-                    <td class="table-action"><div class="skill-row-actions"><Button variant="ghost" onClick={() => void open('detail',item.id)}>详情</Button>
+                    <td class="table-action"><div class="skill-row-actions">
                         {(!props.section||props.section==='config')&&<>
                         {can(auth.user,'skill:edit') && <Button variant="ghost" onClick={() => void open('edit', item.id)}>编辑</Button>}
                         <RouterLink to="/permissions" class="ui-button ui-button--ghost">权限</RouterLink>
@@ -175,15 +175,15 @@ const SkillSection = defineComponent((props: { manage: boolean; section?:'config
                         <Button variant="ghost" onClick={() => void open('versions', item.id)}>版本</Button></>}
                         {props.section==='audits'&&can(auth.user,'log:metadata:read') && <Button variant="ghost" onClick={() => void open('audits', item.id)}>日志</Button>}</div></td>
                 </tr>) : available.value.map((item, index) => <tr key={item.id}>
-                    <td class="table-index">{(page.value - 1) * 20 + index + 1}</td><td>{item.name}</td><td>{item.code}</td><td>{item.description}</td><td>v{item.version}</td>
-                    <td class="table-action"><Button variant="ghost" onClick={() => void open('detail', item.id)}>详情</Button>
+                    <td class="table-index">{(page.value - 1) * 20 + index + 1}</td><td><DetailLink onClick={() => void open('detail', item.id)}>{item.name}</DetailLink></td><td>{item.code}</td><td>{item.description}</td><td>v{item.version}</td>
+                    <td class="table-action">
                         <RouterLink class="ui-button ui-button--ghost" to={{ path: '/', query: { skill: item.id } }}>前往工作台使用</RouterLink></td>
                 </tr>)}</tbody>
             </table></div>{!(props.manage ? items.value.length : available.value.length) && <p role="status" class="p-10 text-center text-sm text-muted">
                 {loading.value ? '正在读取Skill…' : error.value ? '读取失败，请重试' : props.manage ? '暂无匹配Skill，可创建或调整查询条件' : '暂无可用Skill，请联系管理员发布并授权'}</p>}
                 <AccessPagination page={page.value} total={total.value} loading={loading.value} onPage={value => page.value = value} />
             </Panel>
-            {dialog.value && <Modal title={{ edit: selected.value ? '编辑Skill' : '创建Skill', detail: 'Skill详情',
+            {dialog.value && <Modal title={{ edit: selected.value ? '编辑Skill' : '新增', detail: 'Skill详情',
                 publish: '发布确认', disable: '停用确认', delete:'删除确认', versions: '发布版本', audits: '修改日志' }[dialog.value]}
                 class={['skill-modal', (dialog.value === 'publish' || dialog.value === 'disable' || dialog.value === 'delete') && 'skill-modal--compact']}
                 busy={busy.value} error={modalError.value} onClose={close} v-slots={{ footer: () => <>

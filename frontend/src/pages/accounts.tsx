@@ -1,11 +1,11 @@
 import { computed, defineComponent, ref, shallowRef, toRefs, watch } from 'vue';
 import { RouterLink } from 'vue-router';
-import { Search, Users } from '@lucide/vue';
+import { Users } from '@lucide/vue';
 
 import { useAuth } from '../auth';
 import { FeishuDirectorySync } from '../components/feishu-directory-sync';
 import { BusinessPermissions } from '../components/business-permissions';
-import { Badge, Button, ErrorNotice, Field, PageHeader, Panel, Modal, SelectValue } from '../components/ui';
+import { Badge, Button, ErrorNotice, Field, FilterActions, PageHeader, Panel, Modal, SelectValue } from '../components/ui';
 import { api,can } from '../lib/api';
 import type { BusinessAccountSummary, Department, ManagedUser, Role, UserPage } from '../lib/api';
 const selectClass = 'ui-select';
@@ -81,12 +81,12 @@ export const AccountsPage = defineComponent(() => {
         <PageHeader eyebrow="PEOPLE & ACCESS" title="用户管理" />
         <div class="mb-5 space-y-3"><ErrorNotice error={error.value} /><ErrorNotice error={businessError.value} />{success.value && <p role="status" class="rounded bg-brand-soft p-4 text-sm text-brand">{success.value}</p>}</div>
         <Panel>
-            <div class="flex flex-wrap items-end gap-4 border-b border-line p-5"><form onSubmit={search} class="min-w-0 flex-1"><fieldset disabled={pending.value || loading.value} class="flex w-full flex-wrap items-end gap-4">
-                <Field label="账号前缀" name="prefix" defaultValue={prefix.value} maxlength={64} placeholder="输入账号开头" class="min-w-40 flex-1" />
-                <div class="min-w-40 flex-1"><label for="department-filter" class="ui-field-label">部门（含下级）</label><select id="department-filter" name="department" v-initialValue={departmentFilter.value} class={selectClass}><SelectValue /><option value="">授权范围内全部</option><option value="0">未分配</option>{departments.value.map(dept => <option key={dept.id} value={dept.id}>{dept.name}</option>)}</select></div>
-                <Button type="submit"><Search size={15} aria-hidden="true" />搜索</Button>
-            </fieldset></form>
-            <FeishuDirectorySync onSynced={load} /></div>
+            <div class="page-actions flex"><FeishuDirectorySync onSynced={load} /></div>
+            <div class="flex flex-wrap items-end gap-4 border-b border-line p-5"><form onSubmit={search} onReset={() => { prefix.value = ''; departmentFilter.value = ''; page.value = 1; selectedId.value = ''; success.value = ''; }} class="min-w-0 flex-1"><fieldset disabled={pending.value || loading.value} class="flex w-full flex-wrap items-end gap-4">
+                <Field label="账号前缀" name="prefix" maxlength={64} placeholder="输入账号开头" class="min-w-40 flex-1" />
+                <div class="min-w-40 flex-1"><label for="department-filter" class="ui-field-label">部门（含下级）</label><select id="department-filter" name="department" class={selectClass}><SelectValue /><option value="">授权范围内全部</option><option value="0">未分配</option>{departments.value.map(dept => <option key={dept.id} value={dept.id}>{dept.name}</option>)}</select></div>
+                <FilterActions />
+            </fieldset></form></div>
             <div class="table-scroll"><table class="ui-table min-w-[760px]"><caption class="sr-only">当前授权范围内的员工账号</caption><thead><tr>{['序号', '员工', '账号', '部门', '角色', ...(can(user.value,'business:identity:manage') ? ['绑定业务账号'] : []), '状态', ...(canManage.value ? ['操作'] : [])].map(label => <th key={label} scope="col" class={label === '序号' ? 'table-index' : label === '状态' || label === '操作' ? 'table-action' : undefined}>{label}</th>)}</tr></thead>
                 <tbody>{data.value?.items.map((item, index) => <tr key={item.id}><td class="table-index">{((data.value?.page ?? 1) - 1) * (data.value?.page_size ?? 20) + index + 1}</td><td>{item.display_name}</td><td>{item.username}</td><td>{(item.department_ids?.length ? item.department_ids : [item.department_id]).map(departmentName).join('、')}</td><td class="max-w-56">{item.role_ids.map(roleName).join('、') || '未分配'}</td>{can(user.value,'business:identity:manage') && <td>{businessAccountName(item.id)}</td>}<td class="table-action"><Badge tone={item.status === 1 ? 'success' : 'warning'}>{item.status === 1 ? '启用' : item.status === 2 ? '未激活' : '停用'}</Badge></td>{canManage.value && <td class="table-action"><Button variant="ghost" disabled={pending.value || loading.value} onClick={() => { selectedId.value = item.id; success.value = ''; }}>管理</Button>{can(user.value,'business:identity:manage') && <Button variant="ghost" disabled={pending.value || loading.value || item.status !== 1} onClick={() => businessAccount.value = item}>绑定业务账号</Button>}</td>}</tr>)}</tbody>
             </table></div>

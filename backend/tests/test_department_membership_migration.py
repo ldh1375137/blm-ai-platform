@@ -41,6 +41,10 @@ class DepartmentMembershipMigrationTests(AccessMySQLFixture):
         with patch.dict(os.environ, {"BLM_MIGRATION_MYSQL": json.dumps(migration)}):
             command.upgrade(config, "20261222_0011")
 
+    async def asyncSetUp(self):
+        # 历史迁移库使用当期表结构，不执行当前应用的数据夹具。
+        pass
+
     async def test_backfill_preserves_users_and_excludes_deleted_unassigned_orphan(self):
         engine = create_mysql_engine(self.root_settings.model_copy(update={"database": self.database}))
         try:

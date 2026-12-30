@@ -204,8 +204,8 @@ async def publish(agent_id: PathId, body: ReleaseInput, actor: Employee, db: Dat
     if str(route["id"]) != version["artifact"]["model"]["route_id"]:
         raise AppError(409, "agent_model_changed", "评测身份的当前模型路由已变化")
     # 发布时再次检查当前只读工具契约；模型路由完整资格由执行时复核
-    from blm_ai_platform.mcp_gateway.business_api import api_tools
-    tools = {item.name: item for item in api_tools(request.app.state.settings)}
+    from blm_ai_platform.mcp_gateway.business_api import active_api_tools
+    tools = {item.name: item for item in await active_api_tools(db, request.app.state.settings)}
     for item in version["artifact"]["tools"]:
         if item["name"] not in tools or canonical_hash(tools[item["name"]].model_dump(mode="json")) != item["contract_hash"]:
             raise AppError(409, "agent_tool_changed", "发布时工具契约已变化，需重新评测")
@@ -238,7 +238,7 @@ async def process_evaluations(request, *, limit=10):
             if not item or item["status"] != 1:
                 continue
             suite = (await db.execute(sa.select(eval_suite).where(eval_suite.c.id == item["suite_id"]))).mappings().one()
-            current = await db.scalar(sa.select(agent.c.eval_suite_id).where(agent.c.id == item["agent_id"]))
+            current = await db.scalar(sa.select(agent.c.eval_suite_id).where(common_filter(agent), agent.c.id == item["agent_id"]))
             results = dict(item["results"])
             cases = [dict(value) for value in results["cases"]]
             if item["valid_until"] <= await clock(db) or current != item["suite_id"]:

@@ -31,6 +31,10 @@ class VersionInput(BaseModel):
     version: int = Field(ge=0)
 
 
+class ServerDeleteInput(VersionInput):
+    tools_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class Acl(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
     users: list[str] = Field(default_factory=list, max_length=100)

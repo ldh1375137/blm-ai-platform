@@ -400,7 +400,7 @@ async def apply(body: ApplicationInput, actor: Employee, session: Database, requ
     return (await application_views(session, [row]))[0]
 
 
-async def application_page(session: AsyncSession, actor: BrowserPrincipal, page: int, status: str, *, admin: bool) -> dict:
+async def application_page(session: AsyncSession, actor: BrowserPrincipal, page: int, status: str, *, admin: bool, model_code: str = "") -> dict:
     conditions = [common_filter(model_application)]
     if not admin:
         conditions.append(model_application.c.applicant_id == int(actor.id))
@@ -409,6 +409,9 @@ async def application_page(session: AsyncSession, actor: BrowserPrincipal, page:
             model_application.c.department_id.in_(actor.management_department_ids)))
     if status:
         conditions.append(model_application.c.status == {v: k for k, v in APPLICATION_STATUSES.items()}[status])
+    if model_code.strip():
+        conditions.append(model_application.c.product_id.in_(sa.select(model_product.c.id).where(
+            model_product.c.tenant_id == 0, model_product.c.code.startswith(model_code.strip(), autoescape=True))))
     total = await session.scalar(sa.select(sa.func.count()).select_from(model_application).where(*conditions))
     rows = (await session.execute(sa.select(model_application).where(*conditions)
         .order_by(model_application.c.create_date.desc(), model_application.c.id.desc())
@@ -418,14 +421,16 @@ async def application_page(session: AsyncSession, actor: BrowserPrincipal, page:
 
 @router.get("/model-applications", summary="仅查看本人申请，部门负责人不默认获得他人申请正文")
 async def my_applications(actor: Employee, session: Database, page: Page = 1,
-                          status: Literal["", "pending", "approved", "rejected", "cancelled"] = "") -> dict:
-    return await application_page(session, actor, page, status, admin=False)
+                          status: Literal["", "pending", "approved", "rejected", "cancelled"] = "",
+                          model_code: Annotated[str, Query(max_length=64)] = "") -> dict:
+    return await application_page(session, actor, page, status, admin=False, model_code=model_code)
 
 
 @router.get("/admin/model-applications", summary="平台管理员分页处理公司员工的单级申请")
 async def approval_queue(actor: Administrator, session: Database, page: Page = 1,
-                         status: Literal["", "pending", "approved", "rejected", "cancelled"] = "pending") -> dict:
-    return await application_page(session, actor, page, status, admin=True)
+                         status: Literal["", "pending", "approved", "rejected", "cancelled"] = "pending",
+                         model_code: Annotated[str, Query(max_length=64)] = "") -> dict:
+    return await application_page(session, actor, page, status, admin=True, model_code=model_code)
 
 
 async def lock_application(session: AsyncSession, application_id: int, actor: BrowserPrincipal, *, admin: bool):

@@ -7,12 +7,13 @@
 | 接口 | 契约与权限 |
 | --- | --- |
 | GET /api/v1/agents | `name/status/page/page_size`；`agent:read` 与 Agent `view` 过滤后计数、分页 |
-| POST /api/v1/agents | `code/name/description`；`agent:create`，返回字符串 `id`、`lock_version`，仅创建空草稿 |
+| POST /api/v1/agents | `code/name/description` 和可选 `draft`；`agent:create`，保存草稿并返回字符串 `id`、`lock_version` |
 | GET /api/v1/agents/registration-options | `agent:create`，分页返回本人创建的 ID、编码和名称，仅用于恢复登记，不返回配置 |
 | POST /api/v1/permissions/resources/agent | 认证服务接收字符串 `agent_id`，复核来源与身份；首次登记给创建者 `view/edit`，不自动给 `run/publish`；登记重放不恢复已回收授权 |
-| GET /api/v1/agents/options | `agent:edit`；返回有模型对象资格的模型、具备 Skill 读取能力时的当前发布版本、具备工具调用能力的只读工具 |
+| GET /api/v1/agents/options | `agent:create` 或 `agent:edit`；返回有模型对象资格的模型、具备 Skill 读取能力时的当前发布版本、具备工具调用能力的只读工具 |
 | GET /api/v1/agents/{id} | `agent:read` 与 `view`；返回草稿与锁版本 |
 | PUT /api/v1/agents/{id}/draft | `lock_version/name/description/draft`；`agent:edit` 与 `edit`，锁版本冲突返回 409 |
+| POST /api/v1/agents/{id}/delete | `lock_version`；`agent:edit` 与 `edit`，仅删除草稿或已停用且无未结束任务的 Agent，保留历史记录 |
 | POST /api/v1/agents/{id}/versions | `draft_lock_version`；`agent:edit` 与 `edit`；模型、Skill、工具与限额有效后生成候选并递增草稿锁版本，重复提交冲突 |
 | GET /api/v1/agents/{id}/versions[/{version_id}] | `agent:read` 与 `view`；分页摘要或完整固化产物，不存在版本修改接口 |
 | GET /api/v1/agents/{id}/audits | `agent:read` 与 `view`；默认本人记录，跨人读取另按 `log:metadata:read` 与显式用户日志范围；不推测历史部门归属 |
@@ -21,7 +22,7 @@
 
 启用前需按授权完成：备份中台库、核对 InnoDB/utf8mb4 默认配置及菜单 ID 107 和 `/agents` 无冲突，执行 [0029 增量迁移](alembic/versions/20261228_0029_agent_definitions.py)，再执行 [最小授权 SQL](sql/20261228_0029_agent_grants.sql)。迁移的 MySQL DDL 不能整体事务回滚；部分失败先核对结构，禁止直接重跑覆盖。Agent 运行兼容 `20261228_0032` 与 `20261229_0033`；Agent 关闭时旧功能仍兼容 `20261225_0028`，开启后须按顺序完成0029—0032迁移与对应授权，旧Agent结构不视为就绪。启用须协调代码、迁移、授权和重启，不能仅开启开关。
 
-平台与认证服务开关分别为 `BLM_PLATFORM_GATEWAY_AGENT_DEFINITIONS_ENABLED`、`BLM_AUTH_SERVICE_AGENT_DEFINITIONS_ENABLED`，默认均为 false。本机 `start-local.ps1` 读取凭据目录的 `features.config.json` 中布尔字段 `agent_definitions_enabled`，缺省关闭；配置不含凭据。完成验证后显式开启，并在菜单管理启用菜单、配置角色菜单及所需能力；菜单迁移默认停用且不自动分配。现有角色或管理员身份不绕过对象授权。创建与权限登记跨服务分步提交，登记中断通过 `/agents` 页面“补登记”核对；不重复创建。回退时关闭开关和菜单并保留定义、候选及审计，不自动降库或删表。
+平台与认证服务开关分别为 `BLM_PLATFORM_GATEWAY_AGENT_DEFINITIONS_ENABLED`、`BLM_AUTH_SERVICE_AGENT_DEFINITIONS_ENABLED`，默认均为 false。本机 `start-local.ps1` 读取凭据目录的 `features.config.json` 中布尔字段 `agent_definitions_enabled`，缺省关闭；配置不含凭据。完成验证后显式开启，并在菜单管理启用菜单、配置角色菜单及所需能力；菜单迁移默认停用且不自动分配。现有角色或管理员身份不绕过对象授权。创建与权限登记跨服务分步提交，草稿保存后若权限登记失败，当前页面提供“重试登记”，沿用已创建的草稿 ID。回退时关闭开关和菜单并保留定义、候选及审计，不自动降库或删表。
 
 Skill与Agent分别使用独立一级菜单。已有环境在备份菜单与角色菜单后执行 [菜单拆分配置](sql/20261228_skill_agent_menu_groups.sql)，执行前核对脚本列出的菜单ID及新路径没有冲突；保留106、107原入口ID，新子菜单仅继承原入口的角色菜单关系和启用/可见状态，不增加能力或对象授权。配置后由认证服务新路由白名单加载导航；Agent配置、任务管理、评测与发布分别对应 `/agents`、`/agents/tasks`、`/agents/releases`，Skill配置、版本与发布、操作日志分别对应 `/skills`、`/skills/releases`、`/skills/audits`。
 
@@ -114,7 +115,7 @@ Token使用已有cryptography Fernet认证加密后存入MCP独立命名空间Re
 
 启用前由管理员运行 `pwsh -File backend/scripts/configure-business-authorization-local.ps1`，将独立Fernet主密钥保存为当前Windows用户DPAPI保护的本机凭据；`start-local.ps1`仅向MCP进程注入它。其他启动方式配置 `BLM_MCP_GATEWAY_BUSINESS_TOKEN_MASTER_KEY`。凭据不写入仓库、不输出到控制台。缺少主密钥或Redis时授权按钮不可用，无需数据库迁移或扩大表授权。2026-12-23已在当前Windows用户下执行本机配置脚本并重启中台三个后端服务，三个 `/readyz` 均返回200；未登录请求授权状态接口返回401。未代用户提交业务密码登录或验证真实业务查询，用户需在个人资料内自行完成授权。
 
-业务查询链路：Chat自然语言 → 模型选择工具 → MCP适配器携带本人授权Token调用业务测试API → 查询结果回填模型 → 模型组织回答。业务账号绑定和核对继续允许只读查库，其他业务数据不在中台直查数据库；旧 `/business/resources` 目录入口返回410。工具目录、参数模板及返回字段白名单来自 [可替换配置](config/business-tools.test.json)，可通过 `BLM_MCP_GATEWAY_BUSINESS_API_TOOLS_FILE` 指定其他受控文件，不在Python中维护三个业务工具的查询分支。
+业务查询链路：Chat自然语言 → 模型选择工具 → MCP适配器携带本人授权Token调用业务测试API → 查询结果回填模型 → 模型组织回答。业务账号绑定和核对继续允许只读查库，其他业务数据不在中台直查数据库；旧 `/business/resources` 目录入口返回410。工具目录、参数模板及返回字段白名单在 0035 生效后从中台数据库读取。
 
 | 配置工具 | 远端测试API | 查询范围 |
 | --- | --- | --- |
@@ -125,6 +126,15 @@ Token使用已有cryptography Fernet认证加密后存入MCP独立命名空间Re
 三个配置均使用AMS系统上下文，最终数据权限由业务接口执行。出库状态名称经同一远端的业务字典API读取，不在中台写死状态映射；仅返回配置允许的账号目录或订单状态/时间字段，不把业务完整响应中的联系方式、费用等无关字段交给模型。不推测进度百分比、完成时效、轨迹或明细数量。
 
 MCP列表展示（2026-12-23）：MCP服务列表将受控业务配置作为“业务系统查询”内置服务展示，MCP工具列表展示同一配置中的查询仓库、查询货主及已有查询出库进度，支持按中文名称或工具编码搜索。内置标记仅表示配置来源，不代表已授权或真实接口健康；服务行提供个人业务授权入口，工具行提供契约详情、业务授权及Chat入口，不适用公共远端工具的启停、发现、发布或手动调用。后端不创建数据库登记记录，真实查询仍经过本人授权及业务API权限校验；既有公共远端工具保留原ACL与管理流程。
+
+已登记 MCP 服务可通过 `GET /api/v1/mcp/servers/{id}/delete-preview` 获取待删除工具版本清单和校验摘要，再用 `POST /api/v1/mcp/servers/{id}/delete` 提交 `{version,tools_digest}`。服务与清单内的全部工具版本在同一事务中逻辑删除；清单有变动须重新确认。`POST /api/v1/mcp/tools/{id}/delete` 提交 `{version}` 单独删除一个版本。历史调用和审计保留。
+
+内置 AMS、WMS、OMS 工具由数据库表 `fd_mcp_builtin_tool_config` 维护。完成 [0035 迁移](alembic/versions/20261230_0035_mcp_builtin_tool_config.py)和 [最小授权](sql/20261230_0035_mcp_builtin_tool_config_grants.sql) 后，由数据库管理员使用 `INSERT` 或 `UPDATE` 维护配置。运行账号仅可读取。迁移默认导入 [现有 13 份契约](config/business-tools.test.json)，环境此前使用自定义工具文件时，迁移须通过 Alembic 的 `-x business_tools_file=绝对路径` 指向同一文件。本机也可用 `migrate-local.ps1 -Revision 20261230_0035 -BusinessToolsFile 绝对路径`。0035 后，运行时不再使用文件覆盖数据库。
+
+- `name` 是稳定的工具编码，权限使用 `tool:<name>:call`，Skill 和 Agent 也按编码引用。新增工具后按现有权限流程授权。
+- `business_system` 选择现有的 AMS、WMS 或 OMS 服务。 `definition` 使用种子文件中的契约字段，去掉由表列提供的 `name` 和 `business_system`。保留请求方式、固定路径、参数模板和返回字段白名单；其中不得保存凭据。最多启用 64 个工具。
+- `enabled` 取 0 或 1，`sort_order` 越小越靠前。页面可逻辑删除服务或工具，迁移和数据库配置变更均不清除原有删除状态。重新启用配置前须核对对应服务与工具的删除状态。
+- 配置提交后下次读取生效，仍执行站点白名单、本人 Token、账号核验和工具权限。修改契约后，已固定旧契约的 Agent 需重新生成候选并发布。外接 MCP 服务继续使用远端发现及审核发布流程。
 
 货主和仓库是同一业务MCP服务中的两个独立工具，不需要登记为两个远端服务。首次查询参数为 `{}` 或 `{"page":1}`；返回 `total`、`current`、`size`、`rows`、`returned`、`has_more` 和 `next_page`。分页计数兼容业务Long整数或十进制整数字符串，校验返回页码及每页数量与请求一致。没有额外的启用状态筛选，“所有”指业务接口允许查看的列表范围，每次只读取一页；Chat展示页码、总数及是否有下一页，不自动遍历。用户要求“下一页”时，依据上次同类查询页码再次调用相同工具，例如 `{"page":2}`，每次重新向业务系统查询；最后一页的 `next_page` 为null。页码或查询对象不明确时先询问。此链路使用个人业务授权，与公共工具目录的远端服务登记和发布相互独立，未新增数据库登记记录。
 
@@ -345,7 +355,7 @@ MySQL / Redis 可通过 JSON 对象或双下划线嵌套字段注入，例如 `B
 
 每服务默认 MySQL 连接池为 5 个常驻上限加 5 个溢出上限，Redis 最多 10 个连接；三个服务分别持有连接池。MySQL 会话按请求创建，业务显式提交事务，未提交的事务在会话关闭时回滚
 
-当前 Alembic head 为 `20261229_0033`。运行时也兼容 `20261228_0032`，该版本不开放 Chat 回答反馈。关闭 Agent 定义时可兼容 `20261225_0028` 的基础能力。应用启动和 `/readyz` 检查存储与版本，迁移需单独执行。
+当前 Alembic head 为 `20261230_0035`。运行时也兼容 `20261228_0032`，该版本不开放 Chat 回答反馈。关闭 Agent 定义时可兼容 `20261225_0028` 的基础能力。应用启动和 `/readyz` 检查存储与版本，迁移需单独执行。
 
 在 `backend` 目录执行独立迁移：
 
@@ -429,11 +439,13 @@ Uvicorn 原始访问日志关闭，避免重复记录带查询参数的地址；
 
 ## 验证命令
 
-在 `backend` 下执行公共底座回归测试，使用标准库 unittest 和本地 ASGI / 模拟 HTTP 传输，不连接业务系统或数据库：
+在 `backend` 下使用标准库 unittest 执行后端回归。ASGI 和外部 HTTP 调用使用本地传输或替身。未配置隔离 MySQL 时，数据库集成用例会跳过。
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 -B -m unittest discover -s tests -v
 ```
+
+运行数据库集成用例时，通过进程环境变量 `BLM_ACCESS_TEST_MYSQL` 提供本机回环地址的测试管理连接配置。测试夹具创建随机命名的隔离库和临时受限账号，并在结束后清理。历史迁移用例使用对应版本的表结构和夹具，Skill 用例按当前模块能力授权并从数据库读取工具配置。
 
 ## 配置与版本管理
 
@@ -921,7 +933,7 @@ Skill默认继承当前用户运行时可用的工具，由模型按任务说明
 
 ## 首批业务工具与Skill目录（2026-12-24）
 
-当前 [业务工具配置](config/business-tools.test.json)包含 13 个只读测试环境工具，包括 `wms_query_returns`。[Skill 定义](config/business-skills.phase1.json)包含 9 个固定工具范围的 Skill 及角色编码，发布后从数据库读取。
+[内置工具初始化文件](config/business-tools.test.json)包含 13 个只读测试环境工具，包括 `wms_query_returns`。[Skill 定义](config/business-skills.phase1.json)包含 9 个固定工具范围的 Skill 及角色编码，发布后从数据库读取。
 
 本机维护入口：`powershell -NoProfile -ExecutionPolicy Bypass -File backend/scripts/configure-business-catalog-local.ps1` 默认只读预览；明确授权替换后增加 `-Apply`。替换前在仓库外备份配置表；旧Skill逻辑删除并归档编码，历史版本、修改日志和Chat快照保留；新Skill发布为v1。该命令每次执行替换都会重新创建Skill，不用于普通启动或迁移。
 

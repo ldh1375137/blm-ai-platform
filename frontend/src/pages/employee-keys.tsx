@@ -1,9 +1,8 @@
 import { defineComponent, ref, toRefs, watch } from 'vue';
-import { RouterLink } from 'vue-router';
 import { useAuth } from '../auth';
 import { api, can, type EmployeeKey, type Paged } from '../lib/api';
 import { AccessPagination, shanghaiTime } from '../components/model-access';
-import { Badge, Button, ErrorNotice, Field, Modal, PageHeader, Panel, SelectValue } from '../components/ui';
+import { Badge, Button, DetailLink, ErrorNotice, Field, FilterActions, Modal, PageHeader, Panel, SelectValue } from '../components/ui';
 
 const statusNames = { active: '有效', revoked: '已撤销', expired: '已过期' };
 
@@ -51,16 +50,15 @@ export const EmployeeKeysPage = defineComponent(() => {
     return () => {
         if (!can(user.value,'key:manage')) return <Panel class="p-6">仅超级管理员可管理员工密钥。</Panel>;
         return <>
-            <PageHeader eyebrow="EMPLOYEE KEYS" title="员工密钥"
-                action={<RouterLink to="/team-usage" class="ui-button ui-button--secondary">查看员工用量</RouterLink>} />
+            <PageHeader eyebrow="EMPLOYEE KEYS" title="员工密钥" />
             <ErrorNotice error={selected.value ? null : error.value} />
             {message.value && <p role="status" class="mb-3 border border-line bg-white p-3 text-sm">{message.value}</p>}
             <Panel class="p-4">
-                <form onSubmit={search} class="mb-4 flex flex-wrap items-end gap-3">
+                <form onSubmit={search} class="system-filter-bar" onReset={() => { filters.value = { user_id: '', public_id: '', status: '' }; page.value = 1; }}>
                     <Field label="员工 ID" name="user_id" pattern="[1-9][0-9]{0,18}" maxlength={19} placeholder="输入完整员工 ID" disabled={busy.value} />
                     <Field label="密钥公开标识" name="public_id" pattern="[a-f0-9]{0,32}" maxlength={32} placeholder="支持公开标识前缀" disabled={busy.value} />
                     <label class="text-sm">密钥状态<select name="status" class="ui-select mt-1" disabled={busy.value}><SelectValue /><option value="">全部状态</option>{Object.entries(statusNames).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label>
-                    <Button type="submit" disabled={busy.value || loading.value}>查询</Button>
+                    <FilterActions disabled={busy.value || loading.value} />
 
                 </form>
                 <div class="table-scroll"><table class="ui-table min-w-[1200px]"><caption class="sr-only">员工当前密钥</caption>
@@ -68,14 +66,14 @@ export const EmployeeKeysPage = defineComponent(() => {
                     <tbody>{data.value?.items.map((item, index) => <tr key={item.user_id}>
                         <td class="table-index">{(page.value - 1) * 20 + index + 1}</td>
                         <td>{item.employee?.display_name || '员工资料不可用'}<div class="text-xs text-muted">{item.employee?.username || '账号名称不可用'}{item.employee && item.employee.status !== 1 && ' · 账号不可用'}</div></td>
-                        <td>{item.employee?.department_name || '未分配 / 不可用'}</td><td class="font-mono">{item.key.public_id}</td>
+                        <td>{item.employee?.department_name || '未分配 / 不可用'}</td><td class="font-mono"><DetailLink disabled={busy.value || loading.value} onClick={() => open(item, 'detail')}>{item.key.public_id}</DetailLink></td>
                         <td>{shanghaiTime(item.created_at)}</td><td>{item.last_used_at ? shanghaiTime(item.last_used_at) : '暂无调用'}</td><td>{shanghaiTime(item.key.valid_until)}</td>
                         <td class="table-action"><Badge tone={item.key.status === 'active' ? 'success' : 'neutral'}>{statusNames[item.key.status]}</Badge></td>
-                        <td class="table-action"><Button variant="ghost" disabled={busy.value || loading.value} onClick={() => open(item, 'detail')}>详情</Button><Button variant="ghost" disabled={busy.value || loading.value || item.key.status !== 'active'} onClick={() => open(item, 'revoke')}>撤销</Button></td>
+                        <td class="table-action"><Button variant="ghost" disabled={busy.value || loading.value || item.key.status !== 'active'} onClick={() => open(item, 'revoke')}>撤销</Button></td>
                     </tr>)}{!data.value?.items.length && <tr><td colspan={9} class="p-8 text-center">{loading.value ? '正在加载…' : error.value ? '读取失败，请重试' : '当前条件暂无已领取密钥'}</td></tr>}</tbody>
                 </table></div>
                 <AccessPagination page={page.value} total={data.value?.total ?? 0} loading={loading.value || busy.value} onPage={value => page.value = value} />
-                <p class="mt-3 text-xs text-muted">最近调用为请求登记时间，不代表调用成功。</p>
+                <p class="mt-3 text-xs text-muted">最近调用为请求记录时间，不代表调用成功。</p>
             </Panel>
             {selected.value && <Modal title={operation.value === 'revoke' ? '撤销员工密钥' : '员工密钥详情'} busy={busy.value} error={error.value} onClose={() => selected.value = null}>
                 <dl class="mb-4 grid gap-3 text-sm md:grid-cols-2">

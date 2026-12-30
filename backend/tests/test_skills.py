@@ -2,27 +2,30 @@
 
 from unittest.mock import AsyncMock
 
-import sqlalchemy as sa
-
 from test_model_access import AccessMySQLFixture
+from blm_ai_platform.mcp_gateway.models import builtin_tool_config
 from blm_ai_platform.platform_gateway import skills
 from blm_ai_platform.platform_gateway.skill_models import skill, skill_audit, skill_role, skill_version
 
 
 class SkillMySQLTests(AccessMySQLFixture):
+    fixture_permissions = {4: ["model:publish", "budget:manage", "skill:read", "skill:edit",
+        "skill:publish", "log:metadata:read"]}
     async def asyncSetUp(self):
         await super().asyncSetUp()
         async with self.root_engine.begin() as connection:
             for table in (skill_audit, skill_role, skill_version, skill):
                 await connection.execute(table.delete())
+            await connection.execute(builtin_tool_config.update().where(builtin_tool_config.c.name == "list_owners")
+                .values(enabled=1))
         self.app.include_router(skills.router)
-        self.identity.get_skill_roles = AsyncMock(return_value=[dict(id="1", name="员工"), dict(id="2", name="主管")])
+        self.identity.people[201].permissions = ["skill:read"]
         self.identity.business_mcp = AsyncMock(return_value=dict(tools=[dict(
             name="query_fixture", title="合成查询", annotations=dict(readOnlyHint=True))]))
 
-    def content(self, **changes):
+    def content(self):
         return dict(code="fixture-skill", name="测试查询", description="查询合成资料",
-            instructions="只根据工具结果回答", example="查询示例", tools=[], **changes)
+            instructions="只根据工具结果回答", example="查询示例", tools=[])
 
     async def create_skill(self):
         result = self.accept(await self.request("POST", "/skills", 101, self.content()), 201)
@@ -33,13 +36,12 @@ class SkillMySQLTests(AccessMySQLFixture):
 
     async def action(self, identifier, action, **values):
         item = await self.info(identifier)
-        return self.accept(await self.request("PUT" if action == "roles" else "POST",
+        return self.accept(await self.request("POST",
             f"/skills/{identifier}/{action}", 101, dict(version=item["version"], **values)))
 
-    async def test_full_lifecycle_role_visibility_version_isolation_and_logs(self):
+    async def test_full_lifecycle_module_visibility_version_isolation_and_logs(self):
         identifier = await self.create_skill()
         self.assertEqual(self.accept(await self.request("GET", "/skills/available"))["total"], 0)
-        await self.action(identifier, "roles", role_ids=["1"])
         await self.action(identifier, "publish")
         first = self.accept(await self.request("GET", f"/skills/available/{identifier}"))
         self.assertEqual(first["version"], 1)
@@ -60,21 +62,20 @@ class SkillMySQLTests(AccessMySQLFixture):
         self.accept(await self.request("GET", f"/skills/available/{identifier}"), 403)
         self.assertEqual(self.accept(await self.request("GET", "/skills/available"))["total"], 0)
         logs = self.accept(await self.request("GET", f"/skills/{identifier}/audits", 101))
-        self.assertEqual(logs["total"], 6)
+        self.assertEqual(logs["total"], 5)
         edit = next(item for item in logs["items"] if item["action"] == "skill:edit")
         self.assertEqual(edit["details"]["changes"]["instructions"],
             dict(before="只根据工具结果回答", after="更新后的指引"))
 
-    async def test_employee_cannot_manage_or_read_admin_details(self):
+    async def test_employee_without_skill_capability_cannot_manage_or_read_admin_details(self):
         identifier = await self.create_skill()
         for method, suffix, body in [("GET", "", None), ("GET", f"/{identifier}", None),
             ("GET", "/options", None), ("GET", f"/{identifier}/audits", None),
             ("GET", f"/{identifier}/versions", None), ("POST", "", self.content()),
             ("POST", f"/{identifier}/publish", dict(version=0)),
-            ("POST", f"/{identifier}/disable", dict(version=0)),
-            ("PUT", f"/{identifier}/roles", dict(version=0, role_ids=["1"]))]:
+            ("POST", f"/{identifier}/disable", dict(version=0))]:
             with self.subTest(method=method, suffix=suffix):
-                self.accept(await self.request(method, "/skills" + suffix, 201, body), 403)
+                self.accept(await self.request(method, "/skills" + suffix, 203, body), 403)
 
     async def test_invalid_content_and_duplicate_code_are_rejected(self):
         for changes in (dict(name=" "), dict(instructions=""), dict(tools=["q", "q"]), dict(code="Bad/Code")):
@@ -94,28 +95,26 @@ class SkillMySQLTests(AccessMySQLFixture):
         self.accept(await self.request("PUT", f"/skills/{identifier}", 101, dict(**body, version=item["version"])), 422)
         self.assertEqual(self.accept(await self.request("GET", f"/skills/{identifier}/versions", 101))["total"], 1)
 
-    async def test_role_revocation_and_regrant_reuse_relation(self):
+    async def test_module_read_revocation_and_regrant_preserve_published_version(self):
         identifier = await self.create_skill()
-        await self.action(identifier, "roles", role_ids=["1"])
         await self.action(identifier, "publish")
-        await self.action(identifier, "roles", role_ids=[])
+        first = self.accept(await self.request("GET", f"/skills/available/{identifier}"))
+        self.identity.people[201].permissions = []
         self.accept(await self.request("GET", f"/skills/available/{identifier}"), 403)
         self.accept(await self.request("GET", f"/skills/available/{identifier}", 101))
-        await self.action(identifier, "roles", role_ids=["1"])
-        self.accept(await self.request("GET", f"/skills/available/{identifier}"))
-        async with self.root_engine.connect() as connection:
-            self.assertEqual(await connection.scalar(sa.select(sa.func.count()).select_from(skill_role)), 1)
-
-    async def test_unknown_roles_and_unavailable_tools_rejected(self):
-        identifier = await self.create_skill()
+        self.identity.people[201].permissions = ["skill:read"]
+        self.assertEqual(self.accept(await self.request("GET", f"/skills/available/{identifier}")), first)
         self.accept(await self.request("PUT", f"/skills/{identifier}/roles", 101,
-            dict(version=0, role_ids=["999"])), 422)
+            dict(version=1, role_ids=["1"])), 410)
+
+    async def test_unavailable_database_tools_rejected(self):
         body = self.content()
         body["code"], body["tools"] = "restricted", ["missing_tool"]
         self.accept(await self.request("POST", "/skills", 101, body), 409)
-        body["tools"] = ["query_fixture"]
+        body["tools"] = ["list_owners"]
         restricted = self.accept(await self.request("POST", "/skills", 101, body), 201)["id"]
-        self.identity.business_mcp.return_value = dict(tools=[])
+        await self.modify(builtin_tool_config.update().where(builtin_tool_config.c.name == "list_owners")
+            .values(enabled=0))
         self.accept(await self.request("POST", f"/skills/{restricted}/publish", 101, dict(version=0)), 409)
 
     async def test_inherit_mode_and_roles_options_do_not_require_mcp(self):

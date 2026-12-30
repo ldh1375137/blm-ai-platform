@@ -50,7 +50,7 @@ async def access(db, actor, agent_id, *, run=False):
     if run:
         require_capability(actor, "agent:run")
         require_resource(actor, "agent", agent_id, "run")
-    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {"20261228_0031", "20261228_0032", "20261229_0033"}:
+    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {"20261228_0031", "20261228_0032", "20261229_0033", "20261230_0034", "20261230_0035"}:
         raise AppError(503, "agent_checkpoint_migration_required", "Agent沙箱任务需完成0031迁移及独立授权")
     await definition(db, agent_id)
 

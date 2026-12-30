@@ -18,6 +18,7 @@ from blm_ai_platform.auth_service.routes import Account
 from blm_ai_platform.auth_service.system_models import role_permission
 from blm_ai_platform.platform_gateway import agents
 from blm_ai_platform.platform_gateway.agent_models import agent, agent_audit, agent_version
+from blm_ai_platform.platform_gateway.agent_runtime_models import agent_run
 from blm_ai_platform.platform_gateway.agent_schemas import AgentDraft, AgentLimits
 from blm_ai_platform.platform_gateway.access_models import grant_budget, model_grant, model_product, model_route
 from blm_ai_platform.platform_gateway.models import model_provider, model_resource
@@ -61,7 +62,7 @@ class AgentMySQLFixture(AccessMySQLFixture):
         try:
             async with engine.begin() as db:
                 for table, rights in [(agent, "SELECT, INSERT, UPDATE"), (agent_version, "SELECT, INSERT"),
-                    (agent_audit, "SELECT, INSERT")]:
+                    (agent_audit, "SELECT, INSERT"), (agent_run, "SELECT")]:
                     await db.execute(sa.text(f"GRANT {rights} ON `{cls.database}`.`{table.name}` TO '{cls.runtime_user}'@'localhost'"))
         finally:
             await engine.dispose()
@@ -133,6 +134,29 @@ class AgentMySQLFixture(AccessMySQLFixture):
 
 
 class AgentMySQLTests(AgentMySQLFixture):
+    async def test_agent_delete_requires_current_edit_scope_and_preserves_history(self):
+        ident = await self.prepared()
+        self.accept(await self.request("POST", f"/agents/{ident}/versions", 201, dict(draft_lock_version=1)), 201)
+        path = f"/agents/{ident}/delete"
+        current = dict(lock_version=2)
+        self.accept(await self.request("POST", path, 202, current), 403)
+        self.accept(await self.request("POST", path, 201, dict(lock_version=1)), 409)
+        await self.modify(agent_run.insert().values(id=int(ident), agent_id=int(ident), status=1))
+        self.accept(await self.request("POST", path, 201, current), 409)
+        await self.modify(agent_run.update().where(agent_run.c.id == int(ident)).values(status=3))
+        await self.modify(agent.update().where(agent.c.id == int(ident)).values(status=1))
+        self.accept(await self.request("POST", path, 201, current), 409)
+        await self.modify(agent.update().where(agent.c.id == int(ident)).values(status=2))
+        self.assertEqual(self.accept(await self.request("POST", path, 201, current))["status"], "deleted")
+        self.accept(await self.request("GET", f"/agents/{ident}", 201), 404)
+        async with self.root_engine.connect() as db:
+            self.assertEqual(await db.scalar(sa.select(agent.c.is_deleted).where(agent.c.id == int(ident))), 1)
+            self.assertEqual(await db.scalar(sa.select(sa.func.count()).select_from(agent_version)
+                .where(agent_version.c.agent_id == int(ident), agent_version.c.is_deleted == 0)), 1)
+            self.assertEqual(await db.scalar(sa.select(agent_run.c.status).where(agent_run.c.id == int(ident))), 3)
+            self.assertEqual(await db.scalar(sa.select(sa.func.count()).select_from(agent_audit)
+                .where(agent_audit.c.agent_id == int(ident), agent_audit.c.action == "agent:delete")), 1)
+
     async def test_migration_menu_is_disabled_without_automatic_role_grants(self):
         async with self.root_engine.connect() as db:
             self.assertEqual(await db.scalar(sa.text("SELECT status FROM sys_menu WHERE id=107")), 0)

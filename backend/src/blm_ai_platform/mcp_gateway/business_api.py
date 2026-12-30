@@ -7,9 +7,12 @@ from typing import Literal
 from urllib.parse import urlsplit
 
 import httpx
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+import sqlalchemy as sa
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from blm_ai_platform.mcp_gateway.schemas import encoded, schema_check, validate_value
+from blm_ai_platform.mcp_gateway.models import builtin_catalog, builtin_tool_config
+from blm_ai_platform.shared.db.schema import BUSINESS_TOOL_CONFIG_REVISION, MCP_BUILTIN_CATALOG_REVISION
 from blm_ai_platform.shared.errors import AppError
 
 
@@ -37,14 +40,21 @@ class ApiTool(ApiSite):
 
 
 def api_tools(settings):
-    """工具描述、参数模板及字段白名单来自配置，不在Python中维护业务查询分支"""
+    """迁移前版本读取旧文件，数据库配置启用后只读取数据库。"""
     path = Path(settings.business_api_tools_file) if settings.business_api_tools_file else (
         Path(__file__).resolve().parents[3] / "config" / "business-tools.test.json")
     try:
         raw = path.read_bytes()
         if len(raw) > 131072:
             raise ValueError()
-        tools = TypeAdapter(list[ApiTool]).validate_json(raw)
+        return validate_tools(settings, json.loads(raw))
+    except (OSError, ValueError, RecursionError):
+        raise AppError(503, "business_tool_config_invalid", "业务API工具配置无效，请管理员核对") from None
+
+
+def validate_tools(settings, definitions):
+    try:
+        tools = TypeAdapter(list[ApiTool]).validate_python(definitions)
         if len(tools) > 64 or len({item.name for item in tools}) != len(tools):
             raise ValueError()
         for item in tools:
@@ -63,8 +73,37 @@ def api_tools(settings):
                     raise ValueError()
                 api_url(settings, item.origin, path)
         return tools
-    except (OSError, ValueError, RecursionError, ValidationError):
+    except (ValueError, RecursionError):
         raise AppError(503, "business_tool_config_invalid", "业务API工具配置无效，请管理员核对") from None
+
+
+async def configured_api_tools(db, settings):
+    revision = await db.scalar(sa.text("SELECT version_num FROM alembic_version"))
+    if revision != BUSINESS_TOOL_CONFIG_REVISION:
+        return api_tools(settings)
+    rows = (await db.execute(sa.select(builtin_tool_config).where(builtin_tool_config.c.enabled == 1)
+        .order_by(builtin_tool_config.c.sort_order, builtin_tool_config.c.name).limit(65))).mappings().all()
+    definitions = [{**row["definition"], "name": row["name"], "business_system": row["business_system"]}
+        if isinstance(row["definition"], dict) else None for row in rows]
+    return validate_tools(settings, definitions)
+
+
+async def builtin_catalog_states(db):
+    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {
+        MCP_BUILTIN_CATALOG_REVISION, BUSINESS_TOOL_CONFIG_REVISION,
+    }:
+        return {}
+    rows = (await db.execute(sa.select(builtin_catalog))).mappings().all()
+    return {row["business_system"]: row for row in rows}
+
+
+def filter_builtin_tools(tools, states):
+    return [tool for tool in tools if not states.get(tool.business_system, {}).get("is_deleted")
+        and tool.name not in states.get(tool.business_system, {}).get("removed_tools", ())]
+
+
+async def active_api_tools(db, settings):
+    return filter_builtin_tools(await configured_api_tools(db, settings), await builtin_catalog_states(db))
 
 
 def api_url(settings, origin, path):

@@ -5,7 +5,7 @@ from datetime import timedelta
 import hashlib
 import secrets
 import time
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 import anyio
@@ -15,14 +15,14 @@ from pydantic import SecretStr
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from blm_ai_platform.mcp_gateway.models import audit, call, server, tool
-from blm_ai_platform.mcp_gateway.business_api import api_tools
-from blm_ai_platform.mcp_gateway.schemas import CallInput, PublishInput, ServerInput, VersionInput, encoded, schema_check, validate_value
+from blm_ai_platform.mcp_gateway.models import audit, builtin_catalog, call, server, tool
+from blm_ai_platform.mcp_gateway.business_api import builtin_catalog_states, configured_api_tools as api_tools, filter_builtin_tools
+from blm_ai_platform.mcp_gateway.schemas import CallInput, PublishInput, ServerDeleteInput, ServerInput, VersionInput, encoded, schema_check, validate_value
 from blm_ai_platform.mcp_gateway.transport import connection, digest, discover, endpoint_headers, rpc
 from blm_ai_platform.shared.browser_auth import BrowserPrincipal, session_cookie_name
 from blm_ai_platform.shared.context import get_request_context
 from blm_ai_platform.shared.db.dependencies import get_db_session
-from blm_ai_platform.shared.db.schema import schema_revision_supported
+from blm_ai_platform.shared.db.schema import BUSINESS_TOOL_CONFIG_REVISION, MCP_BUILTIN_CATALOG_REVISION, schema_revision_supported
 from blm_ai_platform.shared.errors import AppError
 from blm_ai_platform.shared.authorization import capable, require_capability, resource_allowed, require_resource,log_users
 from blm_ai_platform.shared.service_auth import ServiceClaims, require_service_scope
@@ -47,7 +47,7 @@ async def database(session: Annotated[AsyncSession, Depends(get_db_session)]):
         yield session
     except IntegrityError:
         await session.rollback()
-        raise AppError(409, "mcp_conflict", "工具版本或幂等键已登记，请刷新记录，不自动重试") from None
+        raise AppError(409, "mcp_conflict", "工具版本或幂等键已存在，请刷新记录，不自动重试") from None
 
 
 Actor = Annotated[BrowserPrincipal, Depends(principal)]
@@ -95,16 +95,19 @@ async def servers(actor: Actor, db: Database, request: Request, name: Annotated[
     rows = (await db.execute(statement.order_by(server.c.create_date.desc()).limit(100))).mappings().all()
     items = [dict(id=str(row["id"]), name=row["name"], endpoint=row["endpoint"], owner=row["owner"],
         environment=row["environment"], credential_ref=row["credential_ref"], status=row["status"], version=row["lock_version"]) for row in rows]
-    configured = api_tools(request.app.state.settings)
+    builtin_states = await builtin_catalog_states(db)
+    configured = filter_builtin_tools(await api_tools(db, request.app.state.settings), builtin_states)
     builtin = []
     for system in ("AMS", "WMS", "OMS"):
+        state = builtin_states.get(system, {})
         service_name = f"{system} 业务查询服务"
-        if name.strip().lower() not in service_name.lower():
+        if state.get("is_deleted") or name.strip().lower() not in service_name.lower():
             continue
         count = sum(item.business_system == system for item in configured)
         builtin.append(dict(id=f"builtin-business-{system.lower()}", name=service_name,
             endpoint=f"/api/v1/mcp/business/mcp/{system.lower()}", owner="平台内置", environment=1,
-            credential_ref="", status=int(count > 0), version=0, builtin=True, business_system=system, tool_count=count))
+            credential_ref="", status=int(count > 0), version=state.get("lock_version", 0), builtin=True,
+            deletable=bool(state), business_system=system, tool_count=count))
     return dict(items=builtin + items)
 
 
@@ -145,6 +148,40 @@ async def disable_server(server_id: PathId, body: VersionInput, actor: Actor, db
     return dict(status="disabled")
 
 
+async def server_tools_for_deletion(db, server_id, *, locked=False):
+    statement = sa.select(tool.c.id, tool.c.name, tool.c.lock_version).where(
+        common_filter(tool), tool.c.server_id == server_id).order_by(tool.c.id)
+    rows = (await db.execute(statement.with_for_update() if locked else statement)).all()
+    return [dict(id=str(row.id), name=row.name, version=row.lock_version) for row in rows]
+
+
+@router.get("/servers/{server_id}/delete-preview", summary="列出删除服务时将一并删除的工具版本")
+async def preview_server_deletion(server_id: PathId, actor: Actor, db: Database):
+    administrator(actor)
+    require_resource(actor, "mcp_server", server_id, "edit")
+    row = await load(db, server, server_id)
+    affected = await server_tools_for_deletion(db, server_id)
+    return dict(version=row["lock_version"], tools=affected, tools_digest=hashlib.sha256(encoded(affected)).hexdigest())
+
+
+@router.post("/servers/{server_id}/delete", summary="逻辑删除服务及已确认的全部工具版本")
+async def delete_server(server_id: PathId, body: ServerDeleteInput, actor: Actor, db: Database, request: Request):
+    administrator(actor)
+    require_resource(actor, "mcp_server", server_id, "edit")
+    row = await load(db, server, server_id, True)
+    version_check(row, body)
+    affected = await server_tools_for_deletion(db, server_id, locked=True)
+    if hashlib.sha256(encoded(affected)).hexdigest() != body.tools_digest:
+        raise AppError(409, "mcp_server_tools_changed", "关联工具已变化，请关闭弹窗后重新查看删除清单")
+    await db.execute(tool.update().where(common_filter(tool), tool.c.server_id == server_id)
+        .values(is_deleted=1, status=2, **modification(actor)))
+    await db.execute(server.update().where(common_filter(server), server.c.id == server_id)
+        .values(is_deleted=1, status=0, **modification(actor)))
+    await audit_action(db, request, actor, "server:delete", server_id, dict(tool_ids=[item["id"] for item in affected]))
+    await db.commit()
+    return dict(status="deleted", deleted_tool_count=len(affected))
+
+
 @router.post("/servers/{server_id}/discover", summary="发现远程工具并保存不可变待审核快照，不自动发布")
 async def discovery(server_id: PathId, body: VersionInput, actor: Actor, db: Database, request: Request):
     administrator(actor)
@@ -164,7 +201,8 @@ async def discovery(server_id: PathId, body: VersionInput, actor: Actor, db: Dat
         raise AppError(504, "mcp_timeout", "MCP发现超时，未发布任何工具") from None
     current = await load(db, server, server_id, True)
     version_check(current, body)
-    existing = set((await db.execute(sa.select(tool.c.snapshot_digest).where(common_filter(tool), tool.c.server_id == server_id))).scalars().all())
+    existing = set((await db.execute(sa.select(tool.c.snapshot_digest).where(
+        tool.c.tenant_id == 0, tool.c.server_id == server_id))).scalars().all())
     added = 0
     for snapshot in snapshots:
         fingerprint = digest(row, snapshot)
@@ -175,6 +213,63 @@ async def discovery(server_id: PathId, body: VersionInput, actor: Actor, db: Dat
     await audit_action(db, request, actor, "server:discover", server_id, dict(discovered=len(snapshots), added=added))
     await db.commit()
     return dict(discovered=len(snapshots), added=added)
+
+
+async def builtin_state_for_deletion(db, actor, system, *, capability="mcp:edit", locked=False):
+    require_capability(actor, capability)
+    if not actor.admin:
+        raise AppError(403, "mcp_builtin_admin_required", "仅平台管理员可删除内置 MCP 配置")
+    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {
+        MCP_BUILTIN_CATALOG_REVISION, BUSINESS_TOOL_CONFIG_REVISION,
+    }:
+        raise AppError(503, "mcp_builtin_catalog_migration_required", "内置 MCP 删除需要完成 0034 迁移及授权")
+    statement = sa.select(builtin_catalog).where(builtin_catalog.c.business_system == system.upper())
+    state = (await db.execute(statement.with_for_update() if locked else statement)).mappings().one_or_none()
+    if not state or state["is_deleted"]:
+        raise AppError(404, "mcp_builtin_server_missing", "内置 MCP 服务不存在或已删除")
+    return state
+
+
+async def builtin_tools_for_deletion(db, settings, state):
+    system = state["business_system"]
+    current = filter_builtin_tools(await api_tools(db, settings), {system: state})
+    return [dict(id=tool.name, name=tool.title or tool.name) for tool in current if tool.business_system == system]
+
+
+@router.get("/builtin/servers/{system}/delete-preview", summary="列出将与内置服务一并删除的业务工具")
+async def preview_builtin_server_deletion(system: Literal["ams", "wms", "oms"], actor: Actor, db: Database, request: Request):
+    state = await builtin_state_for_deletion(db, actor, system)
+    affected = await builtin_tools_for_deletion(db, request.app.state.settings, state)
+    return dict(version=state["lock_version"], tools=affected, tools_digest=hashlib.sha256(encoded(affected)).hexdigest())
+
+
+@router.post("/builtin/servers/{system}/delete", summary="删除内置服务及其下所有业务工具")
+async def delete_builtin_server(system: Literal["ams", "wms", "oms"], body: ServerDeleteInput, actor: Actor,
+    db: Database, request: Request):
+    state = await builtin_state_for_deletion(db, actor, system, locked=True)
+    version_check(state, body)
+    affected = await builtin_tools_for_deletion(db, request.app.state.settings, state)
+    if hashlib.sha256(encoded(affected)).hexdigest() != body.tools_digest:
+        raise AppError(409, "mcp_server_tools_changed", "关联工具已变化，请关闭弹窗后重新查看删除清单")
+    await db.execute(builtin_catalog.update().where(builtin_catalog.c.business_system == system.upper())
+        .values(is_deleted=1, lock_version=body.version + 1))
+    await audit_action(db, request, actor, "builtin_server:delete", 0, dict(system=system.upper(), tools=[item["id"] for item in affected]))
+    await db.commit()
+    return dict(status="deleted", deleted_tool_count=len(affected))
+
+
+@router.post("/builtin/servers/{system}/tools/{name}/delete", summary="删除单个内置业务工具")
+async def delete_builtin_tool(system: Literal["ams", "wms", "oms"], name: Annotated[str, Path(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}$")],
+    body: VersionInput, actor: Actor, db: Database, request: Request):
+    state = await builtin_state_for_deletion(db, actor, system, capability="mcp:publish", locked=True)
+    version_check(state, body)
+    if name not in {item["id"] for item in await builtin_tools_for_deletion(db, request.app.state.settings, state)}:
+        raise AppError(404, "mcp_builtin_tool_missing", "内置 MCP 工具不存在或已删除")
+    await db.execute(builtin_catalog.update().where(builtin_catalog.c.business_system == system.upper())
+        .values(removed_tools=[*state["removed_tools"], name], lock_version=body.version + 1))
+    await audit_action(db, request, actor, "builtin_tool:delete", 0, dict(system=system.upper(), tool=name))
+    await db.commit()
+    return dict(status="deleted")
 
 
 @router.get("/tools", summary="只返回当前主体已获准的发布工具，管理员同时查看待审核快照")
@@ -190,15 +285,18 @@ async def tools(actor: Actor, db: Database, request: Request, name: Annotated[st
         acl=row["acl"] if actor.admin else None, review_note=row["review_note"] if actor.admin else "")
         for row in rows if capable(actor,"mcp:read") and resource_allowed(actor,"mcp_server",row["server_id"],"view") or row["status"] == 1 and row["server_status"] == 1 and allowed(row, actor)]
     configured = []
-    for item in api_tools(request.app.state.settings):
+    builtin_states = await builtin_catalog_states(db)
+    for item in filter_builtin_tools(await api_tools(db, request.app.state.settings), builtin_states):
         if name.strip().lower() not in (item.name + " " + item.title).lower():
             continue
         snapshot = dict(name=item.name, title=item.title, description=item.description, inputSchema=item.inputSchema,
             annotations=dict(readOnlyHint=True, destructiveHint=False))
+        state = builtin_states.get(item.business_system, {})
         configured.append(dict(id="builtin:" + item.name, server_id=f"builtin-business-{item.business_system.lower()}",
             server_name=f"{item.business_system} 业务查询服务",
             name=item.title or item.name, snapshot=snapshot, digest=hashlib.sha256(encoded(snapshot)).hexdigest(),
-            status=1, server_status=1, version=0, available=False, acl=None, review_note="", builtin=True))
+            status=1, server_status=1, version=state.get("lock_version", 0), available=False, acl=None, review_note="",
+            builtin=True, deletable=bool(state), business_system=item.business_system))
     return dict(items=configured + items)
 
 
@@ -242,6 +340,21 @@ async def disable_tool(tool_id: PathId, body: VersionInput, actor: Actor, db: Da
     await audit_action(db, request, actor, "tool:disable", tool_id, {})
     await db.commit()
     return dict(status="disabled")
+
+
+@router.post("/tools/{tool_id}/delete", summary="逻辑删除指定工具版本，保留历史调用及审计")
+async def delete_tool(tool_id: PathId, body: VersionInput, actor: Actor, db: Database, request: Request):
+    require_capability(actor, "mcp:publish")
+    initial = await load(db, tool, tool_id)
+    require_resource(actor, "mcp_server", initial["server_id"], "publish")
+    await load(db, server, initial["server_id"], True)
+    row = await load(db, tool, tool_id, True)
+    version_check(row, body)
+    await db.execute(tool.update().where(common_filter(tool), tool.c.id == tool_id)
+        .values(is_deleted=1, status=2, **modification(actor)))
+    await audit_action(db, request, actor, "tool:delete", tool_id, dict(server_id=str(initial["server_id"])))
+    await db.commit()
+    return dict(status="deleted")
 
 
 async def execution_state(db, actor, tool_id):
@@ -336,10 +449,15 @@ async def invoke(tool_id: PathId, body: CallInput, actor: Actor, db: Database, r
 
 
 @router.get("/calls", summary="管理员查看全部工具调用元数据，员工仅查看本人")
-async def calls(actor: Actor, db: Database, page: Annotated[int, Query(ge=1, le=100000)] = 1):
+async def calls(actor: Actor, db: Database, page: Annotated[int, Query(ge=1, le=100000)] = 1,
+    request_id: Annotated[str, Query(max_length=100)] = "", status: Annotated[int | None, Query(ge=1, le=8)] = None):
     users=log_users(actor,"metadata") if capable(actor,"log:metadata:read") else set()
     condition=common_filter(call)
     if "*" not in users:condition=sa.and_(condition,call.c.user_id.in_([int(actor.id)]+[int(v) for v in users if v.isdigit()]))
+    if request_id.strip():
+        condition = sa.and_(condition, call.c.request_id == request_id.strip())
+    if status is not None:
+        condition = sa.and_(condition, call.c.status == status)
     rows = (await db.execute(sa.select(call).where(condition).order_by(call.c.create_date.desc(), call.c.id.desc())
         .offset((page - 1) * 20).limit(20))).mappings().all()
     total = await db.scalar(sa.select(sa.func.count()).select_from(call).where(condition))
@@ -358,11 +476,16 @@ async def call_state(tool_id: PathId, request_key: UUID, actor: Actor, db: Datab
 
 
 @router.get("/audits", summary="管理员读取MCP配置与拒绝审计，不返回工具正文或凭据")
-async def audits(actor: Actor, db: Database, page: Annotated[int, Query(ge=1, le=100000)] = 1):
+async def audits(actor: Actor, db: Database, page: Annotated[int, Query(ge=1, le=100000)] = 1,
+    request_id: Annotated[str, Query(max_length=100)] = "", action: Annotated[str, Query(max_length=128)] = ""):
     require_capability(actor,"log:metadata:read")
     users=log_users(actor,"metadata")
     condition=common_filter(audit)
     if "*" not in users:condition=sa.and_(condition,audit.c.create_user_id.in_([int(actor.id)]+[int(v) for v in users if v.isdigit()]))
+    if request_id.strip():
+        condition = sa.and_(condition, audit.c.request_id == request_id.strip())
+    if action.strip():
+        condition = sa.and_(condition, audit.c.action.startswith(action.strip(), autoescape=True))
     rows = (await db.execute(sa.select(audit).where(condition).order_by(audit.c.create_date.desc(), audit.c.id.desc())
         .offset((page - 1) * 20).limit(20))).mappings().all()
     total = await db.scalar(sa.select(sa.func.count()).select_from(audit).where(condition))

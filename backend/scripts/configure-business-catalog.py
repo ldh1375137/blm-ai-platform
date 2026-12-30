@@ -10,7 +10,7 @@ from pathlib import Path
 import sqlalchemy as sa
 
 from blm_ai_platform.auth_service.models import auth_role
-from blm_ai_platform.mcp_gateway.business_api import api_tools
+from blm_ai_platform.mcp_gateway.business_api import configured_api_tools
 from blm_ai_platform.mcp_gateway.models import audit, server, tool
 from blm_ai_platform.platform_gateway.skill_models import skill, skill_audit, skill_role, skill_version
 from blm_ai_platform.platform_gateway.skills import SkillInput
@@ -29,15 +29,11 @@ async def main():
     parser.add_argument("--backup-directory", type=Path, required=True)
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    tools = api_tools(ServiceSettings(service_name="mcp-gateway"))
     catalog = json.loads((root / "config/business-skills.phase1.json").read_text(encoding="utf-8"))
     contents = [SkillInput.model_validate({key: value for key, value in row.items() if key != "role_codes"})
         for row in catalog]
-    names = {item.name for item in tools}
-    if len(tools) != 12 or len(contents) != 9 or len({row.code for row in contents}) != 9:
-        raise RuntimeError("首批目录必须为12个工具、9个不同编码的Skill")
-    if any(not row.tools or set(row.tools) - names for row in contents):
-        raise RuntimeError("Skill工具范围为空或引用了不存在的工具")
+    if len(contents) != 9 or len({row.code for row in contents}) != 9:
+        raise RuntimeError("首批目录必须包含9个不同编码的Skill")
     settings = MigrationSettings()
     if settings.mysql.host != "127.0.0.1" or settings.mysql.database != "blm_ai_platform":
         raise RuntimeError("只允许操作本机blm_ai_platform数据库")
@@ -56,6 +52,10 @@ async def main():
             revision = await db.scalar(sa.text("SELECT version_num FROM alembic_version"))
             if not schema_revision_supported(revision, agent_definitions_enabled=True):
                 raise RuntimeError("数据库版本与当前代码不一致")
+            tools = await configured_api_tools(db, ServiceSettings(service_name="mcp-gateway"))
+            names = {item.name for item in tools}
+            if any(not row.tools or set(row.tools) - names for row in contents):
+                raise RuntimeError("Skill工具范围为空或引用了不存在的工具")
             previous = {}
             for table in tables:
                 previous[table.name] = [dict(row) for row in (await db.execute(sa.select(table)
@@ -125,7 +125,7 @@ async def main():
                         changes=dict(status=dict(before=0, after=1))), **stamp))
             await db.execute(audit.insert().values(id=identifier(), action="catalog:replace", target_id=0,
                 request_id=request_id, details=dict(tools=[item.name for item in tools],
-                    skills=[item.code for item in contents], source="config/business-tools.test.json"), **stamp))
+                    skills=[item.code for item in contents], source="business-tool-catalog"), **stamp))
             print(json.dumps(dict(backup=str(backup), published_skills=9, assigned_users=0), ensure_ascii=False))
     finally:
         await engine.dispose()

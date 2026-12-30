@@ -69,7 +69,7 @@ async def begin_operation(store, lease, key, kind, *, tool_limit=None):
         if previous:
             if previous["status"] == 2:
                 return previous["id"], previous["output"]
-            raise AppError(409, "agent_operation_unknown", "已登记执行但结果未确认，停止重发并保留核验记录")
+            raise AppError(409, "agent_operation_unknown", "已记录执行请求，但结果未确认，停止重发并保留核验记录")
         if tool_limit is not None:
             count = await db.scalar(sa.select(sa.func.count()).select_from(operation).where(
                 common_filter(operation), operation.c.run_id == lease.run_id, operation.c.kind == "tool"))
@@ -100,6 +100,7 @@ async def cycle(body: AgentCycleInput, claims: Worker, request: Request):
     limits = artifact["limits"]
     if body.round >= limits["max_model_calls"]:
         raise AppError(429, "agent_model_limit", "任务模型轮次达到上限")
+    from blm_ai_platform.mcp_gateway.business_api import active_api_tools
     async with store.sessions() as db:
         if body.round:
             previous = (await db.execute(sa.select(operation.c.output).where(common_filter(operation),
@@ -120,12 +121,12 @@ async def cycle(body: AgentCycleInput, claims: Worker, request: Request):
             model_product.c.id == int(artifact["model"]["product_id"])))
         output_limit = await db.scalar(sa.select(price_rule.c.max_output_tokens).where(common_filter(price_rule),
             price_rule.c.route_id == int(artifact["model"]["route_id"]), price_rule.c.status == 1))
+        available_tools = await active_api_tools(db, request.app.state.settings) if artifact["tools"] else []
     if not output_limit:
         raise AppError(403, "price_not_configured", "固定模型路由尚未配置有效费率")
-    from blm_ai_platform.mcp_gateway.business_api import api_tools
     tools = []
     for frozen in artifact["tools"]:
-        tool = validate_tool(artifact, api_tools(request.app.state.settings), frozen["name"], actor)
+        tool = validate_tool(artifact, available_tools, frozen["name"], actor)
         tools.append(dict(type="function", function=dict(name=tool.name, description=tool.description,
             parameters=tool.inputSchema)))
     payload = CompatibleCompletionInput(model=model_code, messages=messages, stream=True,
@@ -171,7 +172,7 @@ async def cycle(body: AgentCycleInput, claims: Worker, request: Request):
         for index, call in enumerate(calls):
             _, _, _, actor, _ = await execution_context(request, body)
             name = call["function"]["name"]
-            validate_tool(artifact, api_tools(request.app.state.settings), name, actor)
+            validate_tool(artifact, available_tools, name, actor)
             try:
                 arguments = json.loads(call["function"]["arguments"])
             except (ValueError, RecursionError):

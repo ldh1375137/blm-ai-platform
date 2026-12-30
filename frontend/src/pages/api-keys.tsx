@@ -1,5 +1,4 @@
 import { defineComponent, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
-import { RouterLink } from 'vue-router';
 import { api, type VirtualKeyInfo } from '../lib/api';
 import { requestKey } from '../lib/request-key';
 import { KeyTestModal } from '../components/key-test-modal';
@@ -43,7 +42,7 @@ export const ApiKeysPage = defineComponent(() => {
     }
     return () => {
         return <>
-        <PageHeader eyebrow="PERSONAL KEY" title="访问密钥" description="Key仅签发时展示一次；调用权限、允许模型和预算实时校验。" action={<RouterLink to="/usage" class="ui-button ui-button--secondary">查看我的用量</RouterLink>} />
+        <PageHeader eyebrow="PERSONAL KEY" title="访问密钥" description="Key仅签发时展示一次；调用权限、允许模型和预算实时校验。" />
         <ErrorNotice error={error.value} />
         <Panel class="mb-3 p-4">
             {!info.value ? <p role="status">正在读取 Key…</p> : info.value.key ? <dl class="grid gap-3 text-sm md:grid-cols-2">

@@ -69,6 +69,7 @@ class AgentCreate(AgentSchema):
     code: str = Field(pattern=r"^[a-z][a-z0-9-]{0,99}$")
     name: str = Field(min_length=1, max_length=100)
     description: str = Field(default="", max_length=2000)
+    draft: AgentDraft = Field(default_factory=AgentDraft)
 
     @model_validator(mode="after")
     def name_required(self):
@@ -88,6 +89,10 @@ class AgentEdit(AgentSchema):
         if not self.name.strip():
             raise ValueError("Agent名称不能为空")
         return self
+
+
+class AgentDelete(AgentSchema):
+    lock_version: int = Field(ge=0)
 
 
 class AgentCandidate(AgentSchema):

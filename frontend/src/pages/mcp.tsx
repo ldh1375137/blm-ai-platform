@@ -1,11 +1,10 @@
 import { defineComponent, onBeforeUnmount, ref, shallowRef, toRefs, watch } from 'vue';
-import { RouterLink } from 'vue-router';
 
-import { Search, RotateCcw } from '@lucide/vue';
+import { Plus, Search, RotateCcw } from '@lucide/vue';
 
 import { useAuth } from '../auth';
 import { AccessPagination } from '../components/model-access';
-import { Button, ErrorNotice, Field, Modal, PageHeader, Panel } from '../components/ui';
+import { Button, DetailLink, ErrorNotice, Field, FilterActions, Modal, PageHeader, Panel } from '../components/ui';
 import { api,can,canResource } from '../lib/api';
 import type { McpAudit, McpCall, McpServer, McpServerInput, McpTool } from '../lib/api';
 import { requestKey } from '../lib/request-key';
@@ -14,13 +13,15 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
     const { user } = toRefs(useAuth());
     const tab = ref(props.section);
     const name = ref(''), query = ref('');
+    const logFilters = ref<Record<string, string>>({});
     const servers = ref<McpServer[]>([]), tools = ref<McpTool[]>([]);
     const calls = ref<McpCall[]>([]), audits = ref<McpAudit[]>([]);
     const page = ref(1), total = ref(0), loading = ref(false), pending = ref(false);
     const error = shallowRef<unknown>(null), modalError = shallowRef<unknown>(null), notice = ref('');
     const dialog = ref<'register' | 'publish' | 'call' | 'detail' | 'action' | null>(null);
     const selected = shallowRef<McpTool | null>(null);
-    const action = shallowRef<{ title: string; description: string; execute: () => Promise<unknown> } | null>(null);
+    const action = shallowRef<{ title: string; description: string; execute: () => Promise<unknown>;
+        affectedTools?: {id: string; name: string}[] } | null>(null);
     const draft = ref<McpServerInput>({ name: '', endpoint: '', owner: '', environment: 1, credential_ref: '' });
     const review=ref(''),confirmed=ref(false);
     const argumentsText = ref('{}'), commandKey = ref(''), sentArguments = ref(''), result = shallowRef<unknown>(null);
@@ -38,12 +39,12 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
         try {
             if (tab.value === 'servers') servers.value = (await api.mcpServers(current.signal, query.value)).items;
             else if (tab.value === 'tools') tools.value = (await api.mcpTools(current.signal, query.value)).items;
-            else if (tab.value === 'calls') { const data = await api.mcpCalls(page.value, current.signal); calls.value = data.items; total.value = data.total; }
-            else { const data = await api.mcpAudits(page.value, current.signal); audits.value = data.items; total.value = data.total; }
+            else if (tab.value === 'calls') { const data = await api.mcpCalls(page.value, current.signal, logFilters.value); calls.value = data.items; total.value = data.total; }
+            else { const data = await api.mcpAudits(page.value, current.signal, logFilters.value); audits.value = data.items; total.value = data.total; }
         } catch (failure) { if (!current.signal.aborted && alive) error.value = failure; }
         finally { if (controller === current && alive) loading.value = false; }
     }
-    watch([tab, page, query], () => void load(), { immediate: true });
+    watch([tab, page, query, logFilters], () => void load(), { immediate: true });
     onBeforeUnmount(() => { alive = false; controller?.abort(); });
 
     function search(event?: SubmitEvent) {
@@ -65,6 +66,21 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
     }
     function confirm(title: string, description: string, execute: () => Promise<unknown>) {
         action.value = { title, description, execute }; open('action');
+    }
+    async function confirmServerDelete(item: McpServer) {
+        if (pending.value) return;
+        pending.value = true; error.value = null;
+        try {
+            const system = item.builtin ? item.business_system : undefined;
+            const preview = await (system ? api.mcpBuiltinDeletePreview(system) : api.mcpServerDeletePreview(item.id));
+            if (!alive) return;
+            action.value = { title: '删除 MCP 服务', description: `确认删除“${item.name}”？历史调用记录保留。`,
+                affectedTools: preview.tools, execute: () => system
+                    ? api.mcpDeleteBuiltinServer(system, preview.version, preview.tools_digest)
+                    : api.mcpDeleteServer(item.id, preview.version, preview.tools_digest) };
+            open('action');
+        } catch (failure) { if (alive) error.value = failure; }
+        finally { if (alive) pending.value = false; }
     }
     async function mutate(work: () => Promise<unknown>) {
         pending.value = true; modalError.value = null;
@@ -95,36 +111,66 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
     const json = (value: unknown) => JSON.stringify(value, null, 2);
 
     return () => <>
-        <PageHeader eyebrow="MCP 管理" title={{ tools: 'MCP 工具', servers: 'MCP 服务', audits: '管理审计', calls: '调用记录' }[tab.value]} />
+        <PageHeader eyebrow="MCP 管理" title={{ tools: 'MCP 工具', servers: 'MCP 服务', audits: '管理审计', calls: '调用记录' }[tab.value]}
+            action={tab.value === 'servers' && can(user.value,'mcp:edit')
+                ? <Button onClick={() => open('register')}><Plus size={14} />新增</Button> : undefined} />
         <Panel>
             {['tools', 'servers'].includes(tab.value) && <form class="system-filter-bar" onSubmit={search}>
                 <label>{tab.value === 'tools' ? '工具名称' : '服务名称'}<input class="ui-input" placeholder="请输入（支持模糊查询）" maxlength={100} value={name.value} onInput={event => name.value = (event.target as HTMLInputElement).value} /></label>
                 <div class="system-filter-actions"><Button type="submit" disabled={loading.value || pending.value}><Search size={14} />查询</Button><Button type="button" variant="secondary" disabled={loading.value || pending.value} onClick={() => { name.value = ''; search(); }}><RotateCcw size={14} />重置</Button></div>
-                {tab.value === 'servers' && can(user.value,'mcp:edit') && <Button type="button" onClick={() => open('register')}>登记服务</Button>}
+            </form>}
+            {(tab.value === 'calls' || tab.value === 'audits') && <form key={tab.value} class="system-filter-bar" onSubmit={event => {
+                event.preventDefault();
+                const form = new FormData(event.currentTarget as HTMLFormElement);
+                const requestId = String(form.get('request_id')).trim();
+                const status = String(form.get('status') || '');
+                const action = String(form.get('action') || '').trim();
+                page.value = 1;
+                logFilters.value = { request_id: requestId, ...(status ? { status } : {}), ...(action ? { action } : {}) };
+            }} onReset={() => { page.value = 1; logFilters.value = {}; }}>
+                <label>请求 ID<input class="ui-input" name="request_id" maxlength={100} /></label>
+                {tab.value === 'calls' ? <label>状态<select class="ui-select" name="status"><option value="">全部</option>{Object.entries(states).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+                    : <label>动作前缀<input class="ui-input" name="action" maxlength={128} /></label>}
+                <FilterActions disabled={loading.value || pending.value} />
             </form>}
             {error.value && <ErrorNotice error={error.value} />}
             {notice.value && <p role="status" class="p-3 text-sm">{notice.value}</p>}
             <div class="table-scroll"><table class="ui-table">
                 {tab.value === 'servers' ? <><thead><tr><th>序号</th><th>服务名称</th><th>业务系统</th><th>工具数</th><th>负责人</th><th>环境</th><th>固定地址</th><th class="text-center">状态</th><th class="text-center">操作</th></tr></thead>
                     <tbody>{servers.value.map((item, index) => <tr key={item.id}><td>{index + 1}</td><td>{item.name}</td><td>{item.business_system || '—'}</td><td>{item.tool_count ?? '—'}</td><td>{item.owner}</td><td>{item.environment === 1 ? '测试' : '生产'}</td><td class="break-all">{item.endpoint}</td><td class="text-center">{item.builtin ? (item.tool_count ? '内置 / 个人业务授权' : '暂未接入工具') : item.status ? '启用' : '停用'}</td><td class="text-center">
-                        {item.builtin ? (item.tool_count ? <RouterLink to="/security" class="ui-button ui-button--ghost">前往授权</RouterLink> : <span class="text-muted">待接入</span>) : <>
+                        {!item.builtin && <>
                         <Button variant="ghost" onClick={() => confirm(item.status ? '停用服务' : '启用服务', `确认${item.status ? '停用' : '启用'}“${item.name}”？已发出的请求不撤销。`, () => api.mcpServerAction(item.id, item.status ? 'disable' : 'enable', item.version))}>{item.status ? '停用' : '启用'}</Button>
                         <Button variant="ghost" disabled={!item.status} onClick={() => confirm('发现工具', `连接“${item.name}”执行initialize和tools/list。发现变化只创建待审核快照，不自动扩大授权。`, () => api.mcpServerAction(item.id, 'discover', item.version))}>发现工具</Button>
+                        {can(user.value,'mcp:edit') && canResource(user.value,'mcp_server',item.id,'edit') &&
+                            <Button variant="ghost" disabled={pending.value} onClick={() => void confirmServerDelete(item)}>删除</Button>}
                         </>}
+                        {item.builtin && user.value?.admin && can(user.value,'mcp:edit') &&
+                            <Button variant="ghost" disabled={pending.value || !item.deletable} title={!item.deletable ? '需先完成本地 0034 迁移' : undefined}
+                                onClick={() => void confirmServerDelete(item)}>删除</Button>}
                     </td></tr>)}</tbody></> : tab.value === 'tools' ? <><thead><tr><th>序号</th><th>工具</th><th>服务</th><th>版本ID</th><th class="text-center">状态</th><th class="text-center">操作</th></tr></thead>
-                    <tbody>{tools.value.map((item, index) => <tr key={item.id}><td>{index + 1}</td><td>{item.name}</td><td>{item.server_name}</td><td title={item.digest}>{item.builtin ? '内置配置' : item.id}</td><td class="text-center">{item.builtin ? '按个人业务权限查询' : <>{['待审核', '已发布', '停用'][item.status]}{!item.server_status ? ' / 服务停用' : ''}</>}</td><td class="text-center">
-                        <Button variant="ghost" onClick={() => open('detail', item)}>契约详情</Button>
+                    <tbody>{tools.value.map((item, index) => <tr key={item.id}><td>{index + 1}</td><td><DetailLink onClick={() => open('detail', item)}>{item.name}</DetailLink></td><td>{item.server_name}</td><td title={item.digest}>{item.builtin ? '内置配置' : item.id}</td><td class="text-center">{item.builtin ? '按个人业务权限查询' : <>{['待审核', '已发布', '停用'][item.status]}{!item.server_status ? ' / 服务停用' : ''}</>}</td><td class="text-center">
                         {can(user.value,'mcp:publish') && canResource(user.value,'mcp_server',item.server_id,'publish') && !item.builtin && <><Button variant="ghost" onClick={() => open('publish', item)}>发布版本</Button><Button variant="ghost" disabled={item.status !== 1} onClick={() => confirm('停用工具', `确认停用“${item.name}”的当前版本？历史快照和调用记录保留。`, () => api.mcpDisable(item.id, item.version))}>停用</Button></>}
-                        {item.builtin ? <><RouterLink to="/security" class="ui-button ui-button--ghost">业务授权</RouterLink><RouterLink to="/" class="ui-button ui-button--ghost">前往工作台</RouterLink></> : <Button variant="ghost" disabled={!item.available} onClick={() => open('call', item)}>调用</Button>}
-                    </td></tr>)}</tbody></> : tab.value === 'calls' ? <><thead><tr><th>序号</th><th>工具版本</th><th>员工</th><th>请求ID</th><th>耗时</th><th class="text-center">状态</th><th class="text-center">操作</th></tr></thead>
-                    <tbody>{calls.value.map((item, index) => <tr key={item.id}><td>{(page.value - 1) * 20 + index + 1}</td><td>{item.tool_id}</td><td>{item.user_id}</td><td>{item.request_id}</td><td>{item.elapsed_ms} ms</td><td class="text-center">{states[item.status]}</td><td class="text-center"><Button variant="ghost" onClick={() => { open('detail'); detail.value = item; }}>详情</Button></td></tr>)}</tbody></> : <><thead><tr><th>序号</th><th>动作</th><th>目标</th><th>时间</th><th>请求ID</th><th class="text-center">操作</th></tr></thead>
-                    <tbody>{audits.value.map((item, index) => <tr key={item.id}><td>{(page.value - 1) * 20 + index + 1}</td><td>{item.action}</td><td>{item.target_id}</td><td>{item.created_at}</td><td>{item.request_id}</td><td class="text-center"><Button variant="ghost" onClick={() => { open('detail'); detail.value = item; }}>详情</Button></td></tr>)}</tbody></>}
+                        {!item.builtin && <Button variant="ghost" disabled={!item.available} onClick={() => open('call', item)}>调用</Button>}
+                        {!item.builtin && can(user.value,'mcp:publish') && canResource(user.value,'mcp_server',item.server_id,'publish') &&
+                            <Button variant="ghost" onClick={() => confirm('删除 MCP 工具', `确认删除“${item.name}”（版本 ${item.id}）？历史调用记录保留。`, () => api.mcpDeleteTool(item.id, item.version))}>删除</Button>}
+                        {item.builtin && item.business_system && user.value?.admin && can(user.value,'mcp:publish') &&
+                            <Button variant="ghost" disabled={pending.value || !item.deletable} title={!item.deletable ? '需先完成本地 0034 迁移' : undefined}
+                                onClick={() => confirm('删除 MCP 工具', `确认删除“${item.name}”？`,
+                                    () => api.mcpDeleteBuiltinTool(item.business_system!, item.id.slice('builtin:'.length), item.version))}>删除</Button>}
+                    </td></tr>)}</tbody></> : tab.value === 'calls' ? <><thead><tr><th>序号</th><th>工具版本</th><th>员工</th><th>请求ID</th><th>耗时</th><th class="text-center">状态</th></tr></thead>
+                    <tbody>{calls.value.map((item, index) => <tr key={item.id}><td>{(page.value - 1) * 20 + index + 1}</td><td>{item.tool_id}</td><td>{item.user_id}</td><td><DetailLink onClick={() => { open('detail'); detail.value = item; }}>{item.request_id || item.id}</DetailLink></td><td>{item.elapsed_ms} ms</td><td class="text-center">{states[item.status]}</td></tr>)}</tbody></> : <><thead><tr><th>序号</th><th>动作</th><th>目标</th><th>时间</th><th>请求ID</th></tr></thead>
+                    <tbody>{audits.value.map((item, index) => <tr key={item.id}><td>{(page.value - 1) * 20 + index + 1}</td><td>{item.action}</td><td>{item.target_id}</td><td>{item.created_at}</td><td><DetailLink onClick={() => { open('detail'); detail.value = item; }}>{item.request_id || item.id}</DetailLink></td></tr>)}</tbody></>}
             </table></div>
             {!loading.value && !(tab.value === 'tools' ? tools.value.length : tab.value === 'servers' ? servers.value.length : tab.value === 'calls' ? calls.value.length : audits.value.length) && <p class="p-6 text-center text-sm text-muted">暂无可查看的记录。</p>}
             {['calls', 'audits'].includes(tab.value) && <AccessPagination page={page.value} total={total.value} loading={loading.value} onPage={value => page.value = value} />}
         </Panel>
-        {dialog.value && <Modal title={dialog.value === 'action' ? action.value?.title || '确认操作' : { register: '登记 MCP 服务', publish: '审核发布与授权', call: '手动调用只读工具', detail: '详情' }[dialog.value]} busy={pending.value} error={modalError.value} onClose={() => { dialog.value = null; result.value = null; }}>
-            {dialog.value === 'detail' ? <pre class="whitespace-pre-wrap break-all text-sm">{json(detail.value)}</pre> : dialog.value === 'action' ? <><p class="mb-4 text-sm">{action.value?.description}</p><Button busy={pending.value} onClick={() => { const work = action.value?.execute; if (work) void mutate(work); }}>确认</Button></> : <form class="grid gap-4" onSubmit={event => void submit(event)}>
+        {dialog.value && <Modal title={dialog.value === 'action' ? action.value?.title || '确认操作' : { register: '新增', publish: '审核发布与授权', call: '手动调用只读工具', detail: '详情' }[dialog.value]} busy={pending.value} error={modalError.value} onClose={() => { dialog.value = null; result.value = null; }}>
+            {dialog.value === 'detail' ? <pre class="whitespace-pre-wrap break-all text-sm">{json(detail.value)}</pre> : dialog.value === 'action' ? <><p class="mb-4 text-sm">{action.value?.description}</p>
+                {action.value?.affectedTools && <div class="mb-4 text-sm">
+                    <p>{action.value.affectedTools.length ? `将一并删除以下 ${action.value.affectedTools.length} 个工具版本：` : '该服务下没有关联工具。'}</p>
+                    <ul class="mt-2 max-h-60 list-disc overflow-auto pl-5">{action.value.affectedTools.map(item => <li key={item.id}>{item.name}（版本 {item.id}）</li>)}</ul>
+                </div>}
+                <Button busy={pending.value} onClick={() => { const work = action.value?.execute; if (work) void mutate(work); }}>确认</Button></> : <form class="grid gap-4" onSubmit={event => void submit(event)}>
                 {dialog.value === 'register' ? <>
                     <Field label="名称" required maxlength={100} onInput={event => draft.value.name = (event.target as HTMLInputElement).value} />
                     <Field label="负责人" required maxlength={100} onInput={event => draft.value.owner = (event.target as HTMLInputElement).value} />
@@ -142,7 +188,7 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
                     <p class="text-sm text-muted">调用键：{commandKey.value}。结果未确认时请到调用记录核对，勿重复执行。</p>
                     {result.value && <pre class="whitespace-pre-wrap break-all text-sm">{json(result.value)}</pre>}
                 </>}
-                <Button type="submit" busy={pending.value} disabled={dialog.value === 'call' && submitted.value}>{dialog.value === 'register' ? '保存登记' : dialog.value === 'publish' ? '确认发布版本' : sentArguments.value ? '查询本次提交状态' : '确认调用'}</Button>
+                <Button type="submit" busy={pending.value} disabled={dialog.value === 'call' && submitted.value}>{dialog.value === 'register' ? '保存' : dialog.value === 'publish' ? '确认发布版本' : sentArguments.value ? '查询本次提交状态' : '确认调用'}</Button>
             </form>}
         </Modal>}
     </>;

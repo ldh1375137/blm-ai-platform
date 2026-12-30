@@ -46,7 +46,7 @@ class InternalServiceClient:
         try:
             response = await self.client.post(url, headers=headers, json=body, timeout=timeout, follow_redirects=False)
         except (httpx.RequestError, TimeoutError):
-            raise AppError(503, "agent_service_unavailable", "Agent内部执行服务暂不可用，已登记的调用不盲目重试") from None
+            raise AppError(503, "agent_service_unavailable", "Agent内部执行服务暂不可用，已记录的调用不盲目重试") from None
         if response.status_code != 200:
             try:
                 code = response.json()["error"]["code"]
