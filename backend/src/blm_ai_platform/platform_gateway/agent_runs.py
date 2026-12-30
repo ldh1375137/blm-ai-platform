@@ -14,6 +14,7 @@ from blm_ai_platform.platform_gateway.admin import require_browser_principal
 from blm_ai_platform.platform_gateway.agent_runtime_models import agent_event, agent_run
 from blm_ai_platform.platform_gateway.agent_schemas import AgentSchema, ObjectId
 from blm_ai_platform.platform_gateway.agents import definition, enabled
+from blm_ai_platform.shared.db.schema import BUSINESS_TOOL_CONFIG_REVISIONS
 from blm_ai_platform.shared.authorization import require_capability, require_resource
 from blm_ai_platform.shared.browser_auth import protect_browser_request
 from blm_ai_platform.shared.errors import AppError
@@ -50,7 +51,7 @@ async def access(db, actor, agent_id, *, run=False):
     if run:
         require_capability(actor, "agent:run")
         require_resource(actor, "agent", agent_id, "run")
-    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {"20261228_0031", "20261228_0032", "20261229_0033", "20261230_0034", "20261230_0035"}:
+    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {"20261228_0031", "20261228_0032", "20261229_0033", "20261230_0034", *BUSINESS_TOOL_CONFIG_REVISIONS}:
         raise AppError(503, "agent_checkpoint_migration_required", "Agent沙箱任务需完成0031迁移及独立授权")
     await definition(db, agent_id)
 

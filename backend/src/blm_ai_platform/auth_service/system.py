@@ -245,7 +245,7 @@ async def save_role(body, account, session, object_id=None):
     if menu_ids != available:
         raise AppError(422, "invalid_menu", "菜单不存在")
     if (object_id == 4 and 101 not in menu_ids) or (object_id != 4 and not menu_ids.intersection({101, 102})):
-        raise AppError(422, "required_home", "须保留欢迎页菜单；其他角色也可沿用内部模型菜单")
+        raise AppError(422, "required_home", "须保留欢迎页菜单；其他角色也可沿用逻辑模型菜单")
     object_id = await write_record(session, auth_role, body, object_id, account, "system:role:save")
     for table, field, values in [(role_permission, "permission", body.permissions), (role_menu, "menu_id", list(menu_ids))]:
         await session.execute(table.update().where(table.c.role_id == object_id, table.c.tenant_id == 0).values(is_deleted=1, **modification(account)))

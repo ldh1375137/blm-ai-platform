@@ -133,6 +133,7 @@ export interface ModelApplication {
     requested_monthly_budget: string; currency: ModelCurrency; reason: string; estimated_usage: string;
     valid_until: string; status: Exclude<ApplicationStatus, ''>; version: number; created_at: string;
     decision: { reason: string; actor: string; created_at: string; approved_monthly_budget: string | null; valid_until: string | null } | null;
+    grant?: ModelGrant | null;
 }
 export interface ModelGrant {
     id: string; application_id: string; user_id: string; applicant_name: string; product_code: string; product_name: string;
@@ -437,6 +438,9 @@ export const api = {
     }) => request<ProviderOverview>(`/api/v1/admin/${provider}/models/${encodeURIComponent(model)}`, {
         method: 'PUT', body: JSON.stringify(body),
     }),
+    createProviderModel: (provider: ProviderOverview['provider'], body: {
+        model_code: string; name: string; status: number; debug_max_tokens: number; context_window?: number;
+    }) => request<ProviderOverview>(`/api/v1/admin/${provider}/models`, { method: 'POST', body: JSON.stringify(body) }),
     modelCatalog: (page: number, signal?: AbortSignal, name = '') => request<Paged<ModelProduct>>(`/api/v1/model-catalog?page=${page}&name=${encodeURIComponent(name)}`, { signal }),
     modelProducts: (page: number, signal?: AbortSignal, name = '') => request<Paged<ModelProduct>>(`/api/v1/admin/model-products?page=${page}&name=${encodeURIComponent(name)}`, { signal }),
     modelDeployments: (signal?: AbortSignal) => request<ModelDeployment[]>('/api/v1/admin/model-deployments', { signal }),

@@ -11,8 +11,15 @@ export const OverviewPage = defineComponent(() => {
     const { user } = toRefs(useAuth());
     const route = useRoute();
     const navigation = inject<Ref<SystemMenu[]>>('navigation', ref([]));
-    const date = computed(() => new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' }));
-    const entries = computed(() => navigation.value.filter(item => item.welcome_entry && item.path !== '/chat').sort((a,b)=>b.kind-a.kind));
+    const date = computed(() => new Date().toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' }));
+    const entries = computed(() => {
+        const shortcuts = navigation.value.filter(item => item.welcome_entry && item.path !== '/chat')
+            .sort((a, b) => b.kind - a.kind);
+        const catalog = shortcuts.find(item => item.path === '/model-catalog');
+        const modelGroup = catalog && navigation.value.find(item => item.id === catalog.parent_id && item.kind === 1);
+        if (!modelGroup) return shortcuts;
+        return shortcuts.filter(item => item.id !== modelGroup.id).map(item => item === catalog ? modelGroup : item);
+    });
     const chat = computed(() => navigation.value.find(item => item.path === '/chat'));
     const icons = {book:BookOpen,boxes:Boxes,settings:Settings2,plug:Plug};
     return () => {

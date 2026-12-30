@@ -12,6 +12,7 @@ from blm_ai_platform.platform_gateway.agent_models import agent, agent_version
 from blm_ai_platform.platform_gateway.agent_runtime_models import agent_event, agent_outbox, agent_run
 from blm_ai_platform.platform_gateway.agents import canonical_hash
 from blm_ai_platform.platform_gateway.agent_schemas import AgentDraft
+from blm_ai_platform.shared.db.schema import BUSINESS_TOOL_CONFIG_REVISIONS
 from blm_ai_platform.shared.errors import AppError
 
 
@@ -31,7 +32,7 @@ async def clock(db):
 
 
 async def require_schema(db):
-    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {"20261228_0030", "20261228_0031", "20261228_0032", "20261229_0033", "20261230_0034", "20261230_0035"}:
+    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {"20261228_0030", "20261228_0031", "20261228_0032", "20261229_0033", "20261230_0034", *BUSINESS_TOOL_CONFIG_REVISIONS}:
         raise AppError(503, "agent_runtime_migration_required", "Agent调度需先完成0030迁移")
 
 

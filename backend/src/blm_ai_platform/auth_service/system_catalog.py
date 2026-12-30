@@ -5,7 +5,7 @@ from pathlib import Path
 
 import sqlalchemy as sa
 
-from blm_ai_platform.shared.db.schema import BUSINESS_TOOL_CONFIG_REVISION
+from blm_ai_platform.shared.db.schema import BUSINESS_TOOL_CONFIG_REVISIONS
 
 PERMISSIONS = {
     "user:read": "查看用户", "department:read": "查看部门", "audit:read": "查看审计",
@@ -17,7 +17,7 @@ ADMIN_ONLY = {"role:assign", "model:manage", "system:role:manage", "system:menu:
 ROUTES = {
     "/chat": "",
     "/": "", "/model-catalog": "", "/usage": "", "/team-usage": "", "/api-keys": "", "/security": "", "/tools": "",
-    "/models": "model:manage", "/approvals": "model:manage", "/model-publishing": "model:manage", "/employee-keys": "model:manage",
+    "/models": "model:manage", "/approvals": "model:manage", "/employee-keys": "model:manage",
     "/invocation-settings": "model:manage", "/accounts": "user:read", "/organization": "department:read",
     "/roles": "system:role:manage", "/menus": "system:menu:manage", "/dictionaries": "system:dict:manage",
     "/identity-audits": "audit:read", "/services": "model:manage",
@@ -36,11 +36,10 @@ DEFAULT_MENUS = [
     (40, 0, "个人中心", "", "users", 1, 40),
     (101, 0, "欢迎页", "/", "dashboard", 2, 1),
     (105, 0, "Chat 对话", "/chat", "book", 2, 2),
-    (102, 20, "内部模型", "/model-catalog", "boxes", 2, 26),
+    (102, 20, "逻辑模型", "/model-catalog", "boxes", 2, 26),
     (104, 50, "我的用量", "/usage", "activity", 2, 5),
     (201, 20, "模型接入", "/models", "boxes", 2, 10),
-    (202, 20, "模型发布", "/model-publishing", "boxes", 2, 20),
-    (203, 20, "使用审批", "/approvals", "clipboard", 2, 30),
+    (203, 20, "模型审批", "/approvals", "clipboard", 2, 30),
     (204, 50, "成本趋势", "/invocation-settings", "chart", 2, 20),
     (205, 60, "工具目录", "/mcp/tools", "settings", 2, 10),
     (206, 50, "员工用量", "/team-usage", "activity", 2, 10),
@@ -96,7 +95,7 @@ for domain, actions in {"agent": ["create","read","edit","run","publish","approv
 ROUTES.update({"/permissions": "", "/connections": "connector:read", "/client-applications": "app:read"})
 
 ROUTES.update({"/skills":"skill:read", "/skills/manage":"skill:edit", "/models":"model:read",
-    "/model-publishing":"model:publish", "/approvals":"model:subscription:review",
+    "/approvals":"model:subscription:review",
     "/employee-keys":"key:manage", "/budget-settings":"budget:manage", "/invocation-settings":"cost:read",
     "/mcp/servers":"mcp:read", "/mcp/audits":"log:metadata:read"})
 PERMISSIONS["tool:*"] = "tool全部能力（不包含对象授权）"
@@ -106,7 +105,7 @@ async def tool_permissions(db):
     remote_names = (await db.scalars(sa.text(
         "SELECT DISTINCT name FROM fd_mcp_tool_version WHERE tenant_id=0 AND is_deleted=0"))).all()
     permissions = {f"tool:{name}:call": f"调用工具：{name}" for name in remote_names}
-    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) == BUSINESS_TOOL_CONFIG_REVISION:
+    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) in BUSINESS_TOOL_CONFIG_REVISIONS:
         rows = (await db.execute(sa.text("SELECT name, JSON_UNQUOTE(JSON_EXTRACT(definition, '$.title')) AS title "
             "FROM fd_mcp_builtin_tool_config"))).all()
         permissions.update({f"tool:{name}:call": f"调用工具：{title or name}" for name, title in rows})

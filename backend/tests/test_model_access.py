@@ -311,7 +311,7 @@ class AccessMySQLFixture(unittest.IsolatedAsyncioTestCase):
 
 
 class AccessMySQLTests(AccessMySQLFixture):
-    fixture_permissions = {4: ["model:read", "model:publish", "model:subscription:review", "budget:manage"]}
+    fixture_permissions = {4: ["model:read", "model:edit", "model:publish", "model:subscription:review", "budget:manage"]}
 
     async def test_full_approval_persists_decision_grant_budget_and_audit(self):
         application = await self.submit()
@@ -322,10 +322,22 @@ class AccessMySQLTests(AccessMySQLFixture):
         self.assertEqual(grants[0]["monthly_budget"], "80.000000")
         self.assertEqual(grants[0]["status"], "active")
         self.assertTrue(grants[0]["invocation_available"])
+        queue = self.accept(await self.request("GET", "/admin/model-applications?status=approved", 101))["items"]
+        self.assertEqual(queue[0]["id"], application["id"])
+        self.assertEqual(queue[0]["grant"], grants[0])
         totals = await self.counts()
         for table in (model_application, model_decision, model_grant, grant_budget):
             self.assertEqual(totals[table.name], 1)
         self.assertEqual(totals[access_audit.name], 4)
+
+    async def test_create_provider_model_enforces_capability_and_unique_code(self):
+        path = "/admin/deepseek/models"
+        body = dict(model_code="fixture-new", name="合成模型", debug_max_tokens=128, context_window=1024)
+        self.accept(await self.request("POST", path, 201, body), 403)
+        provider = self.accept(await self.request("POST", path, 101, body), 201)
+        model = next(item for item in provider["models"] if item["id"] == body["model_code"])
+        self.assertEqual((model["status"], model["max_output_tokens"], model["context_window"]), (0, 128, 1024))
+        self.accept(await self.request("POST", path, 101, body), 409)
 
     async def test_rejection_records_opinion_without_creating_grant(self):
         application = await self.submit()

@@ -16,6 +16,7 @@ from blm_ai_platform.platform_gateway.agent_runtime_models import agent_event, a
 from blm_ai_platform.platform_gateway.agent_schemas import AgentSchema
 from blm_ai_platform.platform_gateway.agents import definition, enabled
 from blm_ai_platform.platform_gateway.invocation_models import usage_attempt
+from blm_ai_platform.shared.db.schema import BUSINESS_TOOL_CONFIG_REVISIONS
 from blm_ai_platform.shared.authorization import require_capability, require_resource
 from blm_ai_platform.shared.browser_auth import protect_browser_request
 from blm_ai_platform.shared.context import get_request_context
@@ -50,7 +51,7 @@ async def access(request, db, actor, agent_id, *, execute=False):
             raise AppError(503, "agent_runtime_disabled", "正式Agent任务尚未启用")
         require_capability(actor, "agent:run")
         require_resource(actor, "agent", agent_id, "run")
-    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {"20261228_0032", "20261229_0033", "20261230_0034", "20261230_0035"}:
+    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {"20261228_0032", "20261229_0033", "20261230_0034", *BUSINESS_TOOL_CONFIG_REVISIONS}:
         raise AppError(503, "agent_delivery_migration_required", "正式Agent需完成0032迁移与授权")
     return await definition(db, agent_id)
 

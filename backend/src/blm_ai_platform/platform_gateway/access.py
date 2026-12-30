@@ -416,7 +416,14 @@ async def application_page(session: AsyncSession, actor: BrowserPrincipal, page:
     rows = (await session.execute(sa.select(model_application).where(*conditions)
         .order_by(model_application.c.create_date.desc(), model_application.c.id.desc())
         .offset((page - 1) * 20).limit(20))).mappings().all()
-    return dict(items=await application_views(session, rows), total=total, page=page, page_size=20)
+    items = await application_views(session, rows)
+    if admin and rows:
+        grant_conditions = [*grant_scope(actor, admin=True), model_grant.c.application_id.in_([row["id"] for row in rows])]
+        grants = (await session.execute(grant_rows(grant_conditions))).mappings().all()
+        by_application = {grant["application_id"]: grant for grant in await grant_views(session, grants)}
+        for item in items:
+            item["grant"] = by_application.get(item["id"])
+    return dict(items=items, total=total, page=page, page_size=20)
 
 
 @router.get("/model-applications", summary="仅查看本人申请，部门负责人不默认获得他人申请正文")
@@ -529,22 +536,34 @@ async def decide(application_id: PathId, body: DecisionInput, actor: Administrat
     return (await application_views(session, [updated]))[0]
 
 
-async def grant_page(actor: BrowserPrincipal, session: AsyncSession, page: int, *, admin: bool) -> dict:
+def grant_scope(actor: BrowserPrincipal, *, admin: bool):
     conditions = [common_filter(model_grant)]
     if not admin:
         conditions.append(model_grant.c.user_id == int(actor.id))
     elif not actor.admin:
         conditions.append(model_grant.c.user_id.in_(actor.management_user_ids))
-    total = await session.scalar(sa.select(sa.func.count()).select_from(model_grant).where(*conditions))
-    rows = (await session.execute(sa.select(model_grant, grant_budget.c.currency, grant_budget.c.monthly_limit,
-                                          model_application.c.applicant_name)
+    return conditions
+
+
+def grant_rows(conditions):
+    return (sa.select(model_grant, grant_budget.c.currency, grant_budget.c.monthly_limit, model_application.c.applicant_name)
         .select_from(model_grant.join(grant_budget, model_grant.c.id == grant_budget.c.grant_id)
                      .join(model_application, model_grant.c.application_id == model_application.c.id))
-        .where(*conditions, common_filter(grant_budget), common_filter(model_application))
+        .where(*conditions, common_filter(grant_budget), common_filter(model_application)))
+
+
+async def grant_page(actor: BrowserPrincipal, session: AsyncSession, page: int, *, admin: bool) -> dict:
+    conditions = grant_scope(actor, admin=admin)
+    total = await session.scalar(sa.select(sa.func.count()).select_from(model_grant).where(*conditions))
+    rows = (await session.execute(grant_rows(conditions)
         .order_by(model_grant.c.create_date.desc(), model_grant.c.id.desc())
         .offset((page - 1) * 20).limit(20))).mappings().all()
+    return dict(items=await grant_views(session, rows), total=total, page=page, page_size=20)
+
+
+async def grant_views(session: AsyncSession, rows) -> list[dict]:
     if not rows:
-        return dict(items=[], total=total, page=page, page_size=20)
+        return []
     products = (await session.execute(sa.select(model_product).where(
         model_product.c.tenant_id == 0, model_product.c.id.in_({row["product_id"] for row in rows}),
     ))).mappings().all()
@@ -578,7 +597,7 @@ async def grant_page(actor: BrowserPrincipal, session: AsyncSession, page: int, 
             effective_monthly_cap=str(min(parent["monthly_limit"], row["monthly_limit"])) if status == "active" else "0",
             valid_from=iso_date(row["valid_from"]), valid_until=iso_date(row["valid_until"]),
             revoke_reason=row["revoke_reason"], invocation_available=status == "active"))
-    return dict(items=items, total=total, page=page, page_size=20)
+    return items
 
 
 @router.get("/model-grants", summary="本人授权与批准预算；有效资格仍需Key、费率及四层预算才能调用")

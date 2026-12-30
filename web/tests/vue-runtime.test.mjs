@@ -18,6 +18,14 @@ const menus = [['1', '/', '欢迎页'], ['2', '/organization', '部门管理'], 
     .map(([id, path, name]) => ({ id, parent_id: '0', path, name, kind: 2, icon: 'menu', sort_order: 0, visible: 1, status: 1, version: 1 }));
 const role = { id: 5, name: '测试角色', code: 'fixture', remark: '', status: 0, version: 1,
     builtin: false, permissions: ['department:read'], menu_ids: ['2'] };
+const fixtureRoute = { id: '601', version: 1, provider: 'deepseek', model: 'deepseek-flash', resource_id: '801', destination: 'https://fixture.invalid', data_policy: '合成文本', fallback: '无' };
+const fixtureApproval = { id: '702', applicant_id: '201', applicant_name: '合成员工', product_name: '隔离模型', route: fixtureRoute,
+    requested_monthly_budget: '2', currency: 'CNY', reason: '合成审批用途', status: 'pending', version: 1,
+    created_at: '2026-12-22T01:00:00Z', valid_until: '2099-01-01T00:00:00Z' };
+const providerFixture = Object.fromEntries(['deepseek', 'qwen'].map(provider => [provider, {
+    provider, name: provider, base_url: 'https://fixture.invalid', configured: true, enabled: true, status: 'connected', timeout_seconds: 60, version: 1,
+    models: [{ id: `${provider}-fixture`, name: `${provider} 合成型号`, status: 1, version: 1, max_output_tokens: 10, context_window: 100 }],
+}]));
 let signedIn = false;
 let department = { id: '10', name: '测试部门', status: 0, version: 3, parent_id: '0', parent_outside_scope: false };
 let directorySynced = false;
@@ -317,7 +325,7 @@ async function waitFor(expression) {
 
 async function navigate(path, text) {
     await command('Page.navigate', { url: origin + path });
-    await waitFor(`location.pathname === ${JSON.stringify(path)} && document.body.innerText.includes(${JSON.stringify(text)})`);
+    await waitFor(`location.pathname === ${JSON.stringify(path)} && document.body?.innerText.includes(${JSON.stringify(text)})`);
 }
 
 async function click(text, scope = 'document') {
@@ -342,7 +350,7 @@ before(async () => {
                 for await (const chunk of request) chunks.push(chunk);
                 const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
                 let status = 200, data;
-                if (/model-|virtual-key/.test(path)) businessRequests.push({ path, method: request.method, search: new URL(request.url, 'http://fixture').search, body });
+                if (/model-|virtual-key|\/admin\/(deepseek|qwen)(?:\/|$)/.test(path)) businessRequests.push({ path, method: request.method, search: new URL(request.url, 'http://fixture').search, body });
                 if (path.startsWith('/api/v1/chat/')) chatRequests.push({ path, method: request.method, body });
                 if (/^\/services\/(auth|platform|mcp)\/(healthz|readyz)$/.test(path)) data={status:'ready',checks:{mysql:'ok',schema:'ok',redis:'ok'}};
                 else if (path.startsWith('/api/v1/agents')) {
@@ -518,7 +526,12 @@ before(async () => {
                 else if (path === '/api/v1/chat/conversations/901') data = chatConversation;
                 else if (path === '/api/v1/budget-currency') data = { currency: 'CNY', usd_cny: rateAvailable ? '7' : '0', rate_available: rateAvailable, source: '隔离ECB参考汇率', rate_date: rateAvailable ? '2026-12-23' : null, version: 1 };
                 else if (path === '/api/v1/admin/company-model-budgets') data = [{ currency: 'CNY', monthly_limit: '70.00', status: 1, version: 1 }];
-                else if (path === '/api/v1/admin/model-products') data = { items: [], total: 0 };
+                else if (/^\/api\/v1\/admin\/(deepseek|qwen)$/.test(path)) data = providerFixture[path.split('/').at(-1)];
+                else if (path === '/api/v1/admin/deepseek/models' && request.method === 'POST') {
+                    providerFixture.deepseek.models.push({ id: body.model_code, name: body.name, status: body.status, version: 1, max_output_tokens: body.debug_max_tokens });
+                    data = providerFixture.deepseek;
+                }
+                else if (path === '/api/v1/admin/model-products') data = { items: [{ id: '501', code: 'fixture-chat', name: '隔离模型', available: true, status: 1, route: fixtureRoute }], total: 1 };
                 else if (path === '/api/v1/admin/model-deployments') data = [
                     { id: '801', provider: 'deepseek', model: 'deepseek-flash', name: '合成主部署' },
                     { id: '802', provider: 'qwen', model: 'qwen-plus', name: '合成备用部署' },
@@ -551,6 +564,10 @@ before(async () => {
                 else if (path === '/v1/chat/completions') {
                     modelTestRequests.push({ body, bearerMatches: request.headers.authorization === 'Bearer synthetic-revealed-key', idempotency: request.headers['idempotency-key'] });
                     data = { id: 'synthetic-completion', choices: [{ message: { content: 'OK' }, finish_reason: 'stop' }], usage: { prompt_tokens: 3, completion_tokens: 1, total_tokens: 4 } };
+                }
+                else if (path === '/api/v1/admin/model-applications') data = { items: [fixtureApproval], total: 1 };
+                else if (path === '/api/v1/admin/model-applications/702/decisions') {
+                    fixtureApproval.status = 'rejected'; data = fixtureApproval;
                 }
                 else if (/^\/api\/v1\/(admin\/|department\/)?(model-applications|model-grants|model-usage)$/.test(path)) data = { items: [], total: 0 };
                 else if (path === '/api/v1/virtual-key') data = { version: 1, key: fixtureKey };
@@ -789,18 +806,18 @@ test('Administrator legacy authorization URL redirects to catalog without employ
     await command('Page.navigate', { url: origin + '/applications' });
     await waitFor("location.pathname === '/model-catalog' && document.body.innerText.includes('隔离模型')");
     assert.equal(await evaluate("document.body.innerText.includes('申请记录') || document.body.innerText.includes('申请模型')"), false);
-    assert.ok(businessRequests.some(item => item.path === '/api/v1/model-catalog'));
+    assert.ok(businessRequests.some(item => item.path === '/api/v1/admin/model-products'));
     assert.equal(businessRequests.some(item => item.path === '/api/v1/model-applications'), false);
 });
 
 test('Approval page defaults to all application statuses', async () => {
     menus.push({ id: '203', parent_id: '20', path: '/approvals', name: '使用审批', kind: 2, icon: 'menu', visible: 1, status: 1 });
     businessRequests.length = 0;
-    await navigate('/approvals', '使用审批');
+    await navigate('/approvals', '模型审批');
     await waitFor("!!document.querySelector('.system-filter-bar select')");
     assert.equal(await evaluate("document.querySelector('.system-filter-bar select').value"), '');
     assert.ok(businessRequests.some(item => item.path === '/api/v1/admin/model-applications' && new URLSearchParams(item.search).get('status') === ''));
-    await waitFor("document.title === '使用审批 · BLM AI'");
+    await waitFor("document.title === '模型审批 · BLM AI'");
     await fill('.system-filter-bar input', 'deepseek');
     businessRequests.length = 0;
     await click('查询', 'document.querySelector(".system-filter-actions")');
@@ -810,11 +827,49 @@ test('Approval page defaults to all application statuses', async () => {
     await click('重置', 'document.querySelector(".system-filter-actions")');
     assert.equal(await evaluate("document.querySelector('.system-filter-bar input').value"), '');
     assert.ok(businessRequests.some(item => item.path === '/api/v1/admin/model-applications' && new URLSearchParams(item.search).get('model_code') === ''));
+    await waitFor("document.querySelector('tbody')?.innerText.includes('SP-702')");
+    assert.equal(await evaluate("[...document.querySelectorAll('main button')].some(button => ['申请审批','公司授权'].includes(button.textContent.trim()))"), false);
+    await click('SP-702');
+    await waitFor("document.querySelector('dialog')?.innerText.includes('申请详情')");
+    assert.equal(await evaluate("!!document.querySelector('dialog #decision-choice')"), false);
+    await click('关闭', 'document.querySelector("dialog")');
+    await click('审批');
+    await waitFor("!!document.querySelector('dialog #decision-choice')");
+    await evaluate("document.querySelector('#decision-choice').value='reject'; document.querySelector('#decision-choice').dispatchEvent(new Event('change',{bubbles:true}))");
+    await click('确认驳回', 'document.querySelector("dialog")');
+    await waitFor("!document.querySelector('dialog') && document.body.innerText.includes('申请已驳回')");
+    assert.equal(businessRequests.findLast(item => item.path.endsWith('/702/decisions')).body.decision, 'reject');
 });
 
 test('Only the current menu group expands after navigation', async () => {
     await navigate('/model-catalog', '隔离模型');
     assert.deepEqual(await evaluate("[...document.querySelectorAll('.app-menu-group-title')].filter(el => el.getAttribute('aria-expanded') === 'true').map(el => el.textContent.trim())"), ['工作空间']);
+});
+
+test('Model connection combines providers, filters rows and creates a model through one form', async () => {
+    const previousPermissions = user.permissions;
+    user.permissions = [...previousPermissions, 'model:edit'];
+    menus.push({ id: '201', parent_id: '20', path: '/models', name: '模型接入', kind: 2, icon: 'menu', visible: 1, status: 1 });
+    try {
+        await navigate('/models', 'qwen 合成型号');
+        assert.equal(await evaluate("document.querySelectorAll('tbody tr').length"), 2);
+        await fill('input[name=keyword]', 'qwen');
+        await click('查询');
+        assert.equal(await evaluate("document.querySelectorAll('tbody tr').length"), 1);
+        await click('重置');
+        await click('新增');
+        await waitFor("!!document.querySelector('dialog input[name=model_code]')");
+        await fill('input[name=model_code]', 'fixture-new');
+        await fill('input[name=model_name]', '合成新增型号');
+        await fill('input[name=limit]', '16');
+        await click('保存', 'document.querySelector("dialog")');
+        await waitFor("!document.querySelector('dialog') && document.querySelector('tbody').innerText.includes('合成新增型号')");
+        assert.equal(businessRequests.findLast(item => item.path === '/api/v1/admin/deepseek/models').body.status, 0);
+        await click('合成新增型号');
+        await waitFor("document.querySelector('dialog')?.innerText.includes('模型详情')");
+        assert.equal(await evaluate("document.querySelector('dialog').innerText.includes('fixture-new')"), true);
+        await click('关闭', 'document.querySelector("dialog")');
+    } finally { user.permissions = previousPermissions; }
 });
 
 test('Administrator personal Key stays separate and employee management supports revocation', async () => {
@@ -823,6 +878,7 @@ test('Administrator personal Key stays separate and employee management supports
     await navigate('/employee-keys','员工密钥');
     await waitFor("location.pathname === '/employee-keys' && document.body.innerText.includes('合成员工')");
     assert.equal(await evaluate("document.body.innerText.includes('领取个人 Key')"), false);
+    assert.equal(await evaluate("['user_id','public_id'].every(name => getComputedStyle(document.querySelector(`input[name=\"${name}\"]`).parentElement).display === 'flex')"), true);
     await fill('input[name=user_id]', '201');
     await fill('input[name=public_id]', 'aaa');
     await click('查询');
@@ -840,7 +896,9 @@ test('Administrator personal Key stays separate and employee management supports
 });
 
 test('Employee application success and business errors retain the logged-in session', async () => {
+    const previousPermissions = user.permissions;
     user.admin = false; user.role_ids = [1];
+    user.permissions = previousPermissions.filter(code => !['model:publish', 'budget:manage'].includes(code));
     try {
         for (const fail of [true, false]) {
             applicationFailure = fail;
@@ -857,7 +915,7 @@ test('Employee application success and business errors retain the logged-in sess
             const request = businessRequests.findLast(item => item.path === '/api/v1/model-applications' && item.method === 'POST');
             assert.match(request.body.request_key, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
         }
-    } finally { applicationFailure = false; user.admin = true; user.role_ids = [4]; }
+    } finally { applicationFailure = false; user.admin = true; user.role_ids = [4]; user.permissions = previousPermissions; }
 });
 
 test('Employee home stays on welcome and team usage selects company or department scope', async () => {
@@ -1192,7 +1250,9 @@ test('Chat stop requires confirmation and deletion removes the conversation thro
 
 test('Publishing submits independent approved backup prices and resets backup on the next model', async () => {
     menus.push({ id: '202', parent_id: '20', path: '/model-publishing', name: '模型发布', kind: 2, icon: 'menu', visible: 1, status: 1 });
-    await navigate('/model-publishing', '模型发布');
+    await command('Page.navigate', { url: origin + '/model-publishing' });
+    await waitFor("location.pathname === '/model-catalog' && document.body.innerText.includes('隔离模型')");
+    assert.equal(await evaluate("!!document.querySelector('.app-sidebar a[href=\"/model-publishing\"]')"), false);
     await waitFor("[...document.querySelectorAll('button')].some(el => el.textContent.trim() === '新增' && !el.disabled)");
     await click('新增');
     await waitFor("!!document.querySelector('dialog[open]')");
@@ -1204,7 +1264,7 @@ test('Publishing submits independent approved backup prices and resets backup on
     for (const [name, value] of Object.entries({ price_input: '2', price_output: '4', price_max_output: '16',
         fallback_input: '3', fallback_output: '5', fallback_max_output: '8' })) await fill(`[name=${name}]`, value);
     await fill('[name=policy]', '合成文本允许发送至DeepSeek与千问');
-    await click('确认发布新版本');
+    await click('保存并发布');
     await waitFor("!document.querySelector('dialog[open]') && document.body.innerText.includes('模型及费率已一并发布')");
     const submitted = businessRequests.filter(item => item.path.endsWith('/model-products/publish')).at(-1).body;
     assert.equal(submitted.resource_id, '801');
@@ -1216,7 +1276,17 @@ test('Publishing submits independent approved backup prices and resets backup on
     await waitFor("!!document.querySelector('dialog[open]')");
     assert.equal(await evaluate("document.querySelector('dialog input[type=checkbox]').checked"), false);
     assert.equal(await evaluate("!!document.querySelector('[name=fallback_resource]')"), false);
-    await evaluate("document.querySelector('dialog button[aria-label=关闭弹窗]').click()");
+    await click('关闭', 'document.querySelector("dialog")');
+    const previousPermissions = user.permissions;
+    try {
+        user.permissions = previousPermissions.filter(code => code !== 'model:publish');
+        await navigate('/model-catalog', '隔离模型');
+        assert.equal(await evaluate("[...document.querySelectorAll('main button')].some(button => ['新增','发布新版本','停用','删除'].includes(button.textContent.trim()))"), false);
+        await click('编辑');
+        await waitFor("document.querySelector('dialog')?.innerText.includes('当前版本费率')");
+        assert.equal(await evaluate("!!document.querySelector('dialog [name=resource]:not(:disabled)')"), false);
+        await click('关闭', 'document.querySelector("dialog")');
+    } finally { user.permissions = previousPermissions; }
 });
 
 test('MCP registration discovery and reviewed ACL publish stay in independent dialogs', async () => {
@@ -1477,11 +1547,11 @@ test('Workbench keeps shortcuts, shows its sidebar entry and tab icon, and prese
     const previousMenus = [...menus], previousAdmin = user.admin;
     signedIn = true; user.admin = false;
     menus.splice(0, menus.length, previousMenus.find(item => item.path === '/'),
-        ...[['30','系统管理','settings'],['80','集成管理','plug'],['100','Agent管理','boxes'],['60','MCP 管理','plug'],['90','Skill管理','book']].map(([id,name,icon]) =>
+        ...[['30','系统管理','settings'],['80','集成管理','plug'],['100','Agent管理','boxes'],['60','MCP 管理','plug'],['90','Skill管理','book'],['20','模型管理','boxes']].map(([id,name,icon]) =>
             ({id,parent_id:'0',path:'',name,icon,kind:1,welcome_entry:true,visible:1,status:1})),
         ...[['301','30','/accounts','用户管理'],['311','80','/connections','业务连接'],['107','100','/agents','Agent配置'],['1001','100','/agents/tasks','任务管理'],['205','60','/mcp/tools','工具目录'],['106','90','/skills','Skill配置']].map(([id,parent_id,path,name]) =>
             ({id,parent_id,path,name,kind:2,icon:'menu',visible:1,status:1})),
-        {id:'102',parent_id:'0',path:'/model-catalog',name:'内部模型',kind:2,icon:'boxes',welcome_entry:true,visible:1,status:1},
+        {id:'102',parent_id:'20',path:'/model-catalog',name:'内部模型',kind:2,icon:'boxes',welcome_entry:true,visible:1,status:1},
         {id:'105',parent_id:'0',path:'/chat',name:'Chat 对话',kind:2,icon:'book',welcome_entry:true,visible:1,status:1});
     try {
         await command('Page.navigate', {url:origin+'/?skill=801'});
@@ -1490,7 +1560,10 @@ test('Workbench keeps shortcuts, shows its sidebar entry and tab icon, and prese
         assert.equal(await evaluate("document.querySelector('.app-sidebar a[href=\"/\"]').textContent.trim()"),'工作台');
         assert.equal(await evaluate("!!document.querySelector('.app-sidebar a[href=\"/chat\"]')"),false);
         assert.equal(await evaluate("!!document.querySelector('.app-tab a[href=\"/\"] svg.app-tab-icon')"),true);
-        assert.deepEqual(await evaluate("[...document.querySelectorAll('.app-menu-group-title')].map(el=>el.textContent.trim())"),['系统管理','集成管理','Agent管理','MCP 管理','Skill管理']);
+        assert.deepEqual(await evaluate("[...document.querySelectorAll('.app-menu-group-title')].map(el=>el.textContent.trim())"),['系统管理','集成管理','Agent管理','MCP 管理','Skill管理','模型管理']);
+        assert.equal(await evaluate("document.querySelector('.workspace-entry a[href=\"/model-catalog\"]').textContent.trim()"), '逻辑模型');
+        assert.match(await evaluate("document.querySelector('.page-actions').innerText"), /\d{4}年.*星期/);
+        await waitFor("/最近检查 \\d{4}年.*\\d{2}:\\d{2}:\\d{2}/.test(document.body.innerText)");
         assert.equal(await evaluate("document.querySelectorAll('.app-tab a[href=\"/\"]').length"),1);
         assert.equal(await evaluate("document.querySelector('.app-tab a[href=\"/\"]').parentElement.querySelector('button')===null"),true);
         await evaluate("document.querySelector('.app-tab a[href=\"/\"]').parentElement.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}))");

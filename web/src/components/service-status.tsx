@@ -52,7 +52,9 @@ export const ServiceStatus = defineComponent((props: { expanded?: boolean; showD
         }));
         if (controller.signal.aborted) return;
         states.value = results;
-        checkedAt.value = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+        checkedAt.value = new Intl.DateTimeFormat('zh-CN', {
+            dateStyle: 'long', timeStyle: 'medium', hour12: false,
+        }).format(new Date());
         loading.value = false;
     };
     onMounted(() => { void refresh(); });

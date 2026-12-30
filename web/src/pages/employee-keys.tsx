@@ -55,9 +55,9 @@ export const EmployeeKeysPage = defineComponent(() => {
             {message.value && <p role="status" class="mb-3 border border-line bg-white p-3 text-sm">{message.value}</p>}
             <Panel class="p-4">
                 <form onSubmit={search} class="system-filter-bar" onReset={() => { filters.value = { user_id: '', public_id: '', status: '' }; page.value = 1; }}>
-                    <Field label="员工 ID" name="user_id" pattern="[1-9][0-9]{0,18}" maxlength={19} placeholder="输入完整员工 ID" disabled={busy.value} />
-                    <Field label="密钥公开标识" name="public_id" pattern="[a-f0-9]{0,32}" maxlength={32} placeholder="支持公开标识前缀" disabled={busy.value} />
-                    <label class="text-sm">密钥状态<select name="status" class="ui-select mt-1" disabled={busy.value}><SelectValue /><option value="">全部状态</option>{Object.entries(statusNames).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label>
+                    <label class="text-sm">员工 ID<input class="ui-input" name="user_id" pattern="[1-9][0-9]{0,18}" maxlength={19} placeholder="输入完整员工 ID" disabled={busy.value} /></label>
+                    <label class="text-sm">密钥公开标识<input class="ui-input" name="public_id" pattern="[a-f0-9]{0,32}" maxlength={32} placeholder="支持公开标识前缀" disabled={busy.value} /></label>
+                    <label class="text-sm">密钥状态<select name="status" class="ui-select" disabled={busy.value}><SelectValue /><option value="">全部状态</option>{Object.entries(statusNames).map(([value, name]) => <option key={value} value={value}>{name}</option>)}</select></label>
                     <FilterActions disabled={busy.value || loading.value} />
 
                 </form>

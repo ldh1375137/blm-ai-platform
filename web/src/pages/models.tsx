@@ -1,140 +1,303 @@
-import { computed, defineComponent, ref, shallowRef, toRefs, watch } from 'vue';
-import { ArrowUpRight, Boxes } from '@lucide/vue';
+import { computed, defineComponent, ref, shallowRef, toRefs, useId, watch } from 'vue';
+import { Plus } from '@lucide/vue';
 
 import { RouterLink } from 'vue-router';
 import { Redirect } from '../components/redirect';
 import { useAuth } from '../auth';
-import { Badge, Button, ErrorNotice, Field, PageHeader, Panel, PasswordField, Modal, SelectValue } from '../components/ui';
+import { Badge, Button, DetailLink, ErrorNotice, Field, FilterActions, PageHeader, Panel, PasswordField, Modal, SelectValue } from '../components/ui';
 import { api,can } from '../lib/api';
 import type { ProviderOverview } from '../lib/api';
 
-export const ModelsPage = defineComponent(() => {
-    const { user } = toRefs(useAuth());
-    const provider = ref<'deepseek' | 'qwen'>('deepseek');
-    const busy = ref(false);
-    return () => {
-        if (!can(user.value,'model:read')) return <Redirect to="/model-catalog" />;
-        return <>
-        {can(user.value,'model:read') && <fieldset disabled={busy.value} class="mb-4 flex gap-2"><legend class="sr-only">选择模型厂商</legend>
-            {(['deepseek', 'qwen'] as const).map(value => <Button key={value} variant={provider.value === value ? 'primary' : 'secondary'} aria-pressed={provider.value === value} onClick={() => provider.value = value}>{value === 'qwen' ? '千问 · Qwen' : 'DeepSeek'}</Button>)}
-        </fieldset>}
-        <ProviderPanel key={provider.value} provider={provider.value} onBusy={(value => { busy.value = value; })} />
+function ProviderFields({ overview }: { overview: ProviderOverview }) {
+    return <>
+        <Field label="厂商名称" name="name" required maxlength={100} defaultValue={overview.name} />
+        <Field label="官方基础地址" name="base_url" type="url" required maxlength={300} defaultValue={overview.base_url} hint="仅接受官方白名单地址；千问地址须与Key地域、业务空间一致" />
+        <div><label for="provider-status" class="ui-field-label">厂商状态</label><select id="provider-status" required name="status" v-initialValue={overview.enabled ? '1' : '0'} class="ui-select"><SelectValue /><option value="1">启用</option><option value="0">停用</option></select></div>
+        <Field label="生成超时（秒）" name="timeout" type="number" required min={5} max={120} defaultValue={overview.timeout_seconds} />
+        <PasswordField label="更新 API Key（可选）" name="api_key" maxlength={4096} autocomplete="new-password"
+            hint={overview.configured ? '已配置，留空保留当前 Key' : '当前未配置 Key'} />
     </>;
+}
+
+async function saveProviderChanges(initial: ProviderOverview, data: FormData, form: HTMLFormElement) {
+    const newKey = String(data.get('api_key') ?? '');
+    const config = {
+        name: String(data.get('name')).trim(), base_url: String(data.get('base_url')),
+        status: Number(data.get('status')), timeout_seconds: Number(data.get('timeout')),
+        version: initial.version, ...(newKey ? { api_key: newKey } : {}),
     };
-}, { name: 'ModelsPage', inheritAttrs: false });
+    if (!newKey && config.name === initial.name && config.base_url === initial.base_url
+        && config.status === Number(initial.enabled) && config.timeout_seconds === initial.timeout_seconds) return;
+    const updated = await api.saveProvider(initial.provider, config);
+    const keyField = form.elements.namedItem('api_key');
+    if (keyField instanceof HTMLInputElement) keyField.value = '';
+    return updated;
+}
 
 const ProviderSettings = defineComponent((props: {
-    overview: ProviderOverview; busy: boolean; error: unknown; saved: string; persist: (work: () => Promise<ProviderOverview>) => Promise<void>;
+    overview: ProviderOverview; busy: boolean; error: unknown; saved: string; onClose: () => void;
+    persist: (work: (recordSaved: (overview: ProviderOverview) => void) => Promise<void>) => Promise<boolean>;
 }) => {
-    const editing = ref(false);
+    const draft = shallowRef(props.overview);
+    const formId = useId();
     async function save(event: SubmitEvent) {
         event.preventDefault();
-        const form = (event.currentTarget as HTMLFormElement);
+        const initial = draft.value;
+        if (props.busy) return;
+        const form = event.currentTarget as HTMLFormElement;
         const data = new FormData(form);
-        const newKey = String(data.get('api_key') ?? '');
-        await props.persist(() => api.saveProvider(props.overview.provider, {
-            name: String(data.get('name')), base_url: String(data.get('base_url')),
-            status: Number(data.get('status')), timeout_seconds: Number(data.get('timeout')),
-            version: props.overview.version, ...(newKey ? { api_key: newKey } : {}),
-        }));
-        const field = form.elements.namedItem('api_key');
-        if (field instanceof HTMLInputElement) field.value = '';
-    }
-    async function saveModel(event: SubmitEvent, model: ProviderOverview['models'][number]) {
-        event.preventDefault();
-        const data = new FormData((event.currentTarget as HTMLFormElement));
-        await props.persist(() => api.saveModel(props.overview.provider, model.id, {
-            status: data.get('enabled') ? 1 : 0, debug_max_tokens: Number(data.get('limit')), version: model.version,
-            ...(data.get('context_window') ? { context_window: Number(data.get('context_window')) } : {}),
-        }));
+        const complete = await props.persist(async recordSaved => {
+            let baseline = initial;
+            const updatedProvider = await saveProviderChanges(initial, data, form);
+            if (updatedProvider) {
+                baseline = { ...updatedProvider, models: baseline.models };
+                draft.value = baseline;
+                recordSaved(updatedProvider);
+            }
+            for (const model of initial.models) {
+                const status = data.has(`enabled-${model.id}`) ? 1 : 0;
+                const limit = Number(data.get(`limit-${model.id}`));
+                const context = Number(data.get(`context-${model.id}`)) || undefined;
+                if (status === model.status && limit === (model.max_output_tokens ?? 2048)
+                    && (context === undefined || context === model.context_window)) continue;
+                const updated = await api.saveModel(initial.provider, model.id, {
+                    status, debug_max_tokens: limit, version: model.version, context_window: context,
+                });
+                // 模型保存会递增厂商版本，未保存模型继续使用打开弹窗时的版本
+                baseline = { ...baseline, version: baseline.version + 1,
+                    models: baseline.models.map(item => item.id === model.id ? updated.models.find(saved => saved.id === model.id) ?? item : item) };
+                draft.value = baseline;
+                recordSaved(updated);
+            }
+        });
+        if (complete) props.onClose();
     }
     return () => {
-        return <><Button class="mb-4" disabled={props.busy} onClick={() => editing.value = true}>厂商与模型配置</Button>{editing.value && <Modal title="厂商与模型配置" busy={props.busy} error={props.error} onClose={() => editing.value = false}>
+        const current = draft.value;
+        return <Modal title="编辑模型" busy={props.busy} error={props.error} hideHeaderClose onClose={props.onClose} v-slots={{ footer: () => <>
+            <Button type="submit" form={formId} busy={props.busy}>保存</Button>
+            <Button type="button" variant="secondary" disabled={props.busy} onClick={props.onClose}>关闭</Button>
+        </> }}>
         {props.saved && <p role="status" class="mb-3 text-sm text-brand">{props.saved}</p>}
-        <p class="mt-3 text-xs leading-6 text-muted">保存后对后续请求生效，密钥不回显。</p>
-        <form onSubmit={event => void save(event)} class="mt-5"><fieldset disabled={props.busy} class="grid gap-4 md:grid-cols-2">
-            <Field label="厂商名称" name="name" required maxlength={100} defaultValue={props.overview.name} />
-            <Field label="官方基础地址" name="base_url" type="url" required maxlength={300} defaultValue={props.overview.base_url} hint="仅接受官方白名单地址；千问地址须与Key地域、业务空间一致" />
-            <div><label for="provider-status" class="ui-field-label">厂商状态</label><select id="provider-status" required name="status" v-initialValue={props.overview.enabled ? '1' : '0'} class="ui-select"><SelectValue /><option value="1">启用</option><option value="0">停用</option></select></div>
-            <Field label="生成超时（秒）" name="timeout" type="number" required min={5} max={120} defaultValue={props.overview.timeout_seconds} />
-            <PasswordField label="更新 API Key（可选）" name="api_key" maxlength={4096} autocomplete="new-password" hint="留空保留当前 Key" />
-            <div class="flex items-end"><Button type="submit" busy={props.busy}>保存厂商配置</Button></div>
-        </fieldset></form>
-        <h3 class="mt-4 border-t border-line pt-5 text-sm font-semibold">模型能力配置</h3>
-        <div class="mt-4 space-y-3">{props.overview.models.map(model => <form key={`${model.id}-${model.version}`} onSubmit={event => void saveModel(event, model)} class="rounded border border-line p-4"><fieldset disabled={props.busy} class="flex flex-wrap items-end gap-4">
-            <label class="flex min-h-8 min-w-40 flex-1 items-center gap-3 text-sm"><input type="checkbox" name="enabled" v-initialChecked={model.status === 1} class="accent-brand" /><span class="break-all">{model.name || model.id}</span></label>
-            <Field label="模型官方输出上限 Token" name="limit" type="number" required min={1} defaultValue={model.max_output_tokens ?? 2048} />
-            <Field label="上下文窗口Token" name="context_window" type="number" min={1} max={2097152} defaultValue={model.context_window ?? undefined} hint="按厂商官方资料填写" />
-            <Button variant="secondary" type="submit" busy={props.busy}>保存模型配置</Button>
-        </fieldset></form>)}</div>
-    </Modal>}</>;
-    };
-}, { name: 'ProviderSettings', inheritAttrs: false, props: ['overview', 'busy', 'persist', 'error', 'saved'] });
-
-const ProviderPanel = defineComponent((props: { provider: 'deepseek' | 'qwen'; onBusy: (busy: boolean) => void }) => {
-    const { user } = toRefs(useAuth());
-    const name = computed(() => props.provider === 'qwen' ? '千问' : 'DeepSeek');
-    const overview = ref<ProviderOverview | null>(null);
-    const selectedModel = ref('');
-    const loading = ref(false);
-    const connectionError = ref<unknown>(null);
-    const pending = ref(false);
-    const saved = ref('');
-    const activeRequest = shallowRef<AbortController | null>(null);
-    const refresh = async () => {
-        activeRequest.value?.abort();
-        const controller = new AbortController();
-        activeRequest.value = controller;
-        loading.value = true;
-        connectionError.value = null;
-        try {
-            const info = await api[props.provider](controller.signal);
-            if (controller.signal.aborted) return;
-            overview.value = info;
-            selectedModel.value = info.models.some(model => model.id === selectedModel.value) ? selectedModel.value : info.models[0]?.id ?? '';
-        } catch (failure) {
-            if (controller.signal.aborted) return;
-            overview.value = null;
-            selectedModel.value = '';
-            connectionError.value = failure;
-        } finally {
-            if (!controller.signal.aborted) loading.value = false;
-        }
-    };
-    watch(() => [can(user.value,'model:read'), props.provider], (_value, _previous, onCleanup) => {
-        if (can(user.value,'model:read')) void refresh();
-        onCleanup(() => activeRequest.value?.abort());
-    }, { immediate: true, flush: 'post' });
-    async function persist(work: () => Promise<ProviderOverview>) {
-        pending.value = true; props.onBusy(true); connectionError.value = null; saved.value = '';
-        try {
-            overview.value = await work(); saved.value = '配置已保存到数据库，后续请求将使用新配置。';
-        } catch (failure) { connectionError.value = failure; }
-        finally { pending.value = false; props.onBusy(false); }
-    }
-    const status = computed(() => loading.value ? '读取配置中' : overview.value ? ({ connected: '已验证', unverified: '凭据待验证', not_configured: '未配置', auth_failed: '鉴权失败', unavailable: '请求异常', disabled: '已停用' }[overview.value.status]) : '未确认');
-    return () => {
-        return <>
-        <PageHeader eyebrow="MODEL CONNECTION" title="模型接入" />
-        <Panel class="mb-4 p-4"><div class="flex flex-wrap items-center justify-between gap-4"><div class="flex items-center gap-4"><span class="flex h-12 w-12 items-center justify-center rounded bg-brand-soft text-brand"><Boxes size={25} strokeWidth={1.5} aria-hidden="true" /></span><div><div class="flex items-center gap-3"><h2 class="text-lg font-semibold">{overview.value?.name ?? name.value}</h2><Badge tone={overview.value?.status === 'connected' && !loading.value ? 'success' : 'neutral'}>{status.value}</Badge></div><p class="mt-1 text-xs text-muted">厂商连接配置</p></div></div>
-            <a href={props.provider === 'qwen' ? 'https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope' : 'https://api-docs.deepseek.com/'} target="_blank" rel="noreferrer" class="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted hover:text-brand">官方文档<ArrowUpRight size={13} aria-hidden="true" /></a></div>
-            <dl class="mt-4 grid gap-4 border-t border-line pt-5 text-sm sm:grid-cols-3"><div><dt class="text-muted">服务端凭据</dt><dd class="mt-2 font-medium">{overview.value?.configured ? '已配置' : overview.value ? '等待配置' : '等待确认'}</dd></div><div><dt class="text-muted">官方接口</dt><dd class="mt-2 break-all font-mono">{overview.value?.base_url ?? (props.provider === 'qwen' ? 'https://dashscope.aliyuncs.com/compatible-mode/v1' : 'https://api.deepseek.com')}</dd></div><div><dt class="text-muted">开放范围</dt><dd class="mt-2 font-medium">按模型配置权限管理</dd></div></dl>
-        </Panel>
-        {overview.value && can(user.value,'model:edit') && <ProviderSettings key={`${props.provider}-${overview.value.version}`} overview={overview.value} busy={pending.value || loading.value} persist={persist} error={connectionError.value} saved={saved.value} />}
-        {saved.value && <p role="status" class="mb-4 rounded bg-brand-soft p-3 text-sm text-brand">{saved.value}</p>}
-        <ErrorNotice error={connectionError.value} />
-        <div class="mt-4 grid items-start gap-4 xl:grid-cols-[1fr_1.25fr]">
-            <Panel><div class="border-b border-line px-4 py-3"><h2 class="text-sm font-semibold">已配置模型资源</h2><p class="mt-1 text-xs leading-5 text-muted">发布后可在对话中使用。</p></div>
-                <fieldset class="space-y-3 p-5" disabled={pending.value || loading.value}><legend class="sr-only">查看模型资源</legend>
-                    {overview.value?.models.map(model => <label key={model.id} class={`block cursor-pointer rounded border p-4 transition ${selectedModel.value === model.id ? 'border-brand/50 bg-brand-soft/50' : 'border-line hover:border-brand/30'}`}>
-                        <div class="flex items-center gap-3"><input type="radio" name="selected_model" value={model.id} checked={selectedModel.value === model.id} onInput={() => selectedModel.value = model.id} class="h-4 w-4 shrink-0 accent-brand" /><div class="min-w-0"><h3 class="break-all text-sm font-medium">{model.name || model.id}</h3>{model.name && <p class="mt-1 break-all font-mono text-xs text-muted">{model.id}</p>}</div></div>
-                        <dl class="mt-4 flex flex-wrap gap-x-6 gap-y-2 pl-7 text-sm text-muted"><div><dt>上下文窗口</dt><dd class="mt-1 font-mono text-ink">{model.context_window?.toLocaleString() ?? '未配置'}</dd></div><div><dt>模型输出上限</dt><dd class="mt-1 font-mono text-ink">{model.max_output_tokens?.toLocaleString()}</dd></div><div><dt>状态</dt><dd class="mt-1 text-ink">{model.status === 1 ? '启用' : '停用'}</dd></div></dl>
-                    </label>)}
-                    {!overview.value?.models.length && <div class="px-4 py-10 text-center text-sm leading-7 text-muted">{loading.value ? '正在读取可用模型…' : '暂无可用目录，请检查连接状态。'}</div>}
-                </fieldset>
-            </Panel>
-            <Panel class="space-y-3 p-4"><h2 class="text-sm font-semibold">验证模型响应</h2><p class="text-sm text-muted">从工作台进入Chat，选择已发布模型进行验证，统一执行权限、预算和用量记录。</p><RouterLink to="/" class="ui-button ui-button--secondary">前往工作台</RouterLink></Panel>
+        <p class="mt-3 text-sm text-muted">厂商配置适用于该厂商下所有模型，API Key 不回显。
+            <a class="ml-2 text-brand" target="_blank" rel="noreferrer" href={current.provider === 'qwen'
+                ? 'https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope' : 'https://api-docs.deepseek.com/'}>官方文档</a>
+        </p>
+        <form id={formId} onSubmit={event => void save(event)} class="mt-5"><fieldset disabled={props.busy}>
+        <div class="grid gap-4 md:grid-cols-2"><ProviderFields overview={current} /></div>
+        <div class="mt-4 flex flex-wrap items-baseline gap-x-3 gap-y-1 border-t border-line pt-4">
+            <h3 class="text-sm font-semibold">模型能力配置</h3>
+            <p class="text-sm text-muted">上下文窗口按厂商官方资料填写</p>
         </div>
-    </>;
+        <div class="mt-3 space-y-3">{current.models.map(model => <fieldset key={model.id} class="grid items-end gap-4 rounded border border-line p-4 md:grid-cols-3">
+            <label class="flex min-h-8 min-w-0 items-center gap-3 text-sm"><input type="checkbox" name={`enabled-${model.id}`} v-initialChecked={model.status === 1} class="accent-brand" aria-label={`启用 ${model.name || model.id}`} /><span class="break-all">{model.name || model.id}</span></label>
+            <Field label="模型输出上限（Token）" name={`limit-${model.id}`} type="number" required min={1} defaultValue={model.max_output_tokens ?? 2048} />
+            <Field label="上下文窗口（Token）" name={`context-${model.id}`} type="number" min={1} max={2097152} defaultValue={model.context_window ?? undefined} />
+        </fieldset>)}</div>
+        </fieldset></form>
+    </Modal>;
     };
-}, { name: 'ProviderPanel', inheritAttrs: false, props: ['provider', 'onBusy'] });
+}, { name: 'ProviderSettings', inheritAttrs: false, props: ['overview', 'busy', 'persist', 'error', 'saved', 'onClose'] });
+
+const providerCodes = ['deepseek', 'qwen'] as const;
+const connectionLabels = {
+    connected: '已验证', unverified: '凭据待验证', not_configured: '未配置',
+    auth_failed: '鉴权失败', unavailable: '请求异常', disabled: '已停用',
+};
+
+export const ModelsPage = defineComponent(() => {
+    const { user } = toRefs(useAuth());
+    const canRead = computed(() => can(user.value, 'model:read'));
+    const canEdit = computed(() => can(user.value, 'model:edit'));
+    const overviews = ref<Partial<Record<ProviderOverview['provider'], ProviderOverview>>>({});
+    const loading = ref(false);
+    const loadErrors = ref<unknown[]>([]);
+    const pending = ref(false);
+    const error = ref<unknown>(null);
+    const saved = ref('');
+    const query = ref('');
+    const editing = shallowRef<ProviderOverview | null>(null);
+    const details = shallowRef<{ provider: ProviderOverview; model: ProviderOverview['models'][number] } | null>(null);
+    const creating = ref(false);
+    const createProvider = shallowRef<ProviderOverview>();
+    const createFormId = useId();
+    const providers = computed(() => providerCodes.flatMap(code => overviews.value[code] ?? []));
+    const rows = computed(() => providers.value.flatMap(provider => provider.models
+        .filter(model => [provider.name, provider.provider, model.name, model.id]
+            .some(value => value?.toLowerCase().includes(query.value)))
+        .map(model => ({ provider, model }))));
+
+    watch(canRead, async (allowed, _previous, onCleanup) => {
+        if (!allowed) return;
+        const controller = new AbortController();
+        onCleanup(() => controller.abort());
+        loading.value = true;
+        loadErrors.value = [];
+        overviews.value = {};
+        const results = await Promise.allSettled(providerCodes.map(code => api[code](controller.signal)));
+        if (controller.signal.aborted) return;
+        for (const result of results) {
+            if (result.status === 'fulfilled') overviews.value[result.value.provider] = result.value;
+            else loadErrors.value.push(result.reason);
+        }
+        loading.value = false;
+    }, { immediate: true });
+
+    function openDialog(provider?: ProviderOverview, model?: ProviderOverview['models'][number]) {
+        error.value = null;
+        saved.value = '';
+        if (provider && model) editing.value = { ...provider, models: [model] };
+        else {
+            createProvider.value = providers.value[0];
+            creating.value = true;
+        }
+    }
+
+    async function persist(work: (recordSaved: (info: ProviderOverview) => void) => Promise<void>) {
+        pending.value = true;
+        error.value = null;
+        saved.value = '';
+        try {
+            await work(info => {
+                overviews.value[info.provider] = info;
+                saved.value = '部分配置已保存，剩余修改仍在弹窗中。';
+            });
+            saved.value = saved.value ? '配置已保存。' : '没有待保存的修改。';
+            return true;
+        } catch (failure) {
+            error.value = failure;
+            return false;
+        } finally {
+            pending.value = false;
+        }
+    }
+
+    async function create(event: SubmitEvent) {
+        event.preventDefault();
+        if (pending.value) return;
+        const form = event.currentTarget as HTMLFormElement;
+        const data = new FormData(form);
+        const provider = createProvider.value;
+        if (!provider) return;
+        const modelCode = String(data.get('model_code')).trim();
+        if (overviews.value[provider.provider]?.models.some(model => model.id.toLowerCase() === modelCode.toLowerCase())) {
+            error.value = '该厂商已存在此模型标识';
+            return;
+        }
+        const status = data.has('model_enabled') ? 1 : 0;
+        const contextWindow = Number(data.get('context_window'));
+        const complete = await persist(async recordSaved => {
+            const updated = await saveProviderChanges(provider, data, form);
+            if (updated) {
+                createProvider.value = updated;
+                recordSaved(updated);
+            }
+            recordSaved(await api.createProviderModel(provider.provider, {
+                model_code: modelCode,
+                name: String(data.get('model_name')).trim(), status,
+                debug_max_tokens: Number(data.get('limit')),
+                ...(contextWindow ? { context_window: contextWindow } : {}),
+            }));
+        });
+        if (complete) {
+            saved.value = '模型已新增。';
+            creating.value = false;
+        }
+    }
+
+    return () => {
+        if (!canRead.value) return <Redirect to="/model-catalog" />;
+        return <>
+        <PageHeader eyebrow="MODEL CONNECTION" title="模型接入" action={canEdit.value
+            ? <Button disabled={loading.value || !providers.value.length || pending.value} onClick={() => openDialog()}><Plus size={14} aria-hidden="true" />新增</Button> : undefined} />
+        {loadErrors.value.map((failure, index) => <ErrorNotice key={index} error={failure} />)}
+        {saved.value && <p role="status" class="mb-3 rounded bg-brand-soft p-3 text-sm text-brand">{saved.value}</p>}
+        <Panel>
+            <form class="system-filter-bar" onSubmit={event => {
+                event.preventDefault();
+                query.value = String(new FormData(event.currentTarget as HTMLFormElement).get('keyword') ?? '').trim().toLowerCase();
+            }} onReset={() => { query.value = ''; }}>
+                <label>关键词<input class="ui-input" name="keyword" type="search" placeholder="模型名称、标识或厂商" /></label>
+                <FilterActions disabled={loading.value} />
+            </form>
+            <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+                <h2 class="text-sm font-semibold">已配置模型资源</h2>
+                <p class="text-sm text-muted">发布后可在 <RouterLink to="/" class="text-brand">工作台</RouterLink> 的 Chat 中验证</p>
+            </div>
+            <div class="table-scroll"><table class="ui-table min-w-[920px]" aria-busy={loading.value}>
+                <caption class="sr-only">已配置模型资源</caption>
+                <thead><tr>
+                    <th scope="col" class="table-index">序号</th><th scope="col">模型名称</th><th scope="col">模型标识</th>
+                    <th scope="col">厂商</th><th scope="col">连接状态</th>
+                    <th scope="col">上下文窗口（Token）</th><th scope="col">输出上限（Token）</th>
+                    <th scope="col" class="table-action">状态</th>
+                    {canEdit.value && <th scope="col" class="table-action">操作</th>}
+                </tr></thead>
+                <tbody>
+                    {rows.value.map(({ provider, model }, index) => <tr key={`${provider.provider}:${model.id}`}>
+                        <td class="table-index">{index + 1}</td><td><DetailLink onClick={() => { details.value = { provider, model }; }}>{model.name || model.id}</DetailLink></td>
+                        <td class="font-mono">{model.id}</td><td>{provider.name}</td>
+                        <td><Badge tone={provider.status === 'connected' ? 'success' : 'neutral'}>{connectionLabels[provider.status]}</Badge></td>
+                        <td class="tabular-nums">{model.context_window?.toLocaleString() ?? '未配置'}</td>
+                        <td class="tabular-nums">{model.max_output_tokens?.toLocaleString() ?? '未配置'}</td>
+                        <td class="table-action"><Badge tone={model.status === 1 ? 'success' : 'neutral'}>{model.status === 1 ? '启用' : '停用'}</Badge></td>
+                        {canEdit.value && <td class="table-action"><Button variant="ghost" disabled={pending.value}
+                            onClick={() => openDialog(provider, model)}>编辑</Button></td>}
+                    </tr>)}
+                    {!rows.value.length && <tr><td colspan={canEdit.value ? 9 : 8} class="text-center text-muted">
+                        {loading.value ? '正在读取模型配置…' : query.value ? '未找到匹配的模型' : '暂无已配置模型'}
+                    </td></tr>}
+                </tbody>
+            </table></div>
+        </Panel>
+        {details.value && <Modal title="模型详情" hideHeaderClose onClose={() => { details.value = null; }}>
+            <dl class="grid gap-4 text-sm md:grid-cols-2">
+                {[
+                    ['模型名称', details.value.model.name || details.value.model.id],
+                    ['模型标识', details.value.model.id],
+                    ['模型状态', details.value.model.status === 1 ? '启用' : '停用'],
+                    ['模型输出上限（Token）', details.value.model.max_output_tokens?.toLocaleString() ?? '未配置'],
+                    ['上下文窗口（Token）', details.value.model.context_window?.toLocaleString() ?? '未配置'],
+                    ['厂商名称', details.value.provider.name],
+                    ['厂商状态', details.value.provider.enabled ? '启用' : '停用'],
+                    ['连接状态', connectionLabels[details.value.provider.status]],
+                    ['官方基础地址', details.value.provider.base_url],
+                    ['生成超时（秒）', details.value.provider.timeout_seconds],
+                    ['API Key', details.value.provider.configured ? '已配置' : '未配置'],
+                ].map(([label, value]) => <div key={label}><dt class="text-muted">{label}</dt><dd class="mt-1 break-all">{value}</dd></div>)}
+            </dl>
+        </Modal>}
+        {canEdit.value && editing.value && <ProviderSettings overview={editing.value} busy={pending.value} error={error.value}
+            saved={saved.value} persist={persist} onClose={() => { editing.value = null; }} />}
+        {canEdit.value && creating.value && <Modal title="新增模型" busy={pending.value} error={error.value} hideHeaderClose
+            onClose={() => { creating.value = false; }} v-slots={{ footer: () => <>
+                <Button type="submit" form={createFormId} busy={pending.value}>保存</Button>
+                <Button type="button" variant="secondary" disabled={pending.value} onClick={() => { creating.value = false; }}>关闭</Button>
+            </> }}>
+            <form id={createFormId} onSubmit={event => void create(event)}>
+                <fieldset disabled={pending.value}>
+                    <h3 class="mb-3 text-sm font-semibold">厂商配置</h3>
+                    <p class="mb-3 text-sm text-muted">厂商配置适用于该厂商下所有模型，API Key 不回显。</p>
+                    <div class="grid gap-4 md:grid-cols-2">
+                    <div><label class="ui-field-label" for="new-model-provider">模型厂商</label>
+                        <select id="new-model-provider" class="ui-select" name="provider" required value={createProvider.value?.provider}
+                            onChange={event => { createProvider.value = providers.value.find(item => item.provider === event.currentTarget.value); }}>
+                            <SelectValue />{providers.value.map(provider => <option key={provider.provider} value={provider.provider}>{provider.name}</option>)}
+                        </select>
+                    </div>
+                    {createProvider.value && <ProviderFields key={createProvider.value.provider} overview={createProvider.value} />}
+                    </div>
+                    <h3 class="my-4 border-t border-line pt-4 text-sm font-semibold">模型能力配置</h3>
+                    <div class="grid gap-4 md:grid-cols-2">
+                    <Field label="模型标识" name="model_code" required maxlength={128} pattern="[A-Za-z0-9][A-Za-z0-9_.:\-]*" />
+                    <Field label="模型名称" name="model_name" required maxlength={300} />
+                    <Field label="模型输出上限（Token）" name="limit" type="number" min={1} max={2147483647} required />
+                    <Field label="上下文窗口（Token）" name="context_window" type="number" min={1} max={2097152} />
+                    <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="model_enabled" class="accent-brand" />启用模型</label>
+                    </div>
+                </fieldset>
+            </form>
+        </Modal>}
+        </>;
+    };
+}, { name: 'ModelsPage', inheritAttrs: false });

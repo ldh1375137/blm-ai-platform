@@ -498,18 +498,19 @@ Uvicorn 原始访问日志关闭，避免重复记录带查询参数的地址；
 
 ### 管理接口与界面
 
-所有以下接口均要求认证服务实时复核的平台管理员身份，写请求还要求同源保护。`provider`只接受`deepseek`、`qwen`。
+接口由认证服务实时复核访问者及其能力。读取配置要求 `model:read`，配置写入要求 `model:edit`，提交新厂商 API Key 另需 `credential:update`。写请求受同源保护。`provider` 只接受 `deepseek`、`qwen`。
 
 | 接口 | 行为 |
 | --- | --- |
 | `GET /api/v1/admin/{provider}` | 读取数据库中的配置、凭据存在状态、最近验证状态和已登记型号；不调用厂商 |
 | `PUT /api/v1/admin/{provider}/config` | 保存name、base_url、status、timeout_seconds、version；可选api_key写入加密凭据，省略时保留原Key |
-| `PUT /api/v1/admin/{provider}/models/{model_code}` | 保存status、debug_max_tokens、version，不切换到任意未登记型号 |
+| `POST /api/v1/admin/{provider}/models` | 登记 `model_code`、`name`、`debug_max_tokens`，可选 `context_window` 和 `status`。默认停用，同一厂商的型号编码唯一，成功后返回厂商最新配置 |
+| `PUT /api/v1/admin/{provider}/models/{model_code}` | 保存已登记型号的 `status`、`debug_max_tokens`、`version` 和可选 `context_window` |
 | `POST /api/v1/admin/{provider}/chat` | 从数据库读取最新有效配置，校验厂商/型号启用、输出上限及加密版本后调用；消耗厂商额度 |
 
 配置采用乐观版本校验，冲突返回409，厂商配置与凭据更新、审计在同一事务中提交。改Key或地址后重置凭据验证状态；旧配置请求的结果不会覆盖并发更新后的新配置状态。仅返回最终回答、结束原因及实际Token统计，不保存输入、回答或隐式思维过程，也不虚构金额。异常或超时仍可能产生费用。
 
-前端模型页可切换厂商，在“厂商与模型配置”中保存地址、启停、超时和可选的新Key；型号调试状态与输出限制也持久化。刷新页面和服务重启不会恢复成源码默认值。API Key输入提交后清空，不从数据库回显。此阶段只维护已登记型号的调试配置，不提供员工逻辑模型发布与预算豁免。
+模型接入页统一展示两个厂商的已登记型号。新增和编辑弹窗分别提交厂商共用配置及模型资源，各请求独立提交并记录审计。厂商 API Key 保存成功后清空输入，读取接口只返回配置状态。员工可用的逻辑模型由发布接口创建或更新版本。
 
 ### 本机执行记录与验证边界
 
@@ -564,13 +565,14 @@ ID使用字符串传输，避免随机63位整数在浏览器丢失精度。部�
 | POST / GET | `/api/v1/model-applications` | 本人提交 / 分页查询，支持状态筛选 |
 | POST | `/api/v1/model-applications/{id}/cancel` | 本人撤回待审申请，携带version |
 | GET | `/api/v1/model-grants` | 本人授权分页及当前状态 |
-| GET | `/api/v1/admin/model-applications` | 平台管理员审批列表，默认pending |
+| GET | `/api/v1/admin/model-applications` | 审批列表，接口默认 `pending`，前端传空状态查询全部。当前分页按申请 ID 批量关联可见授权，返回可空的 `grant` |
 | POST | `/api/v1/admin/model-applications/{id}/decisions` | approve/reject、意见、version、request_key；approve还需批准金额及期限 |
-| GET | `/api/v1/admin/model-grants` | 平台管理员查看公司授权 |
+| GET | `/api/v1/admin/model-grants` | 保留公司授权分页接口。模型审批页通过申请列表读取关联授权 |
 | POST | `/api/v1/admin/model-grants/{id}/revoke` | 携带version与原因撤权 |
 | GET | `/api/v1/admin/model-deployments` | 可发布的已登记型号元数据，无密钥 |
 | GET | `/api/v1/admin/model-products` | 逻辑模型管理分页 |
-| POST | `/api/v1/admin/model-products/publish` | code、name、resource_id、data_policy、version；新增时version=0 |
+| POST | `/api/v1/admin/model-products/publish` | `model:publish`；提交逻辑模型编码、名称、主部署、费率、数据范围、系统提示词和版本，可选备用部署及其费率。新增时 `version=0` |
+| PUT | `/api/v1/admin/invocation-prices/{route_id}` | `budget:manage`；更新当前路由费率和启用状态，校验费率版本 |
 | PUT | `/api/v1/admin/model-products/{id}/status` | 启停及version检查 |
 | GET / PUT | `/api/v1/admin/company-model-budgets` / `/{CNY或USD}` | 公司月度共享上限、规则状态、version和原因 |
 
@@ -582,7 +584,7 @@ ID使用字符串传输，避免随机63位整数在浏览器丢失精度。部�
 
 已获用户本轮明确授权，在本机 `blm_ai_platform` 执行0005迁移、`sql/20261221_0005_access_grants.sql` 最小授权并重启三个后端。执行前确认库默认InnoDB、utf8mb4，备份位于 `%LOCALAPPDATA%/blm-ai-platform/backups/20261221-110448-before-0005/blm_ai_platform_before_0005.sql`，目录仅当前用户和SYSTEM可访问。迁移后8张新表存在，三个服务readyz均返回200；没有预置公司预算、发布逻辑模型或示例授权，没有发起收费模型请求。
 
-首次使用：平台管理员进入“模型发布与预算”，填写真实数据发送范围并发布已登记型号，再显式配置所需币种的公司上限；员工在“模型目录”申请，另一位平台管理员在“使用审批”处理。当前仅有一位平台管理员时，应由其审批其他员工申请；本人申请需要另一个被明确授予平台管理员角色的账号，不设置自批后门。
+首次使用时，有发布权限的账号在「逻辑模型」填写数据发送范围、选择已登记型号并配置费率，再由有预算管理权限的账号设置公司额度。员工在同一菜单申请使用，由其他具备审批权限的账号在「模型审批」处理。两项菜单配置分别由 `0036` 合并逻辑模型入口并迁移菜单授权、`0037` 更新审批菜单名称，部署时纳入环境的 Alembic 迁移。旧菜单名仍可由前端映射为新名称。
 
 未运行单元/集成测试、TypeScript检查或正式构建。服务启动、就绪检查和只读回读不等于完整业务验证；审批通过/驳回/撤回、金额边界、越权、并发终态、重复载荷及事务回滚尚待授权验证，不自动写入测试申请或预算。MySQL DDL不支持整体回滚，迁移失败需按实际表状态恢复，禁止自动删除审批历史回退。
 
@@ -646,7 +648,9 @@ ID使用字符串传输，避免随机63位整数在浏览器丢失精度。部�
 
 超时、上游失败、异常用量或结算中断均保留预占，状态为进行中/待核对，不自动退款或重试。若观察到的估算成本超过预占，保存Token并停用仍匹配该快照版本的费率，追加审计，等待核对和调整。管理员须依据厂商记录填写金额与原因；无明确失败码的进行中记录至少等待5分钟才允许核对。核对锁定调用及原桶，只处理一次，可根据证据填零或高于原预占的金额。没有自动账单拉取或后台补偿任务。
 
-员工通过“访问密钥”管理本人Key。超管隐藏此菜单，访问旧地址时转到资源管理下的“员工密钥”：查看已领取员工的当前Key，支持按员工ID、公开标识前缀及状态分页查询，展示员工、当前主部门、领取/轮换时间、最近登记调用、有效期和状态。管理员只能查看公开资料及带原因撤销，不可代领、轮换或查看明文；撤销保留登录、授权和历史用量，员工仍可自行轮换新Key。完全禁止使用需另行停用账号或撤销模型授权。撤销使用指针锁与版本校验并记录审计。
+员工通过「访问密钥」管理本人 Key。「员工密钥」要求 `key:manage`，可按员工 ID、`public_id` 前缀及状态分页查询授权范围内已领取的当前 Key。`public_id` 是 32 位十六进制公开标识，用于查询与定位记录。列表展示员工、部门、领取或轮换时间、最近登记请求、有效期和状态。最近登记请求时间不代表调用成功。
+
+个人 Key 仅保存校验摘要，历史可回看的密文已由 `0025` 迁移清除。完整 Key 仅在员工本人签发或轮换成功时返回，旧明文回看接口返回 `410`。管理员可查看公开信息并带原因撤销，接口校验当前 Key 指针和版本并记录审计。撤销后旧 Key 无法新增调用，登录、模型授权与历史用量仍保留。员工仍可按授权条件领取新 Key。如需停止模型使用，应撤销对应授权或停用账号。
 
 2026-12-22已按用户授权在本机业务库执行 `backend/sql/20261222_sync_role_menus.sql` 的菜单及授权语句，并在同一事务记录审计、更新实际变化角色版本和相关用户会话版本。新增部门负责人、超管的员工用量及超管的员工密钥授权，撤销超管访问密钥授权；保留非超管模型目录首页、用户角色关联和操作权限。执行前权限快照保存在仓库外 `.handoffs/menu-permissions-20261222-121358/before.json`。数据库回读已核对，2位用户需重新登录；随后已完成0012迁移、前后端重启及就绪检查，页面业务流程仍待验收。
 

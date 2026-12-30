@@ -91,6 +91,15 @@ class ResourceInput(BaseModel):
     context_window: int | None = Field(default=None, ge=1, le=2097152)
 
 
+class ResourceCreateInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True, str_strip_whitespace=True)
+    model_code: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]*$")
+    name: str = Field(min_length=1, max_length=300)
+    status: Literal[0, 1] = 0
+    debug_max_tokens: int = Field(ge=1, le=2147483647)
+    context_window: int | None = Field(default=None, ge=1, le=2097152)
+
+
 async def load_provider(session: AsyncSession, provider: str, *, locked: bool = False):
     statement = sa.select(model_provider).where(
         model_provider.c.code == provider, model_provider.c.tenant_id == 0, model_provider.c.is_deleted == 0,
@@ -214,6 +223,34 @@ async def update_resource(
         "old_debug_max_tokens": resource["debug_max_tokens"], "debug_max_tokens": body.debug_max_tokens,
         "context_window": body.context_window if body.context_window is not None else resource["context_window"],
     }, resource["id"])
+    await session.commit()
+    return await overview(session, provider)
+
+
+@router.post("/{provider}/models", status_code=201, summary="新增厂商模型资源")
+async def create_resource(
+    provider: ProviderName, body: ResourceCreateInput, actor: ModelAdmin, session: Database, request: Request,
+) -> ProviderOverview:
+    row = await load_provider(session, provider, locked=True)
+    exists = await session.scalar(sa.select(model_resource.c.id).where(
+        model_resource.c.tenant_id == 0, model_resource.c.provider_id == row["id"],
+        model_resource.c.model_code == body.model_code,
+    ))
+    if exists is not None:
+        raise AppError(409, "model_resource_exists", "该厂商已存在此模型标识")
+    resource_id = secrets.randbelow(2**63 - 1) + 1
+    await session.execute(model_resource.insert().values(
+        id=resource_id, provider_id=row["id"], model_code=body.model_code, name=body.name,
+        status=body.status, debug_max_tokens=body.debug_max_tokens, context_window=body.context_window or 0,
+        create_user_id=int(actor.id), create_user_name=actor.username,
+        modify_user_id=int(actor.id), modify_user_name=actor.username,
+    ))
+    await session.execute(model_provider.update().where(model_provider.c.id == row["id"]).values(
+        lock_version=model_provider.c.lock_version + 1,
+    ))
+    await audit_config(session, request, actor, row["id"], "resource:create", {
+        "model_code": body.model_code, "status": body.status,
+    }, resource_id)
     await session.commit()
     return await overview(session, provider)
 

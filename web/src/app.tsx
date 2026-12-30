@@ -36,7 +36,7 @@ export const App = defineComponent(() => {
             '/accounts': '用户管理', '/security': '个人资料', '/services': '服务监控', '/skills': 'Skill配置', '/agents': 'Agent配置',
             '/skills/releases': '版本与发布', '/skills/audits': '操作日志', '/agents/tasks': '任务管理', '/agents/releases': '评测与发布',
             '/organization': '部门管理', '/roles': '角色管理', '/menus': '菜单管理', '/dictionaries': '字典管理', '/identity-audits': '操作审计',
-            '/model-catalog': '内部模型', '/approvals': '使用审批', '/model-publishing': '模型发布',
+            '/model-catalog': '逻辑模型', '/approvals': '模型审批',
             '/api-keys': '访问密钥', '/employee-keys': '员工密钥', '/usage': '用量记录', '/team-usage': '员工用量', '/invocation-settings': '成本趋势', '/budget-settings': '预算配置',
             '/mcp/tools': 'MCP 工具', '/mcp/servers': 'MCP 服务', '/mcp/audits': '管理审计', '/mcp/calls': '调用记录',
         };

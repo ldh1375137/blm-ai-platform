@@ -10,6 +10,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver, CheckpointTuple, WRIT
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 
 from blm_ai_platform.platform_gateway.agents import canonical_hash
+from blm_ai_platform.shared.db.schema import BUSINESS_TOOL_CONFIG_REVISIONS
 from blm_ai_platform.shared.errors import AppError
 from blm_ai_platform.workers.agent_store import identifier
 from blm_ai_platform.workers.checkpoint_models import checkpoint, pending_write, step
@@ -47,7 +48,7 @@ class MySQLCheckpointSaver(BaseCheckpointSaver[int]):
         return self.serde.loads_typed((value["kind"], base64.b64decode(value["data"], validate=True)))
 
     async def owned(self, db):
-        if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {"20261228_0031", "20261228_0032", "20261229_0033", "20261230_0034", "20261230_0035"}:
+        if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {"20261228_0031", "20261228_0032", "20261229_0033", "20261230_0034", *BUSINESS_TOOL_CONFIG_REVISIONS}:
             raise AppError(503, "agent_checkpoint_migration_required", "检查点需先完成0031迁移")
         return await self.store._owned(db, self.lease)
 

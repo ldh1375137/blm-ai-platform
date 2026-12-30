@@ -55,7 +55,12 @@ export const Layout = defineComponent(() => {
             .then(data => {
                 if (!controller.signal.aborted) {
                     closedGroups.value = data.filter(item => item.kind !== 2).map(item => item.id);
-                    menuData.value = data.map(item=>item.path==='/'?{...item,name:'工作台'}:item).filter(item => item.kind !== 2 || !router.resolve(item.path).matched.some(record => record.redirect));
+                    menuData.value = data.map(item => {
+                        if (item.path === '/') return { ...item, name: '工作台' };
+                        if (item.path === '/model-catalog' && item.name === '内部模型') return { ...item, name: '逻辑模型' };
+                        if (item.path === '/approvals' && item.name === '使用审批') return { ...item, name: '模型审批' };
+                        return item;
+                    }).filter(item => item.kind !== 2 || !router.resolve(item.path).matched.some(record => record.redirect));
                 }
             })
             .catch(failure => { if (!controller.signal.aborted) menuError.value = failure; })

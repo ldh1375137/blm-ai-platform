@@ -34,7 +34,7 @@ from blm_ai_platform.platform_gateway.models import model_resource
 from blm_ai_platform.platform_gateway.skills import execution_skill
 from blm_ai_platform.shared.browser_auth import protect_browser_request, session_cookie_name
 from blm_ai_platform.shared.errors import AppError
-from blm_ai_platform.shared.db.schema import BUSINESS_TOOL_CONFIG_REVISION, CHAT_FEEDBACK_SCHEMA_REVISION, MCP_BUILTIN_CATALOG_REVISION
+from blm_ai_platform.shared.db.schema import BUSINESS_TOOL_CONFIG_REVISIONS, CHAT_FEEDBACK_SCHEMA_REVISION, MCP_BUILTIN_CATALOG_REVISION
 
 router = APIRouter(prefix="/api/v1/chat", tags=["chat"], dependencies=[Depends(protect_browser_request)])
 STATES = {1: "created", 2: "running", 3: "succeeded", 4: "failed", 5: "cancelled", 6: "interrupted"}
@@ -214,7 +214,7 @@ async def conversation_detail(conversation_id: PathId, actor: Employee, session:
 
 async def chat_feedback_available(session):
     revision = await session.scalar(sa.text("SELECT version_num FROM alembic_version"))
-    return revision in {CHAT_FEEDBACK_SCHEMA_REVISION, MCP_BUILTIN_CATALOG_REVISION, BUSINESS_TOOL_CONFIG_REVISION}
+    return revision in {CHAT_FEEDBACK_SCHEMA_REVISION, MCP_BUILTIN_CATALOG_REVISION, *BUSINESS_TOOL_CONFIG_REVISIONS}
 
 
 @router.put("/conversations/{conversation_id}/messages/{message_id}/feedback", summary="评价本人已完成的回答")

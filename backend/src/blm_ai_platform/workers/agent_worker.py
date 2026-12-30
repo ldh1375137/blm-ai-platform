@@ -17,6 +17,7 @@ from langgraph.graph import END, START, StateGraph
 from blm_ai_platform.platform_gateway.agent_models import agent_version
 from blm_ai_platform.platform_gateway.agents import canonical_hash
 from blm_ai_platform.platform_gateway.agent_schemas import AgentDraft
+from blm_ai_platform.shared.db.schema import BUSINESS_TOOL_CONFIG_REVISIONS
 from blm_ai_platform.shared.db.connection import create_mysql_engine
 from blm_ai_platform.shared.errors import AppError
 from blm_ai_platform.shared.settings import MySQLSettings
@@ -139,7 +140,7 @@ async def main():
     try:
         # 在认领前核对新结构，避免旧库任务被错误标记为执行失败。
         async with store.sessions() as db:
-            if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {"20261228_0031", "20261228_0032", "20261229_0033", "20261230_0034", "20261230_0035"}:
+            if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {"20261228_0031", "20261228_0032", "20261229_0033", "20261230_0034", *BUSINESS_TOOL_CONFIG_REVISIONS}:
                 raise AppError(503, "agent_checkpoint_migration_required", "检查点需先完成0031迁移")
         while not stop.is_set():
             await store.reconcile()

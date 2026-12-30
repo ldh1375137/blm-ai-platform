@@ -13,8 +13,7 @@ import { BudgetSettingsPage } from './pages/budget-settings';
 import { IdentityAuditsPage } from './pages/identity-audits';
 import { LoginPage } from './pages/login';
 import { ApprovalsPage } from './pages/model-applications';
-import { ModelCatalogPage } from './pages/model-catalog';
-import { ModelPublishingPage } from './pages/model-publishing';
+import { LogicalModelsPage } from './pages/model-catalog';
 import { ModelUsagePage } from './pages/model-usage';
 import { ModelsPage } from './pages/models';
 import { McpPage } from './pages/mcp';
@@ -53,10 +52,10 @@ export const router = createRouter({
                 { path: 'team-usage', component: ModelUsagePage, props: { team: true } },
                 { path: 'invocation-settings', component: CostTrendsPage },
                 { path: 'budget-settings', component: BudgetSettingsPage },
-                { path: 'model-catalog', component: ModelCatalogPage },
+                { path: 'model-catalog', component: LogicalModelsPage },
                 { path: 'applications', redirect: { path: '/model-catalog', query: { view: 'access' } } },
                 { path: 'approvals', component: ApprovalsPage },
-                { path: 'model-publishing', component: ModelPublishingPage },
+                { path: 'model-publishing', redirect: '/model-catalog' },
                 { path: 'tools', redirect: '/mcp/tools' },
                 { path: 'mcp', redirect: '/mcp/tools' },
                 { path: 'mcp/tools', component: McpPage, props: { section: 'tools' } },

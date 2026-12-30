@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from blm_ai_platform.mcp_gateway.schemas import encoded, schema_check, validate_value
 from blm_ai_platform.mcp_gateway.models import builtin_catalog, builtin_tool_config
-from blm_ai_platform.shared.db.schema import BUSINESS_TOOL_CONFIG_REVISION, MCP_BUILTIN_CATALOG_REVISION
+from blm_ai_platform.shared.db.schema import BUSINESS_TOOL_CONFIG_REVISIONS, MCP_BUILTIN_CATALOG_REVISION
 from blm_ai_platform.shared.errors import AppError
 
 
@@ -79,7 +79,7 @@ def validate_tools(settings, definitions):
 
 async def configured_api_tools(db, settings):
     revision = await db.scalar(sa.text("SELECT version_num FROM alembic_version"))
-    if revision != BUSINESS_TOOL_CONFIG_REVISION:
+    if revision not in BUSINESS_TOOL_CONFIG_REVISIONS:
         return api_tools(settings)
     rows = (await db.execute(sa.select(builtin_tool_config).where(builtin_tool_config.c.enabled == 1)
         .order_by(builtin_tool_config.c.sort_order, builtin_tool_config.c.name).limit(65))).mappings().all()
@@ -90,7 +90,7 @@ async def configured_api_tools(db, settings):
 
 async def builtin_catalog_states(db):
     if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {
-        MCP_BUILTIN_CATALOG_REVISION, BUSINESS_TOOL_CONFIG_REVISION,
+        MCP_BUILTIN_CATALOG_REVISION, *BUSINESS_TOOL_CONFIG_REVISIONS,
     }:
         return {}
     rows = (await db.execute(sa.select(builtin_catalog))).mappings().all()

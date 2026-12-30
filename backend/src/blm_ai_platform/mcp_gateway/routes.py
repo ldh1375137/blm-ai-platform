@@ -22,7 +22,7 @@ from blm_ai_platform.mcp_gateway.transport import connection, digest, discover, 
 from blm_ai_platform.shared.browser_auth import BrowserPrincipal, session_cookie_name
 from blm_ai_platform.shared.context import get_request_context
 from blm_ai_platform.shared.db.dependencies import get_db_session
-from blm_ai_platform.shared.db.schema import BUSINESS_TOOL_CONFIG_REVISION, MCP_BUILTIN_CATALOG_REVISION, schema_revision_supported
+from blm_ai_platform.shared.db.schema import BUSINESS_TOOL_CONFIG_REVISIONS, MCP_BUILTIN_CATALOG_REVISION, schema_revision_supported
 from blm_ai_platform.shared.errors import AppError
 from blm_ai_platform.shared.authorization import capable, require_capability, resource_allowed, require_resource,log_users
 from blm_ai_platform.shared.service_auth import ServiceClaims, require_service_scope
@@ -220,7 +220,7 @@ async def builtin_state_for_deletion(db, actor, system, *, capability="mcp:edit"
     if not actor.admin:
         raise AppError(403, "mcp_builtin_admin_required", "仅平台管理员可删除内置 MCP 配置")
     if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {
-        MCP_BUILTIN_CATALOG_REVISION, BUSINESS_TOOL_CONFIG_REVISION,
+        MCP_BUILTIN_CATALOG_REVISION, *BUSINESS_TOOL_CONFIG_REVISIONS,
     }:
         raise AppError(503, "mcp_builtin_catalog_migration_required", "内置 MCP 删除需要完成 0034 迁移及授权")
     statement = sa.select(builtin_catalog).where(builtin_catalog.c.business_system == system.upper())

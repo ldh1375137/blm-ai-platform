@@ -241,6 +241,14 @@ class SystemManagementMySQLTests(AccessMySQLFixture):
         self.assertIn("/", admin_paths)
         self.assertIn("/api-keys", admin_paths)
 
+    async def test_model_navigation_merges_release_and_renames_approval(self):
+        rows = self.accept(await self.request("GET", "/system/navigation"))
+        model_entries = [row for row in rows if row["path"] == "/model-catalog"]
+        self.assertEqual([row["name"] for row in model_entries], ["逻辑模型"])
+        self.assertNotIn("/model-publishing", {row["path"] for row in rows})
+        async with self.root_engine.connect() as connection:
+            self.assertEqual(await connection.scalar(sa.select(system_menu.c.name).where(system_menu.c.id == 203)), "模型审批")
+
     async def test_new_menu_visibility_enforces_roles_even_with_extra_grants(self):
         async with self.root_engine.begin() as connection:
             for i, parent, name, path, icon, kind, order in DEFAULT_MENUS:
