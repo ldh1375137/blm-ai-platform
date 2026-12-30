@@ -15,9 +15,9 @@ from pydantic import SecretStr
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from blm_ai_platform.mcp_gateway.models import audit, builtin_catalog, call, server, tool
-from blm_ai_platform.mcp_gateway.business_api import builtin_catalog_states, configured_api_tools as api_tools, filter_builtin_tools
-from blm_ai_platform.mcp_gateway.schemas import CallInput, PublishInput, ServerDeleteInput, ServerInput, VersionInput, encoded, schema_check, validate_value
+from blm_ai_platform.mcp_gateway.models import audit, builtin_catalog, builtin_tool_config, call, server, tool
+from blm_ai_platform.mcp_gateway.business_api import builtin_catalog_query, builtin_catalog_states, configured_api_tools as api_tools, filter_builtin_tools
+from blm_ai_platform.mcp_gateway.schemas import CallInput, PublishInput, ServerDeleteInput, ServerEditInput, ServerInput, VersionInput, encoded, schema_check, validate_value
 from blm_ai_platform.mcp_gateway.transport import connection, digest, discover, endpoint_headers, rpc
 from blm_ai_platform.shared.browser_auth import BrowserPrincipal, session_cookie_name
 from blm_ai_platform.shared.context import get_request_context
@@ -100,14 +100,14 @@ async def servers(actor: Actor, db: Database, request: Request, name: Annotated[
     builtin = []
     for system in ("AMS", "WMS", "OMS"):
         state = builtin_states.get(system, {})
-        service_name = f"{system} 业务查询服务"
+        service_name = state.get("name") or f"{system} 业务查询服务"
         if state.get("is_deleted") or name.strip().lower() not in service_name.lower():
             continue
         count = sum(item.business_system == system for item in configured)
         builtin.append(dict(id=f"builtin-business-{system.lower()}", name=service_name,
-            endpoint=f"/api/v1/mcp/business/mcp/{system.lower()}", owner="平台内置", environment=1,
+            endpoint=f"/api/v1/mcp/business/mcp/{system.lower()}", owner=state.get("owner") or "平台内置", environment=1,
             credential_ref="", status=int(count > 0), version=state.get("lock_version", 0), builtin=True,
-            deletable=bool(state), business_system=system, tool_count=count))
+            editable="owner" in state, deletable=bool(state), business_system=system, tool_count=count))
     return dict(items=builtin + items)
 
 
@@ -121,6 +121,18 @@ async def register(body: ServerInput, actor: Actor, db: Database, request: Reque
     await audit_action(db, request, actor, "server:register", target, {})
     await db.commit()
     return dict(id=str(target))
+
+
+@router.post("/servers/{server_id}/edit", summary="更新固定服务名称和负责人")
+async def edit_server(server_id: PathId, body: ServerEditInput, actor: Actor, db: Database, request: Request):
+    administrator(actor)
+    require_resource(actor, "mcp_server", server_id, "edit")
+    version_check(await load(db, server, server_id, True), body)
+    await db.execute(server.update().where(server.c.id == server_id)
+        .values(name=body.name, owner=body.owner, **modification(actor)))
+    await audit_action(db, request, actor, "server:edit", server_id, {})
+    await db.commit()
+    return dict(version=body.version + 1)
 
 
 @router.post("/servers/{server_id}/enable", summary="启用固定服务，调用时仍需已发布版本与ACL")
@@ -215,15 +227,16 @@ async def discovery(server_id: PathId, body: VersionInput, actor: Actor, db: Dat
     return dict(discovered=len(snapshots), added=added)
 
 
-async def builtin_state_for_deletion(db, actor, system, *, capability="mcp:edit", locked=False):
+async def builtin_state_for_change(db, actor, system, *, capability="mcp:edit", locked=False):
     require_capability(actor, capability)
     if not actor.admin:
-        raise AppError(403, "mcp_builtin_admin_required", "仅平台管理员可删除内置 MCP 配置")
-    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {
+        raise AppError(403, "mcp_builtin_admin_required", "仅平台管理员可修改内置 MCP 配置")
+    revision = await db.scalar(sa.text("SELECT version_num FROM alembic_version"))
+    if revision not in {
         MCP_BUILTIN_CATALOG_REVISION, *BUSINESS_TOOL_CONFIG_REVISIONS,
     }:
-        raise AppError(503, "mcp_builtin_catalog_migration_required", "内置 MCP 删除需要完成 0034 迁移及授权")
-    statement = sa.select(builtin_catalog).where(builtin_catalog.c.business_system == system.upper())
+        raise AppError(503, "mcp_builtin_catalog_migration_required", "内置 MCP 修改需要完成 0034 迁移及授权")
+    statement = builtin_catalog_query(revision).where(builtin_catalog.c.business_system == system.upper())
     state = (await db.execute(statement.with_for_update() if locked else statement)).mappings().one_or_none()
     if not state or state["is_deleted"]:
         raise AppError(404, "mcp_builtin_server_missing", "内置 MCP 服务不存在或已删除")
@@ -236,9 +249,23 @@ async def builtin_tools_for_deletion(db, settings, state):
     return [dict(id=tool.name, name=tool.title or tool.name) for tool in current if tool.business_system == system]
 
 
+@router.post("/builtin/servers/{system}/edit", summary="更新内置业务服务名称和负责人")
+async def edit_builtin_server(system: Literal["ams", "wms", "oms"], body: ServerEditInput,
+                              actor: Actor, db: Database, request: Request):
+    state = await builtin_state_for_change(db, actor, system, locked=True)
+    if "owner" not in state:
+        raise AppError(503, "mcp_profile_migration_required", "编辑内置服务需要完成 0038 迁移")
+    version_check(state, body)
+    await db.execute(builtin_catalog.update().where(builtin_catalog.c.business_system == system.upper())
+        .values(name=body.name, owner=body.owner, lock_version=body.version + 1))
+    await audit_action(db, request, actor, "builtin_server:edit", 0, dict(system=system.upper()))
+    await db.commit()
+    return dict(version=body.version + 1)
+
+
 @router.get("/builtin/servers/{system}/delete-preview", summary="列出将与内置服务一并删除的业务工具")
 async def preview_builtin_server_deletion(system: Literal["ams", "wms", "oms"], actor: Actor, db: Database, request: Request):
-    state = await builtin_state_for_deletion(db, actor, system)
+    state = await builtin_state_for_change(db, actor, system)
     affected = await builtin_tools_for_deletion(db, request.app.state.settings, state)
     return dict(version=state["lock_version"], tools=affected, tools_digest=hashlib.sha256(encoded(affected)).hexdigest())
 
@@ -246,7 +273,7 @@ async def preview_builtin_server_deletion(system: Literal["ams", "wms", "oms"], 
 @router.post("/builtin/servers/{system}/delete", summary="删除内置服务及其下所有业务工具")
 async def delete_builtin_server(system: Literal["ams", "wms", "oms"], body: ServerDeleteInput, actor: Actor,
     db: Database, request: Request):
-    state = await builtin_state_for_deletion(db, actor, system, locked=True)
+    state = await builtin_state_for_change(db, actor, system, locked=True)
     version_check(state, body)
     affected = await builtin_tools_for_deletion(db, request.app.state.settings, state)
     if hashlib.sha256(encoded(affected)).hexdigest() != body.tools_digest:
@@ -261,7 +288,7 @@ async def delete_builtin_server(system: Literal["ams", "wms", "oms"], body: Serv
 @router.post("/builtin/servers/{system}/tools/{name}/delete", summary="删除单个内置业务工具")
 async def delete_builtin_tool(system: Literal["ams", "wms", "oms"], name: Annotated[str, Path(pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}$")],
     body: VersionInput, actor: Actor, db: Database, request: Request):
-    state = await builtin_state_for_deletion(db, actor, system, capability="mcp:publish", locked=True)
+    state = await builtin_state_for_change(db, actor, system, capability="mcp:publish", locked=True)
     version_check(state, body)
     if name not in {item["id"] for item in await builtin_tools_for_deletion(db, request.app.state.settings, state)}:
         raise AppError(404, "mcp_builtin_tool_missing", "内置 MCP 工具不存在或已删除")
@@ -293,7 +320,7 @@ async def tools(actor: Actor, db: Database, request: Request, name: Annotated[st
             annotations=dict(readOnlyHint=True, destructiveHint=False))
         state = builtin_states.get(item.business_system, {})
         configured.append(dict(id="builtin:" + item.name, server_id=f"builtin-business-{item.business_system.lower()}",
-            server_name=f"{item.business_system} 业务查询服务",
+            server_name=state.get("name") or f"{item.business_system} 业务查询服务",
             name=item.title or item.name, snapshot=snapshot, digest=hashlib.sha256(encoded(snapshot)).hexdigest(),
             status=1, server_status=1, version=state.get("lock_version", 0), available=False, acl=None, review_note="",
             builtin=True, deletable=bool(state), business_system=item.business_system))
@@ -448,22 +475,78 @@ async def invoke(tool_id: PathId, body: CallInput, actor: Actor, db: Database, r
                 await db.commit()
 
 
-@router.get("/calls", summary="管理员查看全部工具调用元数据，员工仅查看本人")
+CALL_ACTIONS = ("business:tool:call", "agent:tool:call", "tool:denied")
+
+
+@router.get("/calls", summary="按日志可见范围合并外部和内置工具调用")
 async def calls(actor: Actor, db: Database, page: Annotated[int, Query(ge=1, le=100000)] = 1,
     request_id: Annotated[str, Query(max_length=100)] = "", status: Annotated[int | None, Query(ge=1, le=8)] = None):
-    users=log_users(actor,"metadata") if capable(actor,"log:metadata:read") else set()
-    condition=common_filter(call)
-    if "*" not in users:condition=sa.and_(condition,call.c.user_id.in_([int(actor.id)]+[int(v) for v in users if v.isdigit()]))
-    if request_id.strip():
-        condition = sa.and_(condition, call.c.request_id == request_id.strip())
-    if status is not None:
-        condition = sa.and_(condition, call.c.status == status)
-    rows = (await db.execute(sa.select(call).where(condition).order_by(call.c.create_date.desc(), call.c.id.desc())
-        .offset((page - 1) * 20).limit(20))).mappings().all()
-    total = await db.scalar(sa.select(sa.func.count()).select_from(call).where(condition))
-    return dict(items=[dict(id=str(row["id"]), tool_id=str(row["tool_id"]), user_id=str(row["user_id"]), status=row["status"],
-        error_code=row["error_code"], request_key=row["request_key"], request_id=row["request_id"], elapsed_ms=row["elapsed_ms"],
-        result_bytes=row["result_bytes"], created_at=iso_date(row["create_date"])) for row in rows], total=total, page=page)
+    users = log_users(actor, "metadata") if capable(actor, "log:metadata:read") else set()
+    state = audit.c.details["status"].as_string()
+    audit_status = sa.case(
+        (audit.c.action == "tool:denied", 4),
+        (state == "rejected", 4),
+        (sa.or_(state == "timeout", audit.c.details["error_code"].as_string() == "business_api_timeout"), 5),
+        (audit.c.details["error_code"].as_string().in_(("business_api_response_invalid", "business_tool_result_too_large")), 7),
+        (state == "failed", 6),
+        (state == "interrupted", 8),
+        (sa.and_(state == "succeeded", audit.c.details["returned"].as_integer() == 0), 3),
+        (sa.or_(state == "succeeded", audit.c.action == "agent:tool:call"), 2), else_=8)
+
+    def records(table, user, outcome):
+        query = sa.select(table.c.id, table.c.create_date, sa.literal(int(table is audit)).label("logged"),
+                          outcome.label("status")).where(common_filter(table))
+        if "*" not in users:
+            query = query.where(user.in_([int(actor.id)] + [int(v) for v in users if v.isdigit()]))
+        if request_id.strip():
+            query = query.where(table.c.request_id == request_id.strip())
+        if status is not None:
+            query = query.where(outcome == status)
+        return query
+
+    history = sa.union_all(records(call, call.c.user_id, call.c.status),
+        records(audit, audit.c.create_user_id, audit_status).where(audit.c.action.in_(CALL_ACTIONS))).subquery()
+    order = (history.c.create_date.desc(), history.c.id.desc(), history.c.logged.desc())
+    rows = (await db.execute(sa.select(history).order_by(*order).offset((page - 1) * 20).limit(20))).mappings().all()
+    total = await db.scalar(sa.select(sa.func.count()).select_from(history))
+    # 只为当前页读取详情，两个表的主键可能相同。
+    lookup = {}
+    for logged, table in enumerate((call, audit)):
+        ids = [row["id"] for row in rows if row["logged"] == logged]
+        if ids:
+            for record in (await db.execute(sa.select(table).where(table.c.id.in_(ids)))).mappings():
+                lookup[logged, record["id"]] = record
+    remote_ids = {r["tool_id"] if not logged else r["target_id"] for (logged, _), r in lookup.items()
+                  if not logged or r["action"] == "tool:denied"}
+    names = dict((await db.execute(sa.select(tool.c.id, tool.c.name).where(tool.c.id.in_(remote_ids)))).all()) if remote_ids else {}
+    catalog = {}
+    codes = {r["details"]["tool"] for (logged, _), r in lookup.items() if logged and (r["details"] or {}).get("tool")}
+    if codes and await db.scalar(sa.text("SELECT version_num FROM alembic_version")) in BUSINESS_TOOL_CONFIG_REVISIONS:
+        c = builtin_tool_config.c
+        configs = await db.execute(sa.select(c.name, c.business_system, c.definition["title"].as_string().label("title"))
+                                   .where(c.name.in_(codes)))
+        catalog = {config.name: config for config in configs}
+    items = []
+    for index in rows:
+        logged = index["logged"]
+        row = lookup[logged, index["id"]]
+        meta = (row["details"] or {}) if logged else row
+        action = row.get("action")
+        remote_id = row["target_id"] if action == "tool:denied" else row.get("tool_id")
+        code = meta.get("tool")
+        config = catalog.get(code)
+        source = "manual" if remote_id else "agent" if action == "agent:tool:call" else meta.get("source", "history")
+        items.append(dict(id=str(row["id"]), tool_id=str(remote_id) if remote_id else code,
+            tool_name=names.get(remote_id) or meta.get("title") or (config.title if config else code),
+            business_system=meta.get("system") or (config.business_system if config else None),
+            source=source, user_id=str(row["create_user_id"] if logged else row["user_id"]),
+            user_name=row["create_user_name"], status=index["status"], error_code=meta.get("error_code", ""),
+            request_key=row.get("request_key"), request_id=row["request_id"], elapsed_ms=meta.get("elapsed_ms"),
+            result_bytes=meta.get("result_bytes"), returned=meta.get("returned"),
+            argument_names=meta.get("argument_names"), arguments_digest=meta.get("arguments_digest"),
+            conversation_id=meta.get("conversation_id"), run_id=str(row["target_id"]) if source == "agent" else meta.get("run_id"),
+            created_at=iso_date(row["create_date"])))
+    return dict(items=items, total=total, page=page)
 
 
 @router.get("/tools/{tool_id}/calls/{request_key}", summary="只读查询本人幂等调用状态，未登记也不触发执行")
@@ -480,7 +563,7 @@ async def audits(actor: Actor, db: Database, page: Annotated[int, Query(ge=1, le
     request_id: Annotated[str, Query(max_length=100)] = "", action: Annotated[str, Query(max_length=128)] = ""):
     require_capability(actor,"log:metadata:read")
     users=log_users(actor,"metadata")
-    condition=common_filter(audit)
+    condition=sa.and_(common_filter(audit), audit.c.action.not_in(CALL_ACTIONS))
     if "*" not in users:condition=sa.and_(condition,audit.c.create_user_id.in_([int(actor.id)]+[int(v) for v in users if v.isdigit()]))
     if request_id.strip():
         condition = sa.and_(condition, audit.c.request_id == request_id.strip())

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from datetime import datetime
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -12,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from blm_ai_platform.mcp_gateway.schemas import encoded, schema_check, validate_value
 from blm_ai_platform.mcp_gateway.models import builtin_catalog, builtin_tool_config
-from blm_ai_platform.shared.db.schema import BUSINESS_TOOL_CONFIG_REVISIONS, MCP_BUILTIN_CATALOG_REVISION
+from blm_ai_platform.shared.db.schema import BUSINESS_TOOL_CONFIG_REVISIONS, MCP_BUILTIN_CATALOG_REVISION, MCP_SERVICE_PROFILE_REVISION
 from blm_ai_platform.shared.errors import AppError
 
 
@@ -88,12 +89,20 @@ async def configured_api_tools(db, settings):
     return validate_tools(settings, definitions)
 
 
+def builtin_catalog_query(revision):
+    if revision == MCP_SERVICE_PROFILE_REVISION:
+        return sa.select(builtin_catalog)
+    c = builtin_catalog.c
+    return sa.select(c.business_system, c.removed_tools, c.is_deleted, c.lock_version)
+
+
 async def builtin_catalog_states(db):
-    if await db.scalar(sa.text("SELECT version_num FROM alembic_version")) not in {
+    revision = await db.scalar(sa.text("SELECT version_num FROM alembic_version"))
+    if revision not in {
         MCP_BUILTIN_CATALOG_REVISION, *BUSINESS_TOOL_CONFIG_REVISIONS,
     }:
         return {}
-    rows = (await db.execute(sa.select(builtin_catalog))).mappings().all()
+    rows = (await db.execute(builtin_catalog_query(revision))).mappings().all()
     return {row["business_system"]: row for row in rows}
 
 
@@ -162,6 +171,42 @@ def render_parameters(value, arguments, binding):
     return value
 
 
+STATUS_TOOLS = {"wms_inbound_status_counts", "wms_outbound_status_counts"}
+WINDOW_TOOLS = STATUS_TOOLS | {"wms_inbound_window", "wms_outbound_window", "wms_exception_window", "wms_return_window"}
+
+
+def check_window(arguments, scope):
+    for key, resources in (("warehouse_id", "warehouses"), ("owner_id", "owners")):
+        value = arguments[key]
+        if not value.isascii() or not value.isdecimal() or value.startswith("0") or int(value) >= 2**63:
+            raise AppError(422, "business_resource_invalid", "请提供有效的仓库和货主 ID")
+        if scope.get("binding_error") or not (scope.get(resources + "_all") or
+                any(item["id"] == value for item in scope.get(resources, []))):
+            raise AppError(403, "business_resource_denied", "当前账号无权查询指定仓库或货主")
+    try:
+        start, end = (datetime.strptime(arguments[key], "%Y-%m-%d %H:%M:%S") for key in ("start_time", "end_time"))
+    except ValueError:
+        raise AppError(422, "business_window_invalid", "创建时间格式应为 YYYY-MM-DD HH:mm:ss") from None
+    if start > end:
+        raise AppError(422, "business_window_invalid", "开始时间不能晚于结束时间")
+
+
+def return_media_refs(attachments):
+    # 退件管理同时返回签收和拍照附件，只保留拍照节点的文件中心引用。
+    if not isinstance(attachments, list):
+        raise AppError(502, "business_api_response_invalid", "退件附件列表格式异常")
+    refs = []
+    for item in attachments:
+        if not isinstance(item, dict):
+            raise AppError(502, "business_api_response_invalid", "退件附件格式异常")
+        if str(item.get("type")) != "2" or str(item.get("attachType")) not in {"7", "8"}:
+            continue
+        file_id = str(item.get("fileId"))
+        if file_id.isascii() and file_id.isdecimal() and len(file_id) <= 19 and int(file_id) > 0:
+            refs.append(dict(file_id=file_id, kind="photo" if str(item["attachType"]) == "7" else "video"))
+    return refs
+
+
 async def call_api_tool(client, settings, tool, arguments, scope, token):
     """业务系统负责数据权限；通过配置的身份站点核对Token主体，结果仅按配置字段返回模型"""
     validate_value(arguments, tool.inputSchema)
@@ -169,6 +214,11 @@ async def call_api_tool(client, settings, tool, arguments, scope, token):
         if "default" in prop}, **arguments}
     if not scope["binding"] or scope["source_changed"]:
         raise AppError(403, "business_binding_required", "请先核对并绑定有效业务账号")
+    if tool.name in WINDOW_TOOLS:
+        check_window(arguments, scope)
+    if tool.name in {"oms_query_returns", "wms_returns_by_tracking", "wms_return_receipts"}:
+        if not arguments.get("return_no", arguments.get("tracking_no", "")).strip():
+            raise AppError(422, "business_number_invalid", "请提供完整的退件单号或跟踪号")
     try:
         parameters = render_parameters(tool.parameters, arguments, scope["binding"])
         query = render_parameters(tool.query, arguments, scope["binding"])
@@ -181,11 +231,32 @@ async def call_api_tool(client, settings, tool, arguments, scope, token):
             or str(user.get("status")) != "0" or user.get("hasProxyOwnerLogin") is True):
             raise AppError(403, "business_api_identity_mismatch", "业务授权账号与绑定账号不一致、已停用或为代登录身份，请重新授权")
         data = await api_request(client, settings, tool, token, tool.path, method=tool.method, parameters=parameters, query=query)
+        if tool.name in STATUS_TOOLS:
+            if not isinstance(data, list) or any(not isinstance(row, dict) for row in data):
+                raise AppError(502, "business_api_response_invalid", "状态统计格式异常")
+            groups = []
+            for row in data:
+                count = str(row.get("count"))
+                if not count.isascii() or not count.isdecimal() or len(count) > 19 or row.get("optStatus") is None:
+                    raise AppError(502, "business_api_response_invalid", "状态或数量异常")
+                groups.append({**{key: row[key] for key in tool.row_fields if key in row}, "count": int(count)})
+            result = dict(groups=groups)
+            if len(encoded(result)) > 60000:
+                raise AppError(502, "business_tool_result_too_large", "统计结果超过限制")
+            return result
         if (not isinstance(data, dict) or not isinstance(data.get("rows"), list)
             or len(data["rows"]) > 20 or any(not isinstance(row, dict) for row in data["rows"])):
             raise AppError(502, "business_api_response_invalid", "业务API分页结果格式异常或超过20条")
         result = {name: data.get(name) for name in ("total", "current", "size")}
         result["rows"] = [{name: row[name] for name in tool.row_fields if name in row} for row in data["rows"]]
+        if tool.name in WINDOW_TOOLS and any(
+            str(row.get("warehouseId")) != arguments["warehouse_id"] or str(row.get("ownerId")) != arguments["owner_id"]
+            for row in result["rows"]
+        ):
+            raise AppError(502, "business_scope_mismatch", "业务清单与指定仓库或货主不符")
+        if tool.name == "wms_return_receipts":
+            for source, target in zip(data["rows"], result["rows"]):
+                target["media_refs"] = return_media_refs(source.get("attachmentList"))
         if tool.pagination:
             # 业务分页计数字段为Long，兼容业务端序列化出的十进制整数字符串
             for name in ("total", "current", "size"):

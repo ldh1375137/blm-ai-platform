@@ -31,6 +31,8 @@ class BusinessApiTests(IsolatedAsyncioTestCase):
         def handle(request):
             self.calls.append(request)
             data = {"user": self.user} if request.url.path == "/wms/user/getInfo" else self.page
+            if "/base/dict/data/type/" in request.url.path:
+                data = [dict(dictValue="1", dictLabel="示例状态")]
             return response or httpx.Response(200, json=dict(code=1, data=data))
         async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
             return await call_api_tool(client, self.settings, self.tools[name],
@@ -42,8 +44,58 @@ class BusinessApiTests(IsolatedAsyncioTestCase):
             dict(list_warehouses="AMS", list_owners="AMS", outbound_progress="WMS", oms_query_products="OMS",
                 wms_inbound_progress="WMS", wms_query_stock="WMS", wms_query_stock_movements="WMS",
                 wms_query_exceptions="WMS", wms_query_work_orders="WMS", oms_inbound_progress="OMS",
-                oms_outbound_progress="OMS", oms_query_stock="OMS", wms_query_returns="WMS"))
+                oms_outbound_progress="OMS", oms_query_stock="OMS", wms_query_returns="WMS",
+                oms_query_returns="OMS", wms_returns_by_tracking="WMS", wms_return_receipts="WMS",
+                wms_return_window="WMS", wms_inbound_window="WMS", wms_outbound_window="WMS",
+                wms_exception_window="WMS", wms_inbound_status_counts="WMS", wms_outbound_status_counts="WMS"))
         self.assertTrue(all(tool.readonly_confirmed for tool in self.tools.values()))
+
+    async def test_return_lookup_and_receipt_projection(self):
+        for name, arg, field in (("oms_query_returns", "return_no", "returnNoList"),
+                                 ("wms_returns_by_tracking", "tracking_no", "trackNoList")):
+            await self.invoke(name, {arg: "R1", "page": 2})
+            self.assertEqual(json.loads(self.calls[-1].content), {field: ["R1"], "hasImages": False})
+        self.page["rows"] = [dict(returnNo="R1", attachmentList=[
+            dict(type=1, attachType=7, fileId=10), dict(type=2, attachType=7, fileId="11", fileUrl="private"),
+            dict(type="2", attachType=8, fileId=12, fileContent="private")])]
+        result = await self.invoke("wms_return_receipts", dict(return_no="R1", page=2))
+        self.assertTrue(json.loads(self.calls[-1].content)["hasImages"])
+        self.assertEqual(result["rows"], [dict(returnNo="R1", media_refs=[
+            dict(file_id="11", kind="photo"), dict(file_id="12", kind="video")])])
+
+    async def test_scoped_windows_and_groups(self):
+        args = dict(warehouse_id="1", owner_id="11", start_time="2026-12-01 00:00:00", end_time="2026-12-02 23:59:59")
+        scope = dict(self.scope, owners=[dict(id="11")], warehouses=[dict(id="1")])
+        for change in (dict(owner_id="12"), dict(warehouse_id="2"), dict(start_time="2026-12-05 00:00:00")):
+            with self.assertRaises(AppError):
+                await self.invoke("wms_inbound_window", dict(args, **change), scope)
+        self.assertEqual(self.calls, [])
+        self.page["rows"] = []
+        for kind in ("inbound", "outbound", "return", "exception"):
+            await self.invoke(f"wms_{kind}_window", dict(args, page=2), scope)
+            request = self.calls[-1]
+            if kind == "exception":
+                self.assertEqual(request.url.params["ownerIds"], "11")
+            else:
+                body = json.loads(request.content)
+                self.assertEqual(body["warehouseIdList"], ["1"])
+                self.assertEqual(body["ownerIdList"], ["11"])
+                self.assertEqual(body["createDateBegin" if kind == "inbound" else "createStartTime"], args["start_time"])
+        self.page["rows"] = [dict(warehouseId=1, ownerId="12")]
+        with self.assertRaisesRegex(AppError, "business_scope_mismatch"):
+            await self.invoke("wms_outbound_window", dict(args, page=2), scope)
+        self.page["rows"] = [dict(warehouseId=1, ownerId="11", orderNo="order", optStatus=1)]
+        page = await self.invoke("wms_outbound_window", dict(args, page=2), scope)
+        self.assertEqual(page["rows"][0]["orderNo"], "order")
+        self.assertEqual(page["rows"][0]["optStatusLabel"], "示例状态")
+        self.page = [dict(optStatus="2", count="41", privateField="hidden")]
+        for kind in ("inbound", "outbound"):
+            result = await self.invoke(f"wms_{kind}_status_counts", args, scope)
+            self.assertEqual(result, dict(groups=[dict(optStatus="2", count=41)]))
+            self.assertTrue(self.calls[-1].url.path.endswith("/groupByOptStatus"))
+        self.page = [dict(optStatus="2", count=-1)]
+        with self.assertRaises(AppError):
+            await self.invoke("wms_outbound_status_counts", args, scope)
 
     async def test_owner_api_pagination_and_field_allowlist_replace_direct_sql(self):
         result = await self.invoke()
@@ -146,8 +198,10 @@ class BusinessApiTests(IsolatedAsyncioTestCase):
         request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=self.settings)))
         for system, names in (("ams", {"list_owners", "list_warehouses"}),
                 ("wms", {"outbound_progress", "wms_inbound_progress", "wms_query_stock",
-                    "wms_query_stock_movements", "wms_query_exceptions", "wms_query_work_orders", "wms_query_returns"}),
-                ("oms", {"oms_query_products", "oms_inbound_progress", "oms_outbound_progress", "oms_query_stock"})):
+                    "wms_query_stock_movements", "wms_query_exceptions", "wms_query_work_orders", "wms_query_returns",
+                    "wms_returns_by_tracking", "wms_return_receipts", "wms_return_window", "wms_inbound_window",
+                    "wms_outbound_window", "wms_exception_window", "wms_inbound_status_counts", "wms_outbound_status_counts"}),
+                ("oms", {"oms_query_products", "oms_inbound_progress", "oms_outbound_progress", "oms_query_stock", "oms_query_returns"})):
             result = await business.business_rpc(business.BusinessRpcInput(jsonrpc="2.0", id=1, method="tools/list"),
                 BrowserPrincipal(id="201", username="fixture", display_name="fixture", admin=False, permissions=["tool:*", "credential:use"],
                     resource_access=[dict(resource_type="connector", resource_id=str(value), action="use_credential", environment=1) for value in (1,2,3)]),
@@ -163,7 +217,8 @@ class BusinessApiTests(IsolatedAsyncioTestCase):
         scope.assert_not_awaited()
 
     async def test_mcp_business_error_is_audited_without_raw_arguments_or_credentials(self):
-        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=self.settings)))
+        request = SimpleNamespace(headers={"X-Chat-Run": "22", "X-Chat-Conversation": "33"},
+                                  app=SimpleNamespace(state=SimpleNamespace(settings=self.settings)))
         actor = BrowserPrincipal(id="201", username="fixture", display_name="fixture", admin=True,
             permissions=["tool:outbound_progress:call", "credential:use"], resource_access=[
                 dict(resource_type="connector", resource_id="2", action="use_credential", environment=1)])
@@ -179,7 +234,24 @@ class BusinessApiTests(IsolatedAsyncioTestCase):
         self.assertTrue(result["result"]["isError"])
         query.assert_not_awaited()
         self.assertEqual(audit.call_args.args[-1]["error_code"], "business_authorization_required")
+        details = audit.call_args.args[-1]
+        self.assertEqual((details["source"], details["run_id"], details["conversation_id"]), ("chat", "22", "33"))
+        self.assertGreaterEqual(details["elapsed_ms"], 0)
         self.assertNotIn("PRIVATE-SYNTHETIC", str(audit.call_args))
+        db.commit.assert_awaited_once()
+
+    async def test_agent_failure_is_audited_and_still_raises(self):
+        request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(settings=self.settings)))
+        actor = BrowserPrincipal(id="201", username="fixture", display_name="fixture", admin=False)
+        db = SimpleNamespace(commit=AsyncMock())
+        with patch.object(business, "audit_action", new=AsyncMock()) as audit:
+            with self.assertRaisesRegex(AppError, "permission_denied"):
+                await business.execute_business_tool(request, db, actor, self.tools["outbound_progress"],
+                    {"order_no": "PRIVATE-SYNTHETIC", "unsafe": "hidden"}, agent_run=99)
+        action, target, details = audit.call_args.args[-3:]
+        self.assertEqual((action, target, details["status"]), ("agent:tool:call", 99, "rejected"))
+        self.assertEqual(details["argument_names"], ["order_no"])
+        self.assertNotIn("PRIVATE-SYNTHETIC", str(details))
         db.commit.assert_awaited_once()
 
     async def test_missing_binding_and_expired_authorization_fail_closed(self):

@@ -75,7 +75,7 @@ export const Modal = defineComponent((props: {
     </dialog>;
 }, { name: 'Modal', inheritAttrs: false, props: ['title', 'onClose', 'busy', 'error', 'hideHeaderClose'] });
 
-export const Badge = defineComponent((props: { tone?: 'neutral' | 'success' | 'warning' }, { slots }) =>
+export const Badge = defineComponent((props: { tone?: 'neutral' | 'success' | 'warning' | 'info' | 'danger' }, { slots }) =>
     () => <span class={`ui-tag ui-tag--${props.tone ?? 'neutral'}`}>{slots.default?.()}</span>,
 { name: 'Badge', props: ['tone'] });
 

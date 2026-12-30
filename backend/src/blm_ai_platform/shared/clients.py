@@ -279,13 +279,15 @@ class InternalServiceClient:
         if response.status_code != 204:
             raise AppError(503, "identity_service_unavailable", "绑定列表人员范围复核失败")
 
-    async def business_mcp(self, session_cookie: SecretStr, method: str, params: dict) -> dict:
+    async def business_mcp(self, session_cookie: SecretStr, method: str, params: dict, *, conversation_id=None, run_id=None) -> dict:
         """从固定受认证MCP地址发现和执行工具，业务API地址及凭据不进入模型上下文"""
         token = issue_service_token(self.settings, "mcp-gateway", frozenset({"mcp:gateway"}))
         url = str(self.settings.internal_targets["mcp-gateway"].url).rstrip("/") + "/internal/v1/mcp/business/mcp"
         request_id = uuid4().hex
         headers = {"Authorization": f"Bearer {token}",
             "Cookie": f"{session_cookie_name(self.settings.environment)}={session_cookie.get_secret_value()}"}
+        if conversation_id and run_id:
+            headers.update({"X-Chat-Conversation": str(conversation_id), "X-Chat-Run": str(run_id)})
         context = request_context.get()
         if context:
             headers.update({"X-Request-ID": context.request_id, "X-Trace-ID": context.trace_id})

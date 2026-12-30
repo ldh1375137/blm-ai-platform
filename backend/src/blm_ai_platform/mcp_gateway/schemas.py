@@ -31,6 +31,12 @@ class VersionInput(BaseModel):
     version: int = Field(ge=0)
 
 
+class ServerEditInput(VersionInput):
+    model_config = ConfigDict(str_strip_whitespace=True)
+    name: str = Field(min_length=1, max_length=100)
+    owner: str = Field(min_length=1, max_length=100)
+
+
 class ServerDeleteInput(VersionInput):
     tools_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
 

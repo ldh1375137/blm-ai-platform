@@ -1,6 +1,9 @@
 """业务账号绑定允许只读查库，业务查询统一经配置工具调用远端业务API"""
 
 import hashlib
+import time
+
+import anyio
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -14,7 +17,7 @@ from blm_ai_platform.platform_gateway.access import author, common_filter, modif
 from blm_ai_platform.shared.browser_auth import session_cookie_name
 from blm_ai_platform.shared.errors import AppError
 from blm_ai_platform.shared.authorization import capable, require_capability, resource_allowed, require_resource, environment_id
-from blm_ai_platform.mcp_gateway.business_api import active_api_tools, call_api_tool
+from blm_ai_platform.mcp_gateway.business_api import WINDOW_TOOLS, active_api_tools, call_api_tool
 from blm_ai_platform.mcp_gateway.schemas import encoded
 from blm_ai_platform.mcp_gateway.business_sessions import authorized_token
 from blm_ai_platform.shared.agent_contracts import AgentToolInput
@@ -34,17 +37,48 @@ async def agent_tool(body: AgentToolInput, request: Request, db: Database,
     tool = next((item for item in await active_api_tools(db, request.app.state.settings) if item.name == body.name), None)
     if not tool or canonical_hash(tool.model_dump(mode="json")) != body.contract_hash:
         raise AppError(409, "agent_tool_changed", "执行时工具契约已变化")
-    require_capability(actor, "tool:" + body.name + ":call")
-    require_capability(actor, "credential:use")
-    require_resource(actor, "connector", {"AMS": 1, "WMS": 2, "OMS": 3}[tool.business_system],
-        "use_credential", environment_id(request.app.state.settings))
-    scope = await effective_scope(db, request.app.state.settings, actor, resolve=False)
-    token = await authorized_token(request, actor, scope)
-    data = await call_api_tool(request.app.state.mcp_http, request.app.state.settings, tool, body.arguments, scope, token)
-    await audit_action(db, request, actor, "agent:tool:call", body.run_id,
-        dict(tool=body.name, arguments_digest=hashlib.sha256(encoded(body.arguments)).hexdigest()))
-    await db.commit()
-    return dict(content=[dict(type="text", text=encoded(data).decode())], structuredContent=data, isError=False)
+    return await execute_business_tool(request, db, actor, tool, body.arguments, agent_run=body.run_id)
+
+
+async def execute_business_tool(request, db, actor, tool, arguments, *, agent_run=None):
+    started = time.monotonic()
+    source = "agent" if agent_run else "chat" if request.headers.get("X-Chat-Run") else "direct"
+    details = dict(tool=tool.name, title=tool.title, system=tool.business_system, source=source,
+        arguments_digest=hashlib.sha256(encoded(arguments)).hexdigest(), status="interrupted")
+    if isinstance(arguments, dict):
+        details["argument_names"] = [key for key in tool.inputSchema.get("properties", {}) if key in arguments]
+    if agent_run:
+        details["run_id"] = str(agent_run)
+    elif source == "chat":
+        details.update(run_id=request.headers["X-Chat-Run"], conversation_id=request.headers.get("X-Chat-Conversation"))
+    try:
+        require_capability(actor, "tool:" + tool.name + ":call")
+        require_capability(actor, "credential:use")
+        require_resource(actor, "connector", {"AMS": 1, "WMS": 2, "OMS": 3}[tool.business_system],
+            "use_credential", environment_id(request.app.state.settings))
+        scope = await effective_scope(db, request.app.state.settings, actor, resolve=tool.name in WINDOW_TOOLS)
+        token = await authorized_token(request, actor, scope)
+        data = await call_api_tool(request.app.state.mcp_http, request.app.state.settings, tool, arguments, scope, token)
+        raw = encoded(data)
+        details.update(status="succeeded", result_bytes=len(raw))
+        if "rows" in data or "groups" in data:
+            details["returned"] = len(data.get("rows", data.get("groups")))
+        return dict(content=[dict(type="text", text=raw.decode())], structuredContent=data, isError=False)
+    except (AppError, TimeoutError) as exc:
+        error = exc if isinstance(exc, AppError) else AppError(504, "business_api_timeout", "业务API查询超时，不自动重试")
+        details.update(status="timeout" if error.status_code == 504 else "rejected" if error.status_code < 500 else "failed",
+                       error_code=error.code)
+        if agent_run or error.code in {"permission_denied", "resource_access_denied"}:
+            raise error
+        return dict(content=[dict(type="text", text=error.message)], isError=True)
+    finally:
+        details["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+        with anyio.CancelScope(shield=True):
+            await audit_action(db, request, actor, "agent:tool:call" if agent_run else "business:tool:call",
+                agent_run or int(actor.id), details)
+            await db.commit()
+
+
 ResourceId = Annotated[str, Field(pattern=r"^[1-9][0-9]{0,18}$", max_length=19)]
 
 
@@ -238,24 +272,7 @@ async def business_rpc(body: BusinessRpcInput, actor: Actor, db: Database, reque
         if (not tool or business_system is not None and tool.business_system.lower() != business_system
             or set(body.params) - {"name", "arguments"}):
             return dict(jsonrpc="2.0", id=body.id, error=dict(code=-32602, message="业务工具或参数无效"))
-        require_capability(actor, "tool:"+name+":call")
-        require_capability(actor, "credential:use")
-        require_resource(actor, "connector", {"AMS":1,"WMS":2,"OMS":3}[tool.business_system],
-            "use_credential", environment_id(request.app.state.settings))
-        details = dict(tool=name, arguments_digest=hashlib.sha256(encoded(arguments)).hexdigest())
-        try:
-            scope = await effective_scope(db, request.app.state.settings, actor, resolve=False)
-            token = await authorized_token(request, actor, scope)
-            data = await call_api_tool(request.app.state.mcp_http, request.app.state.settings, tool, arguments, scope, token)
-            result = dict(content=[dict(type="text", text=encoded(data).decode())], structuredContent=data, isError=False)
-            details.update(status="succeeded", result_bytes=len(encoded(data)))
-        except (AppError, TimeoutError) as error:
-            if isinstance(error, TimeoutError):
-                error = AppError(504, "business_api_timeout", "业务API查询超时，不自动重试")
-            result = dict(content=[dict(type="text", text=error.message)], isError=True)
-            details.update(status="rejected" if error.status_code < 500 else "failed", error_code=error.code)
-        await audit_action(db, request, actor, "business:tool:call", int(actor.id), details)
-        await db.commit()
+        result = await execute_business_tool(request, db, actor, tool, arguments)
     else:
         return dict(jsonrpc="2.0", id=body.id, error=dict(code=-32601, message="不支持的MCP方法"))
     return dict(jsonrpc="2.0", id=body.id, result=result)

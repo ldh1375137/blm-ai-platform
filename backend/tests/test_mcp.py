@@ -19,7 +19,7 @@ from test_model_access import AccessMySQLFixture
 from blm_ai_platform.mcp_gateway import routes, transport
 from blm_ai_platform.mcp_gateway.business_api import active_api_tools
 from blm_ai_platform.mcp_gateway.models import builtin_catalog, builtin_tool_config
-from blm_ai_platform.mcp_gateway.schemas import CallInput, PublishInput, ServerDeleteInput, ServerInput, VersionInput, encoded, schema_check, validate_value
+from blm_ai_platform.mcp_gateway.schemas import CallInput, PublishInput, ServerDeleteInput, ServerEditInput, ServerInput, VersionInput, encoded, schema_check, validate_value
 from blm_ai_platform.platform_gateway import mcp as entry
 from blm_ai_platform.shared.app_factory import create_service_app
 from blm_ai_platform.shared.browser_auth import BrowserPrincipal
@@ -302,6 +302,64 @@ class McpDeletionMySQLTests(AccessMySQLFixture):
         self.addAsyncCleanup(self.root_engine.dispose)
         self.addAsyncCleanup(self.engine.dispose)
 
+    async def test_edit_service_profiles_preserves_connection_and_checks_access_and_version(self):
+        async with self.root_engine.begin() as db:
+            await db.execute(routes.server.insert().values(id=45, name="原服务", endpoint=SOURCE["endpoint"]))
+        sessions = async_sessionmaker(self.engine)
+        request = request_fixture()
+        body = ServerEditInput(version=0, name=" 新名称 ", owner="新负责人")
+        editor = actor(permissions=["mcp:edit"], resource_access=server_access("edit", server_id="45"))
+        admin = actor(admin=True, permissions=["mcp:edit", "mcp:read"])
+        async with sessions() as db:
+            with self.assertRaisesRegex(AppError, "mcp_builtin_admin_required"):
+                await routes.edit_builtin_server("wms", body, editor, db, request)
+            with self.assertRaisesRegex(AppError, "resource_access_denied"):
+                await routes.edit_server(46, body, editor, db, request)
+            await routes.edit_server(45, body, editor, db, request)
+            await routes.edit_builtin_server("wms", body, admin, db, request)
+            with self.assertRaisesRegex(AppError, "mcp_version_changed"):
+                await routes.edit_builtin_server("wms", body, admin, db, request)
+            with self.assertRaisesRegex(AppError, "mcp_version_changed"):
+                await routes.edit_server(45, body, editor, db, request)
+        async with sessions() as db:
+            result = await routes.servers(admin, db, request, name="新名称")
+            self.assertEqual([(i["business_system"], i["owner"], i["version"]) for i in result["items"]],
+                             [("WMS", "新负责人", 1)])
+            row = await routes.load(db, routes.server, 45)
+            self.assertEqual((row["name"], row["owner"], row["endpoint"]), ("新名称", "新负责人", SOURCE["endpoint"]))
+        async with self.root_engine.connect() as db:
+            actions = await db.scalars(sa.select(routes.audit.c.action).where(routes.audit.c.action.in_(
+                ["server:edit", "builtin_server:edit"])))
+            self.assertCountEqual(actions.all(), ["server:edit", "builtin_server:edit"])
+        for extra in ({"name": " "}, {"endpoint": SOURCE["endpoint"]}):
+            with self.assertRaises(ValidationError):
+                ServerEditInput.model_validate({**body.model_dump(), **extra})
+
+    async def test_call_history_combines_sources_without_leaking_other_users_or_audit_details(self):
+        async with self.root_engine.begin() as db:
+            await db.execute(routes.call.insert().values(id=70, tool_id=44, user_id=201, request_id="manual", status=2))
+            for key, action, user, details in (
+                (70, "business:tool:call", 201, dict(tool="list_owners", status="succeeded", private="sensitive")),
+                (71, "agent:tool:call", 201, dict(tool="list_owners", status="timeout")),
+                (72, "business:tool:call", 201, dict(tool="list_owners", source="chat", returned=0, status="succeeded")),
+                (73, "tool:denied", 201, dict(error_code="mcp_tool_denied")),
+                (74, "business:tool:call", 202, dict(tool="list_owners", status="succeeded")),
+                (75, "server:register", 201, {})):
+                await db.execute(routes.audit.insert().values(id=key, action=action, create_user_id=user, target_id=44,
+                    details=details, request_id="history-test"))
+        async with async_sessionmaker(self.root_engine)() as db:
+            result = await routes.calls(actor(), db)
+            self.assertEqual(result["total"], 5)
+            self.assertNotIn("sensitive", str(result))
+            self.assertCountEqual([i["status"] for i in result["items"]], [2, 2, 5, 3, 4])
+            scoped = await routes.calls(actor(), db, request_id="history-test", status=2)
+            self.assertEqual(scoped["total"], 1)
+            self.assertEqual(scoped["items"][0]["business_system"], "AMS")
+            self.assertIsNone(scoped["items"][0]["elapsed_ms"])
+            reader = actor(permissions=["log:metadata:read"], log_access=[dict(data_kind="metadata", users=["*"])])
+            self.assertEqual((await routes.calls(reader, db, request_id="history-test"))["total"], 5)
+            self.assertEqual((await routes.audits(reader, db, request_id="history-test"))["total"], 1)
+
     async def test_service_cascade_updates_only_confirmed_service_and_preserves_audit(self):
         async with self.root_engine.begin() as db:
             await db.execute(routes.server.insert(), [dict(id=10, name="删除试验"), dict(id=20, name="独立服务")])
@@ -336,7 +394,7 @@ class McpDeletionMySQLTests(AccessMySQLFixture):
         sessions = async_sessionmaker(self.engine)
         async with sessions() as db:
             catalog = await active_api_tools(db, request.app.state.settings)
-            self.assertEqual(len(catalog), 13)
+            self.assertEqual(len(catalog), 22)
             self.assertEqual(next(item.title for item in catalog if item.name == "list_owners"), "数据库货主查询")
             await routes.delete_builtin_tool("ams", "list_owners", VersionInput(version=0), admin, db, request)
         async with sessions() as db:
@@ -347,7 +405,7 @@ class McpDeletionMySQLTests(AccessMySQLFixture):
             self.assertEqual(result["deleted_tool_count"], 1)
         async with sessions() as db:
             catalog = await active_api_tools(db, request.app.state.settings)
-            self.assertEqual(len(catalog), 11)
+            self.assertEqual(len(catalog), 20)
             self.assertTrue(all(item.business_system != "AMS" for item in catalog))
 
 
@@ -584,6 +642,13 @@ class EntryTests(IsolatedAsyncioTestCase):
             response = await self.http.post("/api/v1/mcp/" + path, json={}, headers={"X-Requested-With": "XMLHttpRequest"})
             self.assertEqual(response.status_code, 404)
         self.assertEqual(self.forwarded, [])
+
+    async def test_edit_routes_forward_only_supported_server_paths(self):
+        for path in ("servers/10/edit", "builtin/servers/ams/edit", "builtin/servers/unknown/edit"):
+            response = await self.http.post("/api/v1/mcp/" + path, json=dict(name="fixture", owner="owner", version=0),
+                headers={"X-Requested-With": "XMLHttpRequest"})
+            self.assertEqual(response.status_code, 404 if "unknown" in path else 200)
+        self.assertEqual(len(self.forwarded), 2)
 
     async def test_delete_preview_and_confirm_are_forwarded_to_mcp(self):
         preview = await self.http.get("/api/v1/mcp/servers/10/delete-preview")

@@ -534,7 +534,7 @@ async def execute_run(request, actor, run_id, conversation_id, assistant_id, bod
                         break
                     if tool_round == 3:
                         raise AppError(502, "chat_tool_limit", "本轮业务查询次数已达到限制，请缩小问题范围")
-                    results = await tool_results(request, actor, calls, body.tools, catalog, record_step, model_step_id)
+                    results = await tool_results(request, actor, calls, body.tools, catalog, record_step, model_step_id, conversation_id=conversation_id, run_id=run_id)
                     try:
                         body = CompatibleCompletionInput.model_validate({**body.model_dump(),
                             "messages": [*body.messages, dict(role="assistant", content=round_content or None, tool_calls=calls), *results],

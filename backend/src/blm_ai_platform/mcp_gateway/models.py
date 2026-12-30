@@ -8,6 +8,8 @@ metadata = sa.MetaData()
 
 builtin_catalog = sa.Table("fd_mcp_builtin_catalog", metadata,
     sa.Column("business_system", sa.String(3), primary_key=True),
+    sa.Column("name", sa.String(100), nullable=False, server_default=""),
+    sa.Column("owner", sa.String(100), nullable=False, server_default=""),
     sa.Column("removed_tools", sa.JSON, nullable=False),
     sa.Column("is_deleted", sa.Integer, nullable=False),
     sa.Column("lock_version", sa.BigInteger, nullable=False))

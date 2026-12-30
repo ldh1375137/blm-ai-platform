@@ -37,6 +37,8 @@ button, input, select, textarea { font-family: inherit; }
 .ui-tag--neutral { background-color: var(--color-fill-2); color: var(--color-text-2); }
 .ui-tag--success { background-color: rgb(var(--green-1)); color: rgb(var(--green-6)); }
 .ui-tag--warning { background-color: rgb(var(--orange-1)); color: rgb(var(--orange-6)); }
+.ui-tag--info { background-color: var(--color-primary-light-1); color: rgb(var(--primary-6)); }
+.ui-tag--danger { background-color: var(--color-danger-light-1); color: rgb(var(--danger-6)); }
 .ui-error { border-color: rgb(var(--danger-3)); background: var(--color-danger-light-1); color: rgb(var(--danger-6)); }
 
 /* Native select keeps its form submission, validation and keyboard behavior.

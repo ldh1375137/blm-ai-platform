@@ -10,7 +10,7 @@ import { createServer } from 'vite';
 
 const user = { id: '101', username: 'vue_fixture', display_name: '测试员工', admin: true,
     department_id: '10', role_ids: [4], managed_department_ids: [],
-    environment:1,resource_access:[{resource_type:'mcp_server',resource_id:'610',action:'publish',environment:1}],
+    environment:1,resource_access:[{resource_type:'mcp_server',resource_id:'610',action:'edit',environment:1},{resource_type:'mcp_server',resource_id:'610',action:'publish',environment:1}],
     permissions: ['department:read', 'role:assign', 'system:role:manage', 'system:menu:manage', 'system:dict:manage',
         'model:read','model:publish','model:subscription:review','key:manage','budget:manage','cost:read',
         'mcp:edit','mcp:publish','skill:read','skill:edit','skill:publish','log:metadata:read'] };
@@ -476,6 +476,9 @@ before(async () => {
                     else if (path === '/api/v1/mcp/servers' && request.method === 'POST') {
                         mcpServer = { ...body, id: '610', status: 0, version: 0 }; data = { id: '610' };
                     } else if (path === '/api/v1/mcp/servers') data = { items: mcpServer ? [mcpServer] : [] };
+                    else if (path === '/api/v1/mcp/servers/610/edit') {
+                        Object.assign(mcpServer, body); data = { version: ++mcpServer.version };
+                    }
                     else if (path === '/api/v1/mcp/servers/610/enable') { mcpServer.status = 1; mcpServer.version++; data = { status: 'enabled' }; }
                     else if (path === '/api/v1/mcp/servers/610/discover') {
                         mcpTool = { id: '611', server_id: '610', server_name: mcpServer.name, name: 'search_public', digest: 'fixture-digest',
@@ -485,7 +488,7 @@ before(async () => {
                     } else if (path === '/api/v1/mcp/tools') data = { items: mcpTool ? [mcpTool] : [] };
                     else if (path === '/api/v1/mcp/tools/611/publish') { Object.assign(mcpTool, { status: 1, version: 1, available: true, acl: body.acl, review_note: body.review_note }); data = { status: 'published' }; }
                     else if (path === '/api/v1/mcp/tools/611/call') {
-                        mcpCall = { id: '612', tool_id: '611', user_id: '101', status: 2, request_key: body.request_key, request_id: 'fixture-request', elapsed_ms: 1, result_bytes: 20, error_code: '', created_at: '2026-12-23T00:00:00Z' };
+                        mcpCall = { id: '612', tool_id: '611', source: 'manual', tool_name: 'search_public', user_name: '调用测试员', user_id: '101', status: 2, request_key: body.request_key, request_id: 'fixture-request', elapsed_ms: 1, result_bytes: 20, error_code: '', created_at: '2026-12-23T00:00:00Z' };
                         if (mcpUncertain) { status = 503; data = { error: { code: 'fixture_uncertain', message: '合成调用结果不明' } }; }
                         else data = { id: '612', status: 2, replayed: false, result: { content: [{ type: 'text', text: '<script>window.mcpInjected=true</script>合成工具结果' }] } };
                     } else if (path.startsWith('/api/v1/mcp/tools/611/calls/')) data = { id: '612', status: 2, replayed: true, result: null };
@@ -1290,6 +1293,7 @@ test('Publishing submits independent approved backup prices and resets backup on
 });
 
 test('MCP registration discovery and reviewed ACL publish stay in independent dialogs', async () => {
+    signedIn = true;
     if (!menus.some(item => item.id === '20')) menus.push({ id: '20', parent_id: '0', name: 'MCP 管理', kind: 1, icon: 'menu', visible: 1, status: 1 });
     for (const [index, section, name] of [[205, 'servers', 'MCP 服务'], [206, 'tools', 'MCP 工具'], [207, 'calls', '调用记录'], [208, 'audits', '管理审计']]) {
         menus.push({ id: String(index), parent_id: '20', path: '/mcp/' + section, name, kind: 2, icon: 'menu', visible: 1, status: 1 });
@@ -1304,6 +1308,16 @@ test('MCP registration discovery and reviewed ACL publish stay in independent di
     await click('保存', 'document.querySelector("dialog")');
     await waitFor('!document.querySelector("dialog[open]") && document.body.innerText.includes("合成MCP服务")');
     assert.deepEqual(mcpRequests.find(item => item.method === 'POST').body, { name: fields[0], owner: fields[1], endpoint: fields[2], credential_ref: fields[3], environment: 1 });
+    await click('合成MCP服务');
+    await waitFor('document.querySelector("dialog[open] input")?.readOnly');
+    assert.equal(await evaluate('document.querySelector("dialog").innerText.includes("保存")'), false);
+    await evaluate('document.querySelector("dialog button[aria-label=关闭弹窗]").click()');
+    await click('编辑');
+    await waitFor('document.querySelector("dialog[open] input")?.value === "合成MCP服务"');
+    await evaluate(`(() => { const input = document.querySelector('dialog input'); input.value = '更新MCP服务'; input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await click('保存', 'document.querySelector("dialog")');
+    await waitFor('!document.querySelector("dialog[open]") && document.body.innerText.includes("更新MCP服务")');
+    assert.deepEqual(mcpRequests.find(item => item.path.endsWith('/edit')).body, { name: '更新MCP服务', owner: fields[1], version: 0 });
     await click('启用'); await click('确认');
     await waitFor('!document.querySelector("dialog[open]") && document.body.innerText.includes("发现工具")');
     await click('发现工具'); await click('确认');
@@ -1338,6 +1352,13 @@ test('MCP manual call validates JSON locally and renders result as escaped text'
     assert.equal(await evaluate('document.querySelector("dialog textarea").readOnly'), true);
     await evaluate('document.querySelector("dialog button[aria-label=关闭弹窗]").click()');
     await navigate('/mcp/calls', '调用记录'); await waitFor('document.body.innerText.includes("fixture-request")');
+    await click('fixture-request');
+    await waitFor('document.querySelector("dialog[open]")?.innerText.includes("调用详情")');
+    const callText = await evaluate('document.querySelector("dialog").innerText');
+    assert.match(callText, /外部手动调用/);
+    assert.match(callText, /search_public/);
+    assert.match(callText, /08:00:00/);
+    await evaluate('document.querySelector("dialog button[aria-label=关闭弹窗]").click()');
     await navigate('/mcp/audits', '管理审计'); await waitFor('document.body.innerText.includes("tool:publish")');
 });
 

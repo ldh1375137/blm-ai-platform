@@ -312,6 +312,12 @@ export const api = {
     mcpTools: (signal?: AbortSignal, name = '') => request<{ items: McpTool[] }>(`/api/v1/mcp/tools?name=${encodeURIComponent(name)}`, { signal }),
     mcpCalls: (page: number, signal?: AbortSignal, filters: Record<string, string> = {}) => request<Paged<McpCall>>(`/api/v1/mcp/calls?${new URLSearchParams({ page: String(page), ...filters })}`, { signal }),
     mcpAudits: (page: number, signal?: AbortSignal, filters: Record<string, string> = {}) => request<Paged<McpAudit>>(`/api/v1/mcp/audits?${new URLSearchParams({ page: String(page), ...filters })}`, { signal }),
+    mcpEditServer: (item: McpServer, name: string, owner: string) => {
+        const path = item.builtin ? `builtin/servers/${item.business_system?.toLowerCase()}` : `servers/${item.id}`;
+        return request<{ version: number }>(`/api/v1/mcp/${path}/edit`, {
+            method: 'POST', body: JSON.stringify({ version: item.version, name, owner }),
+        });
+    },
     mcpRegister: (body: McpServerInput) => request<{ id: string }>('/api/v1/mcp/servers', { method: 'POST', body: JSON.stringify(body) }),
     mcpServerAction: (id: string, action: 'enable' | 'disable' | 'discover', version: number) => request<{ added?: number; discovered?: number }>(`/api/v1/mcp/servers/${encodeURIComponent(id)}/${action}`, { method: 'POST', body: JSON.stringify({ version }), timeoutMs: 35000 }),
     mcpServerDeletePreview: (id: string) => request<{ version: number; tools_digest: string; tools: { id: string; name: string; version: number }[] }>(`/api/v1/mcp/servers/${encodeURIComponent(id)}/delete-preview`),
@@ -465,11 +471,16 @@ export const api = {
 
 export interface McpAcl { users: string[]; roles: string[]; departments: string[] }
 export interface McpServerInput { name: string; endpoint: string; owner: string; environment: 1 | 2; credential_ref: string }
-export interface McpServer extends McpServerInput { id: string; status: number; version: number; builtin?: boolean; deletable?: boolean; business_system?: 'AMS' | 'WMS' | 'OMS'; tool_count?: number }
+export interface McpServer extends McpServerInput { editable?: boolean; id: string; status: number; version: number; builtin?: boolean; deletable?: boolean; business_system?: 'AMS' | 'WMS' | 'OMS'; tool_count?: number }
 export interface McpTool { id: string; server_id: string; server_name: string; name: string; snapshot: Record<string, unknown>;
     digest: string; status: number; server_status: number; version: number; available: boolean; acl: McpAcl | null; review_note: string; builtin?: boolean; deletable?: boolean; business_system?: 'AMS' | 'WMS' | 'OMS' }
-export interface McpCall { id: string; tool_id: string; user_id: string; status: number; error_code: string;
-    request_key: string; request_id: string; elapsed_ms: number; result_bytes: number; created_at: string }
+export interface McpCall {
+    id: string; tool_id: string; tool_name: string | null; business_system: string | null;
+    user_id: string; user_name: string; source: 'manual' | 'chat' | 'agent' | 'direct' | 'history';
+    status: number; error_code: string; request_key: string | null; request_id: string;
+    elapsed_ms: number | null; result_bytes: number | null; returned: number | null; created_at: string;
+    argument_names: string[] | null; arguments_digest: string | null; conversation_id: string | null; run_id: string | null;
+}
 export interface McpAudit { id: string; action: string; target_id: string; request_id: string; details: unknown; created_at: string }
 
 export function errorMessage(error: unknown): string {

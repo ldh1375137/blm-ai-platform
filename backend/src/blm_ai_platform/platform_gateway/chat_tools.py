@@ -126,7 +126,7 @@ async def stream_round(client, config, body, route):
     yield ChatToolChunk(provider_request_id=provider_id, calls=ordered)
 
 
-async def tool_results(request, actor, calls, tools, catalog, record_step, parent_id):
+async def tool_results(request, actor, calls, tools, catalog, record_step, parent_id, *, conversation_id=None, run_id=None):
     """每次调用复核原会话与主体，工具名和参数不能覆盖身份、地址或数据范围"""
     names = {item["function"]["name"] for item in tools}
     parsed = []
@@ -152,7 +152,8 @@ async def tool_results(request, actor, calls, tools, catalog, record_step, paren
         step_id = await record_step(kind="mcp", name=name, title=definition.get("title", name), parent_id=parent_id,
             server=metadata.get("server_name", "业务 MCP 服务"), business_system=metadata.get("business_system", ""))
         try:
-            result = await request.app.state.internal_client.business_mcp(cookie, "tools/call", dict(name=name, arguments=arguments))
+            result = await request.app.state.internal_client.business_mcp(cookie, "tools/call", dict(name=name, arguments=arguments),
+                conversation_id=conversation_id, run_id=run_id)
             if (not isinstance(result, dict) or type(result.get("isError")) is not bool
                 or not isinstance(result.get("content"), list)):
                 raise AppError(502, "business_tool_response_invalid", "业务工具结果格式无效")

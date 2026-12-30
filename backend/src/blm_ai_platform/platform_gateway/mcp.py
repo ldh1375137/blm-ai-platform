@@ -65,9 +65,10 @@ async def mcp_target_principal(user_id: int, request: Request,
     dependencies=[Depends(protect_browser_request)], summary="按固定路由转发MCP管理与手动调用")
 async def forward(resource: str, request: Request, actor: Annotated[BrowserPrincipal, Depends(require_browser_principal)]):
     reads = {"servers", "tools", "calls", "audits"}
-    writes = r"(?:servers|servers/[1-9][0-9]{0,18}/(?:enable|disable|discover|delete)|tools/[1-9][0-9]{0,18}/(?:publish|disable|call|delete))"
+    writes = r"(?:servers|servers/[1-9][0-9]{0,18}/(?:edit|enable|disable|discover|delete)|tools/[1-9][0-9]{0,18}/(?:publish|disable|call|delete))"
     delete_preview = r"servers/[1-9][0-9]{0,18}/delete-preview"
     builtin_preview = r"builtin/servers/(?:ams|wms|oms)/delete-preview"
+    builtin_edit = r"builtin/servers/(?:ams|wms|oms)/edit"
     builtin_delete = r"builtin/servers/(?:ams|wms|oms)(?:/tools/[A-Za-z][A-Za-z0-9_]{0,63})?/delete"
     state_path = r"tools/[1-9][0-9]{0,18}/calls/[0-9a-fA-F-]{36}"
     business_user = r"business/users/[1-9][0-9]{0,18}/scope"
@@ -76,7 +77,8 @@ async def forward(resource: str, request: Request, actor: Annotated[BrowserPrinc
                 or re.fullmatch(builtin_preview, resource)
                 or resource in {"business/resources", "business/scope", "business/accounts", "business/bindings", "business/authorization"}
                 or re.fullmatch(business_user, resource) or re.fullmatch(business_account, resource)) or
-            request.method == "POST" and (re.fullmatch(writes, resource) or re.fullmatch(builtin_delete, resource) or re.fullmatch(business_user, resource)
+            request.method == "POST" and (re.fullmatch(writes, resource) or re.fullmatch(builtin_edit, resource)
+                or re.fullmatch(builtin_delete, resource) or re.fullmatch(business_user, resource)
                 or resource in {"business/mcp", "business/authorization/login", "business/authorization/revoke"}
                 or re.fullmatch(r"business/mcp/(ams|wms|oms)", resource))):
         raise AppError(404, "mcp_route_missing", "MCP接口不存在")

@@ -107,6 +107,15 @@ Skill与Agent分别使用独立一级菜单。已有环境在备份菜单与角�
 
 `wms_query_returns` 按完整退件单号调用 WMS 退件管理分页接口。工具需按现有目录导入和权限流程启用，沿用绑定业务账号及货主和仓库权限。返回单号、货主、仓库与状态白名单字段，不读取附件或提交处置。
 
+| 场景 | 工具 | 使用约束 |
+|---|---|---|
+| 退件定位 | `wms_returns_by_tracking`、`oms_query_returns` | 分别传完整跟踪号、退件单号。多条匹配需核对仓库和货主 |
+| 退件拍照 | `wms_return_receipts` | 按退件单号返回当前指令状态和操作时间。`media_refs` 仅保留拍照节点的照片、视频类型及文件 ID，不含签收图、下载地址或文件内容 |
+| 创建时间清单 | `wms_return_window`、`wms_inbound_window`、`wms_outbound_window`、`wms_exception_window` | 使用 `warehouse_id`、`owner_id` 数字字符串和业务系统时间 `start_time`、`end_time`（YYYY-MM-DD HH:mm:ss，两端包含）。每页 20 条，页码从 1 开始 |
+| 状态分组 | `wms_inbound_status_counts`、`wms_outbound_status_counts` | 同一创建时间范围，不传页码。读取来源系统 `groups` 分组计数，不能用单页记录推算总量 |
+
+已有环境仅增量导入缺少的配置。发布 Agent 前分别核对工具调用能力、连接凭据使用权限、本人绑定和有效业务授权。新增目录项不修改现有 Skill 或 Agent 快照。
+
 入口：右上角头像菜单 → 个人资料 → 业务系统授权（个人资料页内，`/security`）。管理员先绑定AMS账号，用户仅输入该绑定账号的密码确认授权；用户名由服务端读取绑定，不允许客户端指定其他账号。复用AMS测试环境现有 `/wms/user/login` 和 `/wms/user/getInfo`，不修改业务系统。密码使用既有cryptography库按业务前端的传输编码加密，仅用于本次HTTPS登录，不保存、不写审计、不交给模型；转发实际浏览器User-Agent以保持业务登录契约，不伪造设备校验，不绕过业务失败次数或图形验证码要求。业务接口若要求图形验证码，本次返回登录失败提示，需先在业务系统完成验证再重试。保存Token前核对业务登录主体与绑定账号一致、账号启用、非代登录，再次复核中台会话及绑定版本。
 
 本次修复登录有效期格式兼容：业务源码将Long统一序列化为字符串，`expireIn`现接受整数或十进制整数字符串，仍拒绝布尔值及其他类型；只接受正有效期或业务定义的-1，最长授权8小时。该源码契约与原格式错误现象一致，尚未取得截图对应的实际响应进行核验。修改后已重启三个中台后端，readyz均为200；真实密码授权由用户在页面自行完成，未代填密码或运行测试用例。
@@ -129,7 +138,7 @@ MCP列表展示（2026-12-23）：MCP服务列表将受控业务配置作为“�
 
 已登记 MCP 服务可通过 `GET /api/v1/mcp/servers/{id}/delete-preview` 获取待删除工具版本清单和校验摘要，再用 `POST /api/v1/mcp/servers/{id}/delete` 提交 `{version,tools_digest}`。服务与清单内的全部工具版本在同一事务中逻辑删除；清单有变动须重新确认。`POST /api/v1/mcp/tools/{id}/delete` 提交 `{version}` 单独删除一个版本。历史调用和审计保留。
 
-内置 AMS、WMS、OMS 工具由数据库表 `fd_mcp_builtin_tool_config` 维护。完成 [0035 迁移](alembic/versions/20261230_0035_mcp_builtin_tool_config.py)和 [最小授权](sql/20261230_0035_mcp_builtin_tool_config_grants.sql) 后，由数据库管理员使用 `INSERT` 或 `UPDATE` 维护配置。运行账号仅可读取。迁移默认导入 [现有 13 份契约](config/business-tools.test.json)，环境此前使用自定义工具文件时，迁移须通过 Alembic 的 `-x business_tools_file=绝对路径` 指向同一文件。本机也可用 `migrate-local.ps1 -Revision 20261230_0035 -BusinessToolsFile 绝对路径`。0035 后，运行时不再使用文件覆盖数据库。
+内置 AMS、WMS、OMS 工具由数据库表 `fd_mcp_builtin_tool_config` 维护。完成 [0035 迁移](alembic/versions/20261230_0035_mcp_builtin_tool_config.py)和 [最小授权](sql/20261230_0035_mcp_builtin_tool_config_grants.sql) 后，由数据库管理员使用 `INSERT` 或 `UPDATE` 维护配置。运行账号仅可读取。迁移默认导入 [现有 22 份契约](config/business-tools.test.json)，环境此前使用自定义工具文件时，迁移须通过 Alembic 的 `-x business_tools_file=绝对路径` 指向同一文件。本机也可用 `migrate-local.ps1 -Revision 20261230_0035 -BusinessToolsFile 绝对路径`。0035 后，运行时不再使用文件覆盖数据库。
 
 - `name` 是稳定的工具编码，权限使用 `tool:<name>:call`，Skill 和 Agent 也按编码引用。新增工具后按现有权限流程授权。
 - `business_system` 选择现有的 AMS、WMS 或 OMS 服务。 `definition` 使用种子文件中的契约字段，去掉由表列提供的 `name` 和 `business_system`。保留请求方式、固定路径、参数模板和返回字段白名单；其中不得保存凭据。最多启用 64 个工具。
@@ -140,7 +149,7 @@ MCP列表展示（2026-12-23）：MCP服务列表将受控业务配置作为“�
 
 出站地址仅允许 `https://ams-test.uparcel.cn`、`https://wms-test.uparcel.cn`、`https://oms-test.uparcel.cn` 的受控业务路径；模型不能指定身份、主机、路径、请求头或SQL，禁止重定向、重试和传递中台浏览器Cookie。当前三个工具只需AMS和WMS域名，未调用本地业务服务。
 
-内部MCP为 `POST /internal/v1/mcp/business/mcp`，支持initialize、initialized、tools/list、tools/call；平台同源代理为 `POST /api/v1/mcp/business/mcp`。Chat通过服务认证及原登录会话动态发现工具，最多三个工具轮次加一个禁止工具的总结轮次，每轮最多三个调用。每个模型轮次独立鉴权、预算预占和结算，工具定义与结果纳入输入估算；已有文本或工具片段后不切换备用。授权及工具审计只记录主体、工具、参数摘要、状态及字节数，不记录Token、密码或结果正文。配置API适配与既有公共远端MCP的发现、发布、ACL路径相互独立。
+内部MCP为 `POST /internal/v1/mcp/business/mcp`，支持initialize、initialized、tools/list、tools/call；平台同源代理为 `POST /api/v1/mcp/business/mcp`。Chat通过服务认证及原登录会话动态发现工具，最多三个工具轮次加一个禁止工具的总结轮次，每轮最多三个调用。每个模型轮次独立鉴权、预算预占和结算，工具定义与结果纳入输入估算；已有文本或工具片段后不切换备用。工具调用记录的字段及可见范围见[调用记录与管理审计](#mcp-调用记录与管理审计)。配置API适配与既有公共远端MCP的发现、发布、ACL路径相互独立。
 
 个人授权接口：`GET /api/v1/mcp/business/authorization`；POST同路径下的 `/login`、`/revoke`。登录请求为 `{password}`，旧 `/code` 接口已移除；业务身份只能取当前中台用户绑定，接口不接受客户端指定目标用户、Token期限或发送地址，任何响应均不返回Token。
 
@@ -907,9 +916,28 @@ node --test --test-concurrency=1 tests/vue-runtime.test.mjs
 
 移除模型配置、调试、发布费率、Chat及兼容API的统一2048/8192参数上限，调用仍校验登记型号能力、费率配置、上下文与预算。输出参数用于预算预占，增大后可能因可用预算不足而拒绝；输入消息数、输入字节、超时和协议报文安全边界继续保留。0022迁移将Chat正文扩为MEDIUMTEXT，部署新版前须用迁移账号升级数据库。未执行测试用例或收费模型调用。
 
-## MCP业务系统分组（2026-12-24）
+## MCP 调用记录与管理审计
 
-MCP服务按AMS、WMS、OMS显示归属与工具数：AMS包含仓库、货主查询，WMS包含出库进度查询，OMS新增商品资料查询。工具配置新增`business_system`归属，与现有`system`鉴权请求头独立；旧配置未填写时按受控API站点推导。系统MCP入口为`/api/v1/mcp/business/mcp/{ams|wms|oms}`，仅发现与调用该系统的工具。原`/api/v1/mcp/business/mcp`聚合入口及Chat保持兼容，沿用本人业务授权、绑定及业务系统权限核验，不新增数据库登记。未执行测试用例或真实业务查询验收。
+`GET /api/v1/mcp/calls` 按请求 ID 和状态筛选，合并外部工具执行表与业务调用、Agent 调用、手动拒绝审计，按时间倒序每页 20 条。本人可查看自己的记录，跨员工查看受日志元数据权限和用户范围限制。`GET /api/v1/mcp/audits` 排除上述调用事件，保留配置和授权管理操作。两类查询均不改变外部工具的幂等状态。
+
+| 查询项 | 接口约定 |
+|---|---|
+| 分页及筛选 | `page` 从 1 开始，`request_id` 精确匹配。调用记录另支持 `status`，管理审计另支持动作前缀 `action` |
+| 来源 `source` | `chat` 为 Chat，`agent` 为 Agent，`direct` 为业务接口，`manual` 为外部手动调用，`history` 为缺少来源的历史业务调用 |
+| 状态 `status` | 1 执行中、2 成功、3 空结果、4 拒绝、5 超时、6 上游失败、7 契约异常、8 中断且状态未知 |
+| 结果摘要 | `elapsed_ms` 为毫秒，`result_bytes` 为结果字节数，`returned` 为当前页行数或统计分组数。缺失值与数值零分开处理 |
+
+`od_mcp_call` 保存外部执行记录。`sys_mcp_audit` 中的 `business:tool:call`、`agent:tool:call`、`tool:denied` 参与调用记录查询，其他事件由管理审计展示。历史数据按原表读取，无需回填。管理审计要求 `log:metadata:read`，两类查询均按调用人或操作人限定可见范围。
+
+内置工具按调用来源记录工具、系统、耗时、状态、结果字节数、返回条数及适用的会话或运行 ID。请求参数仅保存契约内参数名和 SHA-256 摘要，不保存参数值、响应正文或凭据。旧业务调用无来源时显示为历史业务调用，缺失字段留空。身份建立前或无法识别工具的请求不生成业务调用明细。
+
+## MCP 业务系统分组
+
+服务详情使用服务列表返回的登记信息。外部服务通过 `POST /api/v1/mcp/servers/{server_id}/edit` 更新，要求 `mcp:edit` 和对应服务的 `edit` 权限。内置服务通过 `POST /api/v1/mcp/builtin/servers/{system}/edit` 更新，要求平台管理员及 `mcp:edit`，系统取 ams、wms 或 oms。内置编辑需先应用 Alembic 迁移 `20261230_0038`，旧库沿用默认名称和负责人。
+
+两个接口只接收列表中的 `version`、服务名称 `name` 和负责人 `owner`。文本去除首尾空白后各限 1 至 100 字符，成功返回新版本，版本冲突返回 409。
+
+服务列表按 AMS、WMS、OMS 展示当前可用的内置工具数。工具归属由 `business_system` 决定，鉴权请求头使用 `system`。例如 WMS 查询使用 AMS 身份，所属系统仍显示 WMS。分系统入口 `POST /api/v1/mcp/business/mcp/{ams|wms|oms}` 仅发现和调用对应系统的工具。聚合入口和分系统入口均核验本人绑定、业务授权和工具权限。
 
 OMS商品工具`oms_query_products`通过GET调用`https://oms-test.uparcel.cn/oms/skuInfo/queryPageList`，支持商品编号精确/模糊、名称模糊、自定义编号、条码与完整货主名称筛选，一页20条，用户要求下一页才再次调用并保留筛选条件。Chat从聚合MCP动态发现，无需新增Chat查询分支。商品字段按白名单返回，未包含库存，未返回单位和状态名称时不猜含义。
 
@@ -937,7 +965,7 @@ Skill默认继承当前用户运行时可用的工具，由模型按任务说明
 
 ## 首批业务工具与Skill目录（2026-12-24）
 
-[内置工具初始化文件](config/business-tools.test.json)包含 13 个只读测试环境工具，包括 `wms_query_returns`。[Skill 定义](config/business-skills.phase1.json)包含 9 个固定工具范围的 Skill 及角色编码，发布后从数据库读取。
+[内置工具初始化文件](config/business-tools.test.json)包含 22 个只读测试环境工具（AMS 2、WMS 15、OMS 5）。[Skill 定义](config/business-skills.phase1.json)包含 9 个固定工具范围的 Skill 及角色编码，发布后从数据库读取。
 
 本机维护入口：`powershell -NoProfile -ExecutionPolicy Bypass -File backend/scripts/configure-business-catalog-local.ps1` 默认只读预览；明确授权替换后增加 `-Apply`。替换前在仓库外备份配置表；旧Skill逻辑删除并归档编码，历史版本、修改日志和Chat快照保留；新Skill发布为v1。该命令每次执行替换都会重新创建Skill，不用于普通启动或迁移。
 

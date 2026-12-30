@@ -913,5 +913,762 @@
       "processStatus",
       "manageStatus"
     ]
+  },
+  {
+    "name": "oms_query_returns",
+    "title": "查询 OMS 退件指令与关联单",
+    "description": "按退件单号核对 OMS 退件管理记录、关联出库单和指令时间，明确货主身份与仓库，多单先澄清，不推断仓库已执行。每页20条，说明页码和总数，仅按要求翻页。空结果不代表单据不存在，未知状态保留原码。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "return_no": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "完整退件单号"
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000,
+          "default": 1,
+          "description": "页码"
+        }
+      },
+      "required": [
+        "return_no"
+      ],
+      "additionalProperties": false
+    },
+    "origin": "https://oms-test.uparcel.cn",
+    "path": "/oms/returnM/manage/queryPageList",
+    "method": "POST",
+    "system": "OMS",
+    "business_system": "OMS",
+    "readonly_confirmed": true,
+    "parameters": {
+      "returnNoList": [
+        {
+          "$arg": "return_no"
+        }
+      ],
+      "hasImages": false
+    },
+    "row_fields": [
+      "returnNo",
+      "trackNo",
+      "warehouseId",
+      "warehouseName",
+      "obOrderNo",
+      "associationNo",
+      "shelveNo",
+      "processType",
+      "processStatus",
+      "optStatus",
+      "manageStatus",
+      "inboundTime",
+      "instructionTime",
+      "warehouseOptTime",
+      "stockAge",
+      "priorityLevel",
+      "totalSkuQty",
+      "refOrderNo",
+      "warehouseCode"
+    ],
+    "identity_site": {
+      "origin": "https://ams-test.uparcel.cn",
+      "system": "OMS"
+    },
+    "pagination": true,
+    "query": {
+      "pageNum": {
+        "$arg": "page"
+      },
+      "pageSize": 20
+    }
+  },
+  {
+    "name": "wms_returns_by_tracking",
+    "title": "按跟踪号定位 WMS 退件",
+    "description": "按完整跟踪号查退件单，逐单核对货主、仓库与原单，多单时先澄清。每页20条，说明页码和总数，仅按要求翻页。空结果不代表单据不存在，未知状态保留原码。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "tracking_no": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "完整跟踪号"
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000,
+          "default": 1,
+          "description": "页码"
+        }
+      },
+      "required": [
+        "tracking_no"
+      ],
+      "additionalProperties": false
+    },
+    "origin": "https://wms-test.uparcel.cn",
+    "path": "/wms/returnM/manage/queryPageList",
+    "method": "POST",
+    "system": "AMS",
+    "business_system": "WMS",
+    "readonly_confirmed": true,
+    "parameters": {
+      "trackNoList": [
+        {
+          "$arg": "tracking_no"
+        }
+      ],
+      "hasImages": false
+    },
+    "row_fields": [
+      "returnNo",
+      "trackNo",
+      "warehouseId",
+      "warehouseName",
+      "obOrderNo",
+      "associationNo",
+      "shelveNo",
+      "processType",
+      "processStatus",
+      "optStatus",
+      "manageStatus",
+      "inboundTime",
+      "instructionTime",
+      "warehouseOptTime",
+      "stockAge",
+      "priorityLevel",
+      "totalSkuQty",
+      "ownerId",
+      "ownerName"
+    ],
+    "pagination": true,
+    "query": {
+      "pageNum": {
+        "$arg": "page"
+      },
+      "pageSize": 20
+    }
+  },
+  {
+    "name": "wms_return_receipts",
+    "title": "查询 WMS 退件指令与拍照回执",
+    "description": "按退件单号核对货主、仓库、指令和仓库操作时间。media_refs 只含拍照节点照片或视频引用，不能据此证明最新指令已完成或内容合格。每页20条，说明页码和总数，仅按要求翻页。空结果不代表单据不存在，未知状态保留原码。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "return_no": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "完整退件单号"
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000,
+          "default": 1,
+          "description": "页码"
+        }
+      },
+      "required": [
+        "return_no"
+      ],
+      "additionalProperties": false
+    },
+    "origin": "https://wms-test.uparcel.cn",
+    "path": "/wms/returnM/manage/queryPageList",
+    "method": "POST",
+    "system": "AMS",
+    "business_system": "WMS",
+    "readonly_confirmed": true,
+    "parameters": {
+      "returnNoList": [
+        {
+          "$arg": "return_no"
+        }
+      ],
+      "hasImages": true
+    },
+    "row_fields": [
+      "returnNo",
+      "trackNo",
+      "warehouseId",
+      "warehouseName",
+      "obOrderNo",
+      "associationNo",
+      "shelveNo",
+      "processType",
+      "processStatus",
+      "optStatus",
+      "manageStatus",
+      "inboundTime",
+      "instructionTime",
+      "warehouseOptTime",
+      "stockAge",
+      "priorityLevel",
+      "totalSkuQty",
+      "ownerId",
+      "ownerName"
+    ],
+    "pagination": true,
+    "query": {
+      "pageNum": {
+        "$arg": "page"
+      },
+      "pageSize": 20
+    }
+  },
+  {
+    "name": "wms_return_window",
+    "title": "查询 WMS 退件清单",
+    "description": "按单仓、单货主和创建时间闭区间查询 WMS 退件，先确认业务时区及范围。仅依据实际事件判断进度，缺时限或状态定义不判逾期。每页20条，说明页码和总数，仅按要求翻页。空结果不代表单据不存在，未知状态保留原码。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "warehouse_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19,
+          "description": "本人可见的仓库数字 ID，按字符串传入"
+        },
+        "owner_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19,
+          "description": "本人可见的货主数字 ID，按字符串传入"
+        },
+        "start_time": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19,
+          "description": "创建时间起，业务系统时间 YYYY-MM-DD HH:mm:ss"
+        },
+        "end_time": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19,
+          "description": "创建时间止，业务系统时间 YYYY-MM-DD HH:mm:ss"
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000,
+          "default": 1,
+          "description": "页码"
+        }
+      },
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "start_time",
+        "end_time"
+      ],
+      "additionalProperties": false
+    },
+    "origin": "https://wms-test.uparcel.cn",
+    "path": "/wms/returnM/manage/queryPageList",
+    "method": "POST",
+    "system": "AMS",
+    "business_system": "WMS",
+    "readonly_confirmed": true,
+    "parameters": {
+      "warehouseIdList": [
+        {
+          "$arg": "warehouse_id"
+        }
+      ],
+      "ownerIdList": [
+        {
+          "$arg": "owner_id"
+        }
+      ],
+      "createStartTime": {
+        "$arg": "start_time"
+      },
+      "createEndTime": {
+        "$arg": "end_time"
+      },
+      "hasImages": false
+    },
+    "row_fields": [
+      "returnNo",
+      "trackNo",
+      "warehouseId",
+      "warehouseName",
+      "obOrderNo",
+      "associationNo",
+      "shelveNo",
+      "processType",
+      "processStatus",
+      "optStatus",
+      "manageStatus",
+      "inboundTime",
+      "instructionTime",
+      "warehouseOptTime",
+      "stockAge",
+      "priorityLevel",
+      "totalSkuQty",
+      "ownerId",
+      "ownerName",
+      "createDate"
+    ],
+    "pagination": true,
+    "query": {
+      "pageNum": {
+        "$arg": "page"
+      },
+      "pageSize": 20
+    }
+  },
+  {
+    "name": "wms_inbound_window",
+    "title": "查询 WMS 入库清单",
+    "description": "按单仓、单货主和创建时间闭区间查询 WMS 入库，先确认业务时区及范围。仅依据实际事件判断进度，缺时限或状态定义不判逾期。每页20条，说明页码和总数，仅按要求翻页。空结果不代表单据不存在，未知状态保留原码。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "warehouse_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19,
+          "description": "本人可见的仓库数字 ID，按字符串传入"
+        },
+        "owner_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19,
+          "description": "本人可见的货主数字 ID，按字符串传入"
+        },
+        "start_time": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19,
+          "description": "创建时间起，业务系统时间 YYYY-MM-DD HH:mm:ss"
+        },
+        "end_time": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19,
+          "description": "创建时间止，业务系统时间 YYYY-MM-DD HH:mm:ss"
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000,
+          "default": 1,
+          "description": "页码"
+        }
+      },
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "start_time",
+        "end_time"
+      ],
+      "additionalProperties": false
+    },
+    "origin": "https://wms-test.uparcel.cn",
+    "path": "/wms/ib-orderM/queryPageList",
+    "method": "POST",
+    "system": "AMS",
+    "business_system": "WMS",
+    "readonly_confirmed": true,
+    "parameters": {
+      "warehouseIdList": [
+        {
+          "$arg": "warehouse_id"
+        }
+      ],
+      "ownerIdList": [
+        {
+          "$arg": "owner_id"
+        }
+      ],
+      "createDateBegin": {
+        "$arg": "start_time"
+      },
+      "createDateEnd": {
+        "$arg": "end_time"
+      }
+    },
+    "row_fields": [
+      "orderNo",
+      "refOrderNo",
+      "ownerId",
+      "ownerName",
+      "warehouseId",
+      "warehouseName",
+      "optStatus",
+      "shelveStatus",
+      "totalQty",
+      "receivedQty",
+      "shelveQty",
+      "orderTime",
+      "expectTime",
+      "actualTime",
+      "firstReceiveTime",
+      "firstShelfTime",
+      "doneReceiveTime",
+      "doneShelfTime",
+      "receiptResult",
+      "exName"
+    ],
+    "pagination": true,
+    "query": {
+      "pageNum": {
+        "$arg": "page"
+      },
+      "pageSize": 20
+    },
+    "dictionaries": {
+      "optStatus": "/wms/base/dict/data/type/ib_order_status",
+      "shelveStatus": "/wms/base/dict/data/type/ib_shelve_status"
+    }
+  },
+  {
+    "name": "wms_inbound_status_counts",
+    "title": "统计 WMS 入库状态",
+    "description": "按单仓、单货主和创建时间闭区间查询 WMS 入库，先确认业务时区及范围。返回整个筛选范围的状态计数，不按当前页估算。按来源状态分组，不把重叠分组相加。空结果不代表单据不存在，未知状态保留原码。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "warehouse_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19,
+          "description": "本人可见的仓库数字 ID，按字符串传入"
+        },
+        "owner_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19,
+          "description": "本人可见的货主数字 ID，按字符串传入"
+        },
+        "start_time": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19,
+          "description": "创建时间起，业务系统时间 YYYY-MM-DD HH:mm:ss"
+        },
+        "end_time": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19,
+          "description": "创建时间止，业务系统时间 YYYY-MM-DD HH:mm:ss"
+        }
+      },
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "start_time",
+        "end_time"
+      ],
+      "additionalProperties": false
+    },
+    "origin": "https://wms-test.uparcel.cn",
+    "path": "/wms/ib-orderM/groupByOptStatus",
+    "method": "POST",
+    "system": "AMS",
+    "business_system": "WMS",
+    "readonly_confirmed": true,
+    "parameters": {
+      "warehouseIdList": [
+        {
+          "$arg": "warehouse_id"
+        }
+      ],
+      "ownerIdList": [
+        {
+          "$arg": "owner_id"
+        }
+      ],
+      "createDateBegin": {
+        "$arg": "start_time"
+      },
+      "createDateEnd": {
+        "$arg": "end_time"
+      }
+    },
+    "row_fields": [
+      "optStatus",
+      "statusName",
+      "count"
+    ]
+  },
+  {
+    "name": "wms_outbound_window",
+    "title": "查询 WMS 出库清单",
+    "description": "按单仓、单货主和创建时间闭区间查询 WMS 出库，先确认业务时区及范围。仅依据实际事件判断进度，缺时限或状态定义不判逾期。每页20条，说明页码和总数，仅按要求翻页。空结果不代表单据不存在，未知状态保留原码。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "warehouse_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19,
+          "description": "本人可见的仓库数字 ID，按字符串传入"
+        },
+        "owner_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19,
+          "description": "本人可见的货主数字 ID，按字符串传入"
+        },
+        "start_time": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19,
+          "description": "创建时间起，业务系统时间 YYYY-MM-DD HH:mm:ss"
+        },
+        "end_time": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19,
+          "description": "创建时间止，业务系统时间 YYYY-MM-DD HH:mm:ss"
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000,
+          "default": 1,
+          "description": "页码"
+        }
+      },
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "start_time",
+        "end_time"
+      ],
+      "additionalProperties": false
+    },
+    "origin": "https://wms-test.uparcel.cn",
+    "path": "/wms/ob-orderM/queryPageList",
+    "method": "POST",
+    "system": "AMS",
+    "business_system": "WMS",
+    "readonly_confirmed": true,
+    "parameters": {
+      "warehouseIdList": [
+        {
+          "$arg": "warehouse_id"
+        }
+      ],
+      "ownerIdList": [
+        {
+          "$arg": "owner_id"
+        }
+      ],
+      "createStartTime": {
+        "$arg": "start_time"
+      },
+      "createEndTime": {
+        "$arg": "end_time"
+      }
+    },
+    "row_fields": [
+      "orderNo",
+      "ownerId",
+      "ownerName",
+      "warehouseId",
+      "warehouseName",
+      "optStatus",
+      "localizeStatus",
+      "pickStatus",
+      "cancellingFlag",
+      "orderTime",
+      "expectTime",
+      "actualTime",
+      "refOrderNo",
+      "totalQty",
+      "pickTime",
+      "requiredShipTime",
+      "outCutoffTime",
+      "signedOutTime",
+      "exceptionType",
+      "waveNo"
+    ],
+    "pagination": true,
+    "query": {
+      "pageNum": {
+        "$arg": "page"
+      },
+      "pageSize": 20
+    },
+    "dictionaries": {
+      "optStatus": "/wms/base/dict/data/type/ob_order_status",
+      "localizeStatus": "/wms/base/dict/data/type/ob_localize_status",
+      "pickStatus": "/wms/base/dict/data/type/ob_pick_status"
+    }
+  },
+  {
+    "name": "wms_outbound_status_counts",
+    "title": "统计 WMS 出库状态",
+    "description": "按单仓、单货主和创建时间闭区间查询 WMS 出库，先确认业务时区及范围。返回整个筛选范围的状态计数，不按当前页估算。按来源状态分组，不把重叠分组相加。空结果不代表单据不存在，未知状态保留原码。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "warehouse_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19,
+          "description": "本人可见的仓库数字 ID，按字符串传入"
+        },
+        "owner_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19,
+          "description": "本人可见的货主数字 ID，按字符串传入"
+        },
+        "start_time": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19,
+          "description": "创建时间起，业务系统时间 YYYY-MM-DD HH:mm:ss"
+        },
+        "end_time": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19,
+          "description": "创建时间止，业务系统时间 YYYY-MM-DD HH:mm:ss"
+        }
+      },
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "start_time",
+        "end_time"
+      ],
+      "additionalProperties": false
+    },
+    "origin": "https://wms-test.uparcel.cn",
+    "path": "/wms/ob-orderM/groupByOptStatus",
+    "method": "POST",
+    "system": "AMS",
+    "business_system": "WMS",
+    "readonly_confirmed": true,
+    "parameters": {
+      "warehouseIdList": [
+        {
+          "$arg": "warehouse_id"
+        }
+      ],
+      "ownerIdList": [
+        {
+          "$arg": "owner_id"
+        }
+      ],
+      "createStartTime": {
+        "$arg": "start_time"
+      },
+      "createEndTime": {
+        "$arg": "end_time"
+      }
+    },
+    "row_fields": [
+      "optStatus",
+      "statusName",
+      "count"
+    ]
+  },
+  {
+    "name": "wms_exception_window",
+    "title": "查询 WMS 异常清单",
+    "description": "按单仓、单货主和创建时间闭区间查询 WMS 异常，先确认业务时区及范围。仅依据实际事件判断进度，缺时限或状态定义不判逾期。每页20条，说明页码和总数，仅按要求翻页。空结果不代表单据不存在，未知状态保留原码。",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "warehouse_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19,
+          "description": "本人可见的仓库数字 ID，按字符串传入"
+        },
+        "owner_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19,
+          "description": "本人可见的货主数字 ID，按字符串传入"
+        },
+        "start_time": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19,
+          "description": "创建时间起，业务系统时间 YYYY-MM-DD HH:mm:ss"
+        },
+        "end_time": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 19,
+          "description": "创建时间止，业务系统时间 YYYY-MM-DD HH:mm:ss"
+        },
+        "page": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000,
+          "default": 1,
+          "description": "页码"
+        }
+      },
+      "required": [
+        "warehouse_id",
+        "owner_id",
+        "start_time",
+        "end_time"
+      ],
+      "additionalProperties": false
+    },
+    "origin": "https://wms-test.uparcel.cn",
+    "path": "/wms/exceptionM/queryPageList",
+    "method": "GET",
+    "system": "AMS",
+    "business_system": "WMS",
+    "readonly_confirmed": true,
+    "parameters": {
+      "warehouseIdList": [
+        {
+          "$arg": "warehouse_id"
+        }
+      ],
+      "ownerIds": [
+        {
+          "$arg": "owner_id"
+        }
+      ],
+      "createDateBegin": {
+        "$arg": "start_time"
+      },
+      "createDateEnd": {
+        "$arg": "end_time"
+      },
+      "pageNum": {
+        "$arg": "page"
+      },
+      "pageSize": 20
+    },
+    "row_fields": [
+      "exceptionNo",
+      "exBusinessName",
+      "exOperationName",
+      "exName",
+      "ownerId",
+      "ownerName",
+      "warehouseId",
+      "warehouseName",
+      "optStatus",
+      "createDate",
+      "finishDate"
+    ],
+    "pagination": true,
+    "dictionaries": {
+      "optStatus": "/wms/base/dict/data/type/fd_exception_status"
+    }
   }
 ]
