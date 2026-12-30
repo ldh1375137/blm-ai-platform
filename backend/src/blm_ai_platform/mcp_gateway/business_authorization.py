@@ -10,7 +10,8 @@ from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from blm_ai_platform.mcp_gateway.business import effective_scope
-from blm_ai_platform.mcp_gateway.business_api import ApiSite, api_request
+from blm_ai_platform.shared.business_contracts import ApiSite
+from blm_ai_platform.shared.business_http import api_request
 from blm_ai_platform.mcp_gateway.business_sessions import (
     authorized_token, revoke_session, save_session, session_cipher, session_keys, session_status, session_storage,
 )

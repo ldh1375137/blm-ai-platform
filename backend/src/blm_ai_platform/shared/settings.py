@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import AnyHttpUrl, BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-type ServiceName = Literal["platform-gateway", "auth-service", "mcp-gateway", "maintenance-worker", "agent-worker"]
+type ServiceName = Literal["platform-gateway", "auth-service", "mcp-gateway", "business-mcp", "maintenance-worker", "agent-worker"]
 
 
 class ServiceCredential(BaseModel):
@@ -114,7 +114,11 @@ class ServiceSettings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_storage_requirement(self):
-        if not self.storage_required and self.environment != "test":
+        if self.service_name == "business-mcp":
+            if self.mysql or self.redis:
+                raise ValueError("业务 MCP 不配置存储凭据")
+            self.storage_required = False
+        elif not self.storage_required and self.environment != "test":
             raise ValueError("只有隔离测试环境可以跳过存储就绪检查")
         return self
 

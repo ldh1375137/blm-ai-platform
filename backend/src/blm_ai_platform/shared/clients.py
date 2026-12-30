@@ -36,6 +36,38 @@ class InternalServiceClient:
         self.settings = settings
         self.client = client
 
+    async def business_request(self, target, path, scope, body, *, timeout):
+        """业务 MCP 内部调用只使用固定目标，失败不重试，不转发浏览器请求头。"""
+        token = issue_service_token(self.settings, target, frozenset({scope}))
+        headers = {"Authorization": f"Bearer {token}", "Cookie": ""}
+        context = request_context.get()
+        if context:
+            headers.update({"X-Request-ID": context.request_id, "X-Trace-ID": context.trace_id})
+        url = str(self.settings.internal_targets[target].url).rstrip("/") + path
+        try:
+            async with asyncio.timeout(timeout):
+                async with self.client.stream("POST", url, headers=headers, json=body, timeout=timeout,
+                        follow_redirects=False) as response:
+                    raw = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        raw.extend(chunk)
+                        if len(raw) > 1048576:
+                            raise AppError(502, "business_tool_result_too_large", "业务 MCP 响应超过限制")
+            data = json.loads(raw)
+            if response.status_code == 200 and isinstance(data, dict):
+                return data
+            if 400 <= response.status_code < 600 and isinstance(data, dict):
+                error = data.get("error")
+                if isinstance(error, dict) and isinstance(error.get("code"), str) and isinstance(error.get("message"), str):
+                    raise AppError(response.status_code, error["code"], error["message"])
+        except (TimeoutError, httpx.TimeoutException):
+            raise AppError(504, "business_api_timeout", "业务 MCP 请求超时，不自动重试") from None
+        except httpx.RequestError:
+            raise AppError(503, "business_mcp_unavailable", "业务 MCP 服务暂不可用，不自动重试") from None
+        except (ValueError, RecursionError):
+            pass
+        raise AppError(502, "business_api_response_invalid", "业务 MCP 返回格式异常")
+
     async def agent_request(self, target, path, scope, body, *, timeout=35):
         token = issue_service_token(self.settings, target, frozenset({scope}))
         headers = {"Authorization": f"Bearer {token}"}

@@ -5,6 +5,7 @@ import time
 
 import anyio
 from typing import Annotated, Literal
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
@@ -17,8 +18,9 @@ from blm_ai_platform.platform_gateway.access import author, common_filter, modif
 from blm_ai_platform.shared.browser_auth import session_cookie_name
 from blm_ai_platform.shared.errors import AppError
 from blm_ai_platform.shared.authorization import capable, require_capability, resource_allowed, require_resource, environment_id
-from blm_ai_platform.mcp_gateway.business_api import WINDOW_TOOLS, active_api_tools, call_api_tool
-from blm_ai_platform.mcp_gateway.schemas import encoded
+from blm_ai_platform.mcp_gateway.business_api import active_api_tools
+from blm_ai_platform.shared.business_contracts import WINDOW_TOOLS, window_resources
+from blm_ai_platform.shared.tool_schema import encoded, validate_value
 from blm_ai_platform.mcp_gateway.business_sessions import authorized_token
 from blm_ai_platform.shared.agent_contracts import AgentToolInput
 from blm_ai_platform.shared.service_auth import ServiceClaims, require_service_scope
@@ -40,6 +42,38 @@ async def agent_tool(body: AgentToolInput, request: Request, db: Database,
     return await execute_business_tool(request, db, actor, tool, body.arguments, agent_run=body.run_id)
 
 
+@router.post("/catalog", summary="仅供业务 MCP 复核启用的只读工具契约")
+async def business_catalog(request: Request, db: Database,
+    claims: Annotated[ServiceClaims, Depends(require_service_scope("business:catalog:read"))],
+    system: Literal["ams", "wms", "oms"], name: str = ""):
+    if claims.iss != "business-mcp":
+        raise AppError(403, "service_scope_denied", "仅业务 MCP 可读取执行契约")
+    tools = await active_api_tools(db, request.app.state.settings)
+    return dict(tools=[tool for tool in tools if tool.business_system.lower() == system and (not name or tool.name == name)])
+
+
+async def call_api_tool(client, tool, arguments, scope, token):
+    """委派单次查询，仅传绑定 ID 和本次查询涉及的资源，不下发完整授权列表。"""
+    validate_value(arguments, tool.inputSchema)
+    resources = window_resources(arguments, scope) if tool.name in WINDOW_TOOLS else {}
+    rpc_id = uuid4().hex
+    delegation = dict(binding_id=scope["binding"]["id"], resources=resources,
+        contract_hash=hashlib.sha256(encoded(tool.model_dump(mode="json"))).hexdigest(),
+        token=token.get_secret_value())
+    body = dict(jsonrpc="2.0", id=rpc_id, method="tools/call",
+        params=dict(name=tool.name, arguments=arguments, _meta=delegation))
+    response = await client.business_request("business-mcp", "/internal/v1/mcp/" + tool.business_system.lower(),
+        "business:tools", body, timeout=34)
+    result = response.get("result")
+    if (response.get("jsonrpc") != "2.0" or response.get("id") != rpc_id or not isinstance(result, dict)
+            or result.get("isError") is not False or not isinstance(result.get("structuredContent"), dict)):
+        raise AppError(502, "business_api_response_invalid", "业务 MCP 工具响应无效")
+    data = result["structuredContent"]
+    if len(encoded(data)) > 60000:
+        raise AppError(502, "business_tool_result_too_large", "业务 MCP 工具结果超过限制")
+    return data
+
+
 async def execute_business_tool(request, db, actor, tool, arguments, *, agent_run=None):
     started = time.monotonic()
     source = "agent" if agent_run else "chat" if request.headers.get("X-Chat-Run") else "direct"
@@ -58,7 +92,7 @@ async def execute_business_tool(request, db, actor, tool, arguments, *, agent_ru
             "use_credential", environment_id(request.app.state.settings))
         scope = await effective_scope(db, request.app.state.settings, actor, resolve=tool.name in WINDOW_TOOLS)
         token = await authorized_token(request, actor, scope)
-        data = await call_api_tool(request.app.state.mcp_http, request.app.state.settings, tool, arguments, scope, token)
+        data = await call_api_tool(request.app.state.internal_client, tool, arguments, scope, token)
         raw = encoded(data)
         details.update(status="succeeded", result_bytes=len(raw))
         if "rows" in data or "groups" in data:

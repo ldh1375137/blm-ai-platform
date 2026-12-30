@@ -9,7 +9,8 @@ from unittest.mock import AsyncMock, patch
 import httpx
 from pydantic import SecretStr
 
-from blm_ai_platform.mcp_gateway.business_api import api_tools, call_api_tool
+from blm_ai_platform.mcp_gateway.business_api import api_tools
+from blm_ai_platform.business_mcp.adapter import call_api_tool
 from blm_ai_platform.mcp_gateway import business, business_sessions
 from blm_ai_platform.shared.browser_auth import BrowserPrincipal
 from blm_ai_platform.shared.errors import AppError
@@ -38,6 +39,84 @@ class BusinessApiTests(IsolatedAsyncioTestCase):
             return await call_api_tool(client, self.settings, self.tools[name],
                 {"page": 2} if arguments is None else arguments,
                 self.scope if scope is None else scope, SecretStr("Bearer synthetic"))
+
+    async def test_business_mcp_signed_call_and_catalog_recheck(self):
+        from blm_ai_platform.business_mcp.app import app
+        from blm_ai_platform.mcp_gateway.app import app as gateway
+        from blm_ai_platform.mcp_gateway.routes import database
+        from blm_ai_platform.shared.clients import InternalServiceClient
+        from blm_ai_platform.shared.settings import ServiceSettings
+
+        def settings(name, peer, outbound, inbound):
+            return ServiceSettings(service_name=name, environment="test", storage_required=False,
+                internal_targets={peer: dict(url=f"http://{peer}", secret=outbound * 4, scopes=[outbound])},
+                trusted_callers={peer: dict(secret=inbound * 4, scopes=[inbound])})
+
+        caller = settings("mcp-gateway", "business-mcp", "business:tools", "business:catalog:read")
+        server = settings("business-mcp", "mcp-gateway", "business:catalog:read", "business:tools")
+        tool = self.tools["list_owners"]
+        async def upstream(request):
+            self.calls.append(request)
+            data = {"user": self.user} if request.url.path == "/wms/user/getInfo" else self.page
+            return httpx.Response(200, json=dict(code=1, data=data))
+
+        async with (
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=app)) as to_service,
+            httpx.AsyncClient(transport=httpx.ASGITransport(app=gateway)) as to_gateway,
+            httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as external,
+        ):
+            client = InternalServiceClient(caller, to_service)
+            with (
+                patch.object(app, "state", SimpleNamespace(settings=server, business_http=external,
+                    internal_client=InternalServiceClient(server, to_gateway))),
+                patch.object(gateway, "state", SimpleNamespace(settings=caller)),
+                patch.dict(gateway.dependency_overrides, {database: lambda: None}),
+                patch.object(business, "active_api_tools", AsyncMock(return_value=list(self.tools.values()))) as catalog,
+            ):
+                path = "/internal/v1/mcp/ams"
+                body = dict(jsonrpc="2.0", id=1, method="tools/list")
+                denied = await to_service.post("http://business-mcp" + path, json=body)
+                self.assertEqual(denied.status_code, 401)
+                for system in ("ams", "wms", "oms"):
+                    response = await client.business_request("business-mcp", "/internal/v1/mcp/" + system,
+                        "business:tools", body, timeout=5)
+                    self.assertEqual({t["name"] for t in response["result"]["tools"]},
+                        {t.name for t in self.tools.values() if t.business_system.lower() == system})
+                args = (client, tool, {"page": 2}, self.scope, SecretStr("Bearer synthetic"))
+                result = await business.call_api_tool(*args)
+                self.assertEqual(result["rows"][0]["ownerId"], "11")
+                self.assertNotIn("privateField", str(result))
+                self.assertEqual(len(self.calls), 2)
+                self.page["rows"] = []
+                for name, arguments in (("outbound_progress", {"order_no": "SYNTHETIC-001"}),
+                                        ("oms_query_stock", {"sku_no": "SYNTHETIC-SKU", "page": 2})):
+                    result = await business.call_api_tool(client, self.tools[name], arguments, self.scope, args[-1])
+                    self.assertEqual(result["rows"], [])
+                    self.assertTrue(str(self.calls[-1].url).startswith(self.tools[name].origin + "/"))
+                for replacement in ([], [tool.model_copy(update={"title": "变更契约"})]):
+                    catalog.return_value = replacement
+                    with self.assertRaises(AppError) as error:
+                        await business.call_api_tool(*args)
+                    self.assertEqual(error.exception.code, "business_tool_changed")
+                self.assertEqual(len(self.calls), 6)
+
+    async def test_unavailable_business_mcp_does_not_retry_or_call_the_upstream(self):
+        from blm_ai_platform.shared.clients import InternalServiceClient
+        from blm_ai_platform.shared.settings import ServiceSettings
+
+        settings = ServiceSettings(service_name="mcp-gateway", environment="test", storage_required=False,
+            internal_targets={"business-mcp": dict(url="http://business-mcp", secret="test-only" * 4,
+                scopes=["business:tools"])})
+        def unavailable(request):
+            self.calls.append(request.url.host)
+            raise httpx.ConnectError("unavailable")
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(unavailable)) as http:
+            with self.assertRaises(AppError) as caught:
+                await business.call_api_tool(InternalServiceClient(settings, http), self.tools["list_owners"],
+                    {"page": 2}, self.scope, SecretStr("synthetic"))
+        self.assertEqual(caught.exception.code, "business_mcp_unavailable")
+        self.assertEqual(self.calls, ["business-mcp"])
 
     async def test_seeded_business_tools_use_expected_systems(self):
         self.assertEqual({name: tool.business_system for name, tool in self.tools.items()},

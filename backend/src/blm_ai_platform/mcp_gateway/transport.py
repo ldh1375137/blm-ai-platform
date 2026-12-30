@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import httpx
 
-from blm_ai_platform.mcp_gateway.schemas import encoded
+from blm_ai_platform.shared.tool_schema import encoded
 from blm_ai_platform.shared.errors import AppError
 
 

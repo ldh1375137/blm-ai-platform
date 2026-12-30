@@ -17,7 +17,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from blm_ai_platform.mcp_gateway.models import audit, builtin_catalog, builtin_tool_config, call, server, tool
 from blm_ai_platform.mcp_gateway.business_api import builtin_catalog_query, builtin_catalog_states, configured_api_tools as api_tools, filter_builtin_tools
-from blm_ai_platform.mcp_gateway.schemas import CallInput, PublishInput, ServerDeleteInput, ServerEditInput, ServerInput, VersionInput, encoded, schema_check, validate_value
+from blm_ai_platform.mcp_gateway.schemas import CallInput, PublishInput, ServerDeleteInput, ServerEditInput, ServerInput, VersionInput
+from blm_ai_platform.shared.tool_schema import encoded, schema_check, validate_value
 from blm_ai_platform.mcp_gateway.transport import connection, digest, discover, endpoint_headers, rpc
 from blm_ai_platform.shared.browser_auth import BrowserPrincipal, session_cookie_name
 from blm_ai_platform.shared.context import get_request_context

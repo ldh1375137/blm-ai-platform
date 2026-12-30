@@ -28,7 +28,8 @@ $pythonExecutable = Join-Path $backendDirectory '.venv\Scripts\python.exe'
 $serviceDefinitions = @(
     @{ Name = 'platform-gateway'; Module = 'platform_gateway'; Port = 9000; Account = 'blmai_platform' },
     @{ Name = 'auth-service'; Module = 'auth_service'; Port = 9001; Account = 'blmai_auth' },
-    @{ Name = 'mcp-gateway'; Module = 'mcp_gateway'; Port = 9002; Account = 'blmai_mcp' }
+    @{ Name = 'mcp-gateway'; Module = 'mcp_gateway'; Port = 9002; Account = 'blmai_mcp' },
+    @{ Name = 'business-mcp'; Module = 'business_mcp'; Port = 9004 }
 )
 if ($agentRuntimeEnabled) {
     $serviceDefinitions += @{ Name = 'agent-worker'; Module = 'workers.agent_runtime'; Port = 0; Account = 'blmai_agent_worker' }
@@ -60,11 +61,19 @@ try {
 }
 $preparedServices = @()
 foreach ($service in $serviceDefinitions) {
-    $mysqlCredential = Import-Clixml -LiteralPath (Join-Path $CredentialDirectory ($service.Account + '.credential.xml'))
     $callers = @{}
     $targets = @{}
     foreach ($peer in $serviceDefinitions) {
         if ($peer.Name -ne $service.Name) {
+            if ($service.Name -eq 'business-mcp' -or $peer.Name -eq 'business-mcp') {
+                if ($service.Name -eq 'mcp-gateway' -or $peer.Name -eq 'mcp-gateway') {
+                    $outbound = if ($service.Name -eq 'mcp-gateway') { 'business:tools' } else { 'business:catalog:read' }
+                    $inbound = if ($service.Name -eq 'mcp-gateway') { 'business:catalog:read' } else { 'business:tools' }
+                    $callers[$peer.Name] = @{ secret = $serviceSecrets[$peer.Name + '>' + $service.Name]; scopes = @($inbound) }
+                    $targets[$peer.Name] = @{ url = ('http://127.0.0.1:' + $peer.Port); secret = $serviceSecrets[$service.Name + '>' + $peer.Name]; scopes = @($outbound) }
+                }
+                continue
+            }
             if ($peer.Name -eq 'agent-worker') {
                 if ($service.Name -eq 'platform-gateway') { $callers[$peer.Name] = @{ secret = $serviceSecrets['agent-worker>platform-gateway']; scopes = @('agent:execute') } }
                 continue
@@ -98,8 +107,11 @@ foreach ($service in $serviceDefinitions) {
     if ($service.Name -eq 'platform-gateway') {
         $variables[$prefix + 'AGENT_SANDBOX_ENABLED'] = $agentSandboxEnabled.ToString().ToLowerInvariant()
     }
-    $variables[$prefix + 'MYSQL'] = @{ host = '127.0.0.1'; port = 3306; database = 'blm_ai_platform'; username = $mysqlCredential.UserName; password = $mysqlCredential.GetNetworkCredential().Password; server_public_key_file = $publicKeyFile } | ConvertTo-Json -Compress
-    $variables[$prefix + 'REDIS'] = @{ host = '127.0.0.1'; port = 6379; database = 0; username = $redisCredential.UserName; password = $redisCredential.GetNetworkCredential().Password } | ConvertTo-Json -Compress
+    if ($service.Name -ne 'business-mcp') {
+        $mysqlCredential = Import-Clixml -LiteralPath (Join-Path $CredentialDirectory ($service.Account + '.credential.xml'))
+        $variables[$prefix + 'MYSQL'] = @{ host = '127.0.0.1'; port = 3306; database = 'blm_ai_platform'; username = $mysqlCredential.UserName; password = $mysqlCredential.GetNetworkCredential().Password; server_public_key_file = $publicKeyFile } | ConvertTo-Json -Compress
+        $variables[$prefix + 'REDIS'] = @{ host = '127.0.0.1'; port = 6379; database = 0; username = $redisCredential.UserName; password = $redisCredential.GetNetworkCredential().Password } | ConvertTo-Json -Compress
+    }
     $variables[$prefix + 'TRUSTED_CALLERS'] = $callers | ConvertTo-Json -Depth 4 -Compress
     $variables[$prefix + 'INTERNAL_TARGETS'] = $targets | ConvertTo-Json -Depth 4 -Compress
     if ($service.Name -eq 'mcp-gateway' -and (Test-Path -LiteralPath $WmsTestPropertiesFile)) {

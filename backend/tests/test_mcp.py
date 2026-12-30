@@ -19,7 +19,8 @@ from test_model_access import AccessMySQLFixture
 from blm_ai_platform.mcp_gateway import routes, transport
 from blm_ai_platform.mcp_gateway.business_api import active_api_tools
 from blm_ai_platform.mcp_gateway.models import builtin_catalog, builtin_tool_config
-from blm_ai_platform.mcp_gateway.schemas import CallInput, PublishInput, ServerDeleteInput, ServerEditInput, ServerInput, VersionInput, encoded, schema_check, validate_value
+from blm_ai_platform.mcp_gateway.schemas import CallInput, PublishInput, ServerDeleteInput, ServerEditInput, ServerInput, VersionInput
+from blm_ai_platform.shared.tool_schema import encoded, schema_check, validate_value
 from blm_ai_platform.platform_gateway import mcp as entry
 from blm_ai_platform.shared.app_factory import create_service_app
 from blm_ai_platform.shared.browser_auth import BrowserPrincipal

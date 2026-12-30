@@ -4,6 +4,52 @@ BLM AI Platform 是面向企业员工和业务系统的 AI 中台。员工可以
 
 中台负责选择模型、调用工具和整理证据。AMS、WMS、OMS 按员工绑定的业务身份返回可见数据，单据状态和操作结果以来源系统为准。
 
+## 系统架构
+
+```mermaid
+%%{init: {"theme":"base","themeVariables":{"background":"#FFFFFF","primaryColor":"#F0F7FF","primaryTextColor":"#1D2129","primaryBorderColor":"#94BFFF","lineColor":"#86909C","fontSize":"15px"},"flowchart":{"curve":"stepBefore","nodeSpacing":40,"rankSpacing":55,"padding":20}}}%%
+flowchart TB
+    A("　　 Vue 3 前端 　　")
+    B("　 平台网关 9000 　")
+    C("认证服务 9001")
+    D("Agent Worker")
+    E("MCP 网关 9002")
+    F("大语言模型")
+    G("独立知识库服务 blm-rag")
+    H("业务 MCP 服务 9004")
+    I("外部 MCP 服务")
+    J("OMS 订单系统")
+    K("WMS 仓储系统")
+    L("AMS 管理系统")
+
+    A --> B
+    B --> C
+    B --> D
+    B --> E
+    B --> F
+    B -.-> G
+
+    E ~~~ X["　　　　　　"]
+    E --> H
+    E --> I
+
+    H --> J
+    H --> K
+    H --> L
+
+    classDef core fill:#E8F3FF,stroke:#4080FF,stroke-width:1.5px,color:#165DFF
+    classDef normal fill:#F7F8FA,stroke:#C9CDD4,stroke-width:1px,color:#1D2129
+    classDef planned fill:#F0F7FF,stroke:#4080FF,stroke-width:1.5px,stroke-dasharray:5 5,color:#165DFF
+    classDef hidden fill:transparent,stroke:transparent,color:transparent
+
+    class A,B,E,H core
+    class C,D,F,I,J,K,L normal
+    class G planned
+    class X hidden
+```
+
+蓝色实线节点表示中台核心组件，灰色节点表示支撑服务及外部系统，虚线表示规划中的独立知识库服务。图中箭头表示逻辑关系，Agent Worker 通过任务队列和签名内部接口与平台网关协作。
+
 ## 核心功能
 
 | 模块 | 当前能力 |
@@ -25,7 +71,7 @@ BLM AI Platform 是面向企业员工和业务系统的 AI 中台。员工可以
 
 ### 从业务问题追到调用记录
 
-以查询出库进度为例，管理员先绑定员工的业务账号，员工在个人资料中完成业务授权。Chat 根据问题和可用工具选择查询入口，MCP 网关复核身份与权限，再向业务系统查询。员工可以在回答下查看调用链路，有日志权限的人员可以在「MCP 管理 → 调用记录」按请求 ID 核对工具、耗时和结果状态。
+以查询出库进度为例，管理员先绑定员工的业务账号，员工在个人资料中完成业务授权。Chat 根据问题和可用工具选择查询入口，MCP 网关复核身份与权限，再委派独立的业务 MCP 服务查询 OMS、WMS 或 AMS。员工可以在回答下查看调用链路，有日志权限的人员可以在「MCP 管理 → 调用记录」按请求 ID 核对工具、耗时和结果状态。
 
 ### 发布并执行只读 Agent
 

@@ -228,7 +228,8 @@ Chat及模型网关的流式/非流式调用在原客户端消息前增加一条
 | --- | --- | --- |
 | `platform_gateway` | 模型网关、模型与订阅管理、Key、成本、Chat、Skill、Agent | 9000 |
 | `auth_service` | 登录、组织、权限、应用与业务连接管理 | 9001 |
-| `mcp_gateway` | MCP 目录、发布、权限、工具执行与审计 | 9002 |
+| `mcp_gateway` | MCP 目录、发布、权限、业务授权、委派、外部 MCP 执行与审计 | 9002 |
+| `business_mcp` | OMS、WMS、AMS 只读业务工具执行 | 9004 |
 | `shared` | 应用工厂、配置、内部契约、错误与日志 | — |
 | `workers` | 独立 Agent 执行进程，认领任务并保存进度和检查点 | — |
 
@@ -269,9 +270,9 @@ python -m uv lock --no-python-downloads
 
 依赖仅安装在本地虚拟环境，不会写入 Git；启动入口不自动执行迁移，存储配置和实际可用状态由就绪接口检查
 
-## 启动三个服务
+## 启动四个 HTTP 服务
 
-在三个终端中分别进入仓库的 `backend` 目录，执行对应命令；每条命令启动一个独立进程
+在四个终端中分别进入仓库的 `backend` 目录，执行对应命令；每条命令启动一个独立进程
 
 平台网关：
 
@@ -291,6 +292,19 @@ MCP 网关：
 python -m uv run --locked --no-sync python -m uvicorn blm_ai_platform.mcp_gateway.app:app --host 127.0.0.1 --port 9002 --no-access-log
 ```
 
+独立业务 MCP 服务与网关配套启动。推荐使用 `backend/scripts/start-local.ps1`，由脚本为两个调用方向分别配置凭据。手工启动需先配置下列内部调用关系。
+
+```powershell
+python -m uv run --locked --no-sync python -m uvicorn blm_ai_platform.business_mcp.app:app --host 127.0.0.1 --port 9004 --no-access-log
+```
+
+| 调用方向 | 受保护的 POST 路径 | 服务范围 |
+| --- | --- | --- |
+| mcp-gateway → business-mcp | `/internal/v1/mcp/{system}`，system 取 ams、wms、oms | `business:tools` |
+| business-mcp → mcp-gateway | `/internal/v1/mcp/business/catalog?system=...&name=...`，省略名称可读取该系统目录 | `business:catalog:read` |
+
+调用方的 `INTERNAL_TARGETS` 与接收方的 `TRUSTED_CALLERS` 按方向配对。仅在本机回环或有加密保护的内部网络传递单次调用的业务凭据。不要将 9004 代理给浏览器。服务支持初始化、工具发现及调用。网关负责面向用户的权限过滤，业务服务的内部工具目录不能代替用户授权。原有业务 MCP 路径、工具名称和输入结构保持不变，无需迁移工具数据。
+
 命令使用已安装的虚拟环境依赖，不自动同步；首次运行前需完成 `uv sync --locked --no-python-downloads`
 
 本地开发可在命令末尾添加 `--reload --reload-dir src`；按 `Ctrl+C` 停止当前服务
@@ -300,8 +314,9 @@ python -m uv run --locked --no-sync python -m uvicorn blm_ai_platform.mcp_gatewa
 | 平台网关 | http://127.0.0.1:9000/docs | http://127.0.0.1:9000/healthz | http://127.0.0.1:9000/readyz |
 | 认证服务 | http://127.0.0.1:9001/docs | http://127.0.0.1:9001/healthz | http://127.0.0.1:9001/readyz |
 | MCP 网关 | http://127.0.0.1:9002/docs | http://127.0.0.1:9002/healthz | http://127.0.0.1:9002/readyz |
+| 业务 MCP | http://127.0.0.1:9004/docs | http://127.0.0.1:9004/healthz | http://127.0.0.1:9004/readyz |
 
-三个服务分别提供 `/openapi.json` 和受服务认证保护的 `/internal/v1/service-info`；员工和模型业务路由按下文各模块说明提供，Chat三个业务MCP工具见本文开头
+文档启用时各服务提供 `/openapi.json`。内部诊断 `/internal/v1/service-info` 需要独立的服务检查权限，本地脚本未向业务 MCP 分配此权限。
 
 `GET /healthz` 返回 HTTP 200，例如：
 
@@ -309,7 +324,7 @@ python -m uv run --locked --no-sync python -m uvicorn blm_ai_platform.mcp_gatewa
 {"service": "platform-gateway", "status": "ok"}
 ```
 
-`GET /readyz` 在应用、MySQL、Redis 和迁移版本全部就绪后返回 HTTP 200；未完成启动、缺少配置、连接失败或版本不匹配时返回 HTTP 503
+业务 MCP 不连接 MySQL 和 Redis，`/readyz` 仅表明进程完成启动，不代表目录回查和上游业务 API 可用。其他三个 HTTP 服务的 `GET /readyz` 在应用、MySQL、Redis 和迁移版本全部就绪后返回 HTTP 200；未完成启动、缺少配置、连接失败或版本不匹配时返回 HTTP 503
 
 存储就绪响应示例：
 
@@ -327,7 +342,7 @@ python -m uv run --locked --no-sync python -m uvicorn blm_ai_platform.mcp_gatewa
 
 ## 公共配置
 
-配置从进程环境变量读取，服务前缀分别为 `BLM_PLATFORM_GATEWAY_`、`BLM_AUTH_SERVICE_` 和 `BLM_MCP_GATEWAY_`
+配置从进程环境变量读取，服务前缀分别为 `BLM_PLATFORM_GATEWAY_`、`BLM_AUTH_SERVICE_`、`BLM_MCP_GATEWAY_` 和 `BLM_BUSINESS_MCP_`
 
 | 后缀 | 默认值 | 含义 |
 | --- | --- | --- |
@@ -362,7 +377,7 @@ MySQL / Redis 可通过 JSON 对象或双下划线嵌套字段注入，例如 `B
 
 服务不使用 root 或迁移账号。后续新增业务表时，再按表所属服务授予必要权限，不提前给三个运行账号整个库的写权限
 
-每服务默认 MySQL 连接池为 5 个常驻上限加 5 个溢出上限，Redis 最多 10 个连接；三个服务分别持有连接池。MySQL 会话按请求创建，业务显式提交事务，未提交的事务在会话关闭时回滚
+平台网关、认证服务和 MCP 网关的默认 MySQL 连接池为 5 个常驻上限加 5 个溢出上限，Redis 最多 10 个连接；三个服务分别持有连接池。MySQL 会话按请求创建，业务显式提交事务，未提交的事务在会话关闭时回滚
 
 当前 Alembic head 为 `20261230_0035`。运行时也兼容 `20261228_0032`，该版本不开放 Chat 回答反馈。关闭 Agent 定义时可兼容 `20261225_0028` 的基础能力。应用启动和 `/readyz` 检查存储与版本，迁移需单独执行。
 
