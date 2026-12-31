@@ -1010,7 +1010,12 @@ test('Usage trends render charts, switch 7/30 days and keep the unified accounti
     await waitFor("document.querySelectorAll('.usage-line-chart svg').length === 2");
     assert.equal(await evaluate("document.querySelectorAll('.usage-daily-table tbody tr').length"), 7);
     await click('近 30 天');
-    await waitFor("document.querySelectorAll('.usage-daily-table tbody tr').length === 30");
+    await waitFor("document.querySelectorAll('.usage-daily-table tbody tr').length === 10 && document.querySelector('.usage-daily-table .table-pagination input')?.max==='3'");
+    await evaluate("document.querySelector('.usage-daily-table summary').click()");
+    const firstDay = await evaluate("document.querySelector('.usage-daily-table td').textContent");
+    await fill('.usage-daily-table .table-pagination input', '3');
+    await click('跳转', 'document.querySelector(".usage-daily-table")');
+    assert.notEqual(await evaluate("document.querySelector('.usage-daily-table td').textContent"), firstDay);
     assert.deepEqual(await evaluate("[...document.querySelector('[aria-label=统计币种]').options].map(option => option.value)"), ['CNY']);
     for (const path of ['/api/v1/admin/model-usage', '/api/v1/admin/model-usage/trend']) {
         const request = businessRequests.findLast(item => item.path === path);
@@ -1046,7 +1051,12 @@ test('Cost trends render daily and cumulative cost separately from budget config
     await waitFor("document.querySelectorAll('.usage-line-chart polyline').length === 2");
     assert.equal(await evaluate("document.body.innerText.includes('区间成本不等于月度预算消耗') && !document.body.innerText.includes('部门与员工预算')"), true);
     await click('近 30 天');
-    await waitFor("document.querySelectorAll('.usage-daily-table tbody tr').length === 30");
+    await waitFor("document.querySelectorAll('.usage-daily-table tbody tr').length === 10 && document.querySelector('.usage-daily-table .table-pagination input')?.max==='3'");
+    await evaluate("document.querySelector('.usage-daily-table summary').click()");
+    const firstDay = await evaluate("document.querySelector('.usage-daily-table td').textContent");
+    await fill('.usage-daily-table .table-pagination input', '3');
+    await click('跳转', 'document.querySelector(".usage-daily-table")');
+    assert.notEqual(await evaluate("document.querySelector('.usage-daily-table td').textContent"), firstDay);
 });
 
 test('Profile password form validates confirmation, retains login on errors and clears values after success', async () => {

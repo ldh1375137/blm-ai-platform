@@ -1,5 +1,5 @@
 import { dictionaryLabel } from '../lib/dictionaries';
-import { defineComponent, ref } from 'vue';
+import { computed, defineComponent, ref, watch, type ComputedRef } from 'vue';
 import { Badge, Button } from './ui';
 import type { ModelRoute } from '../lib/api';
 
@@ -32,6 +32,16 @@ export const RouteDetails = defineComponent((props: { route: ModelRoute }) => {
 }, { name: 'RouteDetails', inheritAttrs: false, props: ['route'] });
 
 export const PAGE_SIZE = 10;
+
+export function useLocalPagination<T>(rows: ComputedRef<T[]>) {
+    const page = ref(1);
+    const offset = computed(() => (page.value - 1) * PAGE_SIZE);
+    const visible = computed(() => rows.value.slice(offset.value, offset.value + PAGE_SIZE));
+    watch(() => rows.value.length, count => {
+        page.value = Math.min(page.value, Math.max(1, Math.ceil(count / PAGE_SIZE)));
+    });
+    return { page, offset, visible };
+}
 
 export const AccessPagination = defineComponent((props: { page: number; total: number; loading: boolean; onPage: (page: number) => void }) => {
     const input = ref<HTMLInputElement>();

@@ -1,4 +1,5 @@
-import { defineComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { AccessPagination, PAGE_SIZE, useLocalPagination } from './model-access';
+import { computed, defineComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { api, type ModelCurrency, type UsageTrend } from '../lib/api';
 import { Button, ErrorNotice, Panel, SelectValue } from './ui';
 import { formatMoney } from '../lib/money';
@@ -48,6 +49,8 @@ export const UsageTrends = defineComponent((props: {
     revision: number; onChange: (days: 7 | 30, currency: ModelCurrency) => void;
 }) => {
     const data = ref<UsageTrend | null>(null);
+    const daily = useLocalPagination(computed(() => data.value?.points ?? []));
+    watch(data, () => { daily.page.value = 1; });
     const loading = ref(false);
     const error = ref<unknown>(null);
     const retry = ref(0);
@@ -88,7 +91,10 @@ export const UsageTrends = defineComponent((props: {
                     {props.mode === 'usage' ? <><LineChart title="每日调用次数" unit="次" points={points} series={[{ label: '调用次数（含待核对）', color: '#165DFF', value: point => point.calls }]} /><LineChart title="每日 Token 用量" unit="Token" points={points} series={[{ label: '输入 Token', color: '#165DFF', value: point => point.input_tokens }, { label: '输出 Token', color: '#722ED1', value: point => point.output_tokens }]} /></> : <LineChart title="每日与累计估算成本" unit={props.currency} points={points} series={[{ label: '每日估算成本', color: '#165DFF', value: point => Number(point.cost) }, { label: '区间累计成本', color: '#722ED1', value: point => Number(point.cumulative_cost) }]} />}
                 </div>
                 <p class="usage-trends-note">{points[0]?.date} 至 {points.at(-1)?.date} · 成本按调用时汇率折算，不含未决预占；Token 为已记录用量。{props.mode === 'cost' && '区间成本不等于月度预算消耗。'}</p>
-                <details class="usage-daily-table"><summary>查看每日汇总数据</summary><div class="table-scroll"><table class="ui-table"><thead><tr>{['日期', '调用次数', '输入 Token', '输出 Token', `估算成本（${props.currency}）`, '未决预占'].map(label => <th key={label}>{label}</th>)}</tr></thead><tbody>{points.map(point => <tr key={point.date}><td>{point.date}</td><td>{point.calls}</td><td>{point.input_tokens}</td><td>{point.output_tokens}</td><td>{formatMoney(point.cost)}</td><td>{formatMoney(point.pending)} {props.currency}</td></tr>)}</tbody></table></div></details>
+                <details class="usage-daily-table"><summary>查看每日汇总数据</summary><div class="table-scroll"><table class="ui-table"><thead><tr>{['日期', '调用次数', '输入 Token', '输出 Token', `估算成本（${props.currency}）`, '未决预占'].map(label => <th key={label}>{label}</th>)}</tr></thead><tbody>{daily.visible.value.map(point => <tr key={point.date}><td>{point.date}</td><td>{point.calls}</td><td>{point.input_tokens}</td><td>{point.output_tokens}</td><td>{formatMoney(point.cost)}</td><td>{formatMoney(point.pending)} {props.currency}</td></tr>)}</tbody></table></div>
+                    {points.length > PAGE_SIZE && <AccessPagination page={daily.page.value} total={points.length}
+                        loading={false} onPage={value => daily.page.value = value}/>}
+                </details>
             </>}
         </Panel>;
     };
