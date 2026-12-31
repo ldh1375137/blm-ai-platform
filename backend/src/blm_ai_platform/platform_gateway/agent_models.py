@@ -15,7 +15,7 @@ agent = sa.Table(
     sa.Column("draft", sa.JSON, nullable=True, comment="草稿配置"),
     column("published_version_id", sa.BigInteger, "当前发布版本ID"),
     column("status", sa.Integer, "状态：0=草稿/1=已发布/2=已停用"),
-    column("eval_suite_id", sa.BigInteger, "当前必测评测集ID"),
+    column("eval_suite_id", sa.BigInteger, "当前核心评测集ID"),
     *audit_columns(), comment="Agent定义表",
 )
 sa.Index("uq_agent_code", agent.c.tenant_id, agent.c.code, unique=True, mysql_length={"code": 100})

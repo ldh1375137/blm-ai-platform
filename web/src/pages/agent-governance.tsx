@@ -88,7 +88,7 @@ export const AgentGovernance=defineComponent((props:{panel?:'suite'|'evaluate'|'
                 {props.panel==='evaluate'&&<div>{suite.value.map(item=><p key={item.name}>{item.name} · {item.request||'请先维护评测用例'}</p>)}</div>}
                 {props.panel!=='suite'&&<>
                 <p>执行评测将逐项调用模型及授权只读工具，计入本人预算。</p>
-                <Button busy={busy.value} disabled={!versionId.value||!!props.panel&&!hasSuite.value} onClick={()=>void act('/evaluations',{request_key:evaluationKey.value,version_id:versionId.value},'评测已排队，请刷新查看逐项结果。')}>确认费用并开始考核</Button>
+                <Button busy={busy.value} disabled={!versionId.value||!!props.panel&&!hasSuite.value} onClick={()=>void act('/evaluations',{request_key:evaluationKey.value,version_id:versionId.value},'评测已排队，请刷新查看逐项结果。')}>确认费用并开始评测</Button>
                 <Button variant="secondary" disabled={busy.value} onClick={()=>{evaluationKey.value=requestKey();notifySuccess('已准备新的评测请求，可重新执行并计入预算。');}}>准备重新评测</Button></>}
             </>}
             {evaluations.value.map(item=><article key={item.id} class="space-y-1 border-b border-line pb-3"><p>评测 {item.id} · 版本 v{props.version.version_no} · {['未知','执行中','通过','失败'][item.status]} · 有效至 {shanghaiTime(item.valid_until)}</p>
@@ -103,7 +103,7 @@ export const AgentGovernance=defineComponent((props:{panel?:'suite'|'evaluate'|'
             </article>)}
             {!props.panel&&<AccessPagination page={proofPage.value} total={proofTotal.value} loading={loading.value||busy.value} onPage={value=>{proofPage.value=value;void load();}}/>}
             {publisher()&&(!props.panel||props.panel==='release')&&<form class="space-y-3" onSubmit={event=>{event.preventDefault();if(props.panel&&definition.value?.published_version_id===versionId.value)return;void act('/publish',{lock_version:definition.value!.lock_version,version_id:versionId.value,reason:reason.value},'发布版本已切换。');}}>
-                {(!props.panel||definition.value.published_version_id!==versionId.value)&&<p>将切换至版本 v{props.version.version_no}，系统自动匹配有效考核报告。</p>}
+                {(!props.panel||definition.value.published_version_id!==versionId.value)&&<p>将切换至版本 v{props.version.version_no}，系统自动匹配有效评测报告。</p>}
                 <Field label={props.panel&&definition.value.published_version_id===versionId.value?'停用原因':'发布或回滚原因'} required maxlength={300} value={reason.value} onInput={event=>reason.value=(event.target as HTMLInputElement).value}/>
                 {(!props.panel||definition.value.published_version_id!==versionId.value)&&<Button type="submit" busy={busy.value} disabled={!versionId.value}>确认发布或回滚</Button>}
                 {(!props.panel||definition.value.published_version_id===versionId.value)&&<Button type="button" variant="secondary" disabled={busy.value||!reason.value.trim()} onClick={()=>void act('/disable',{lock_version:definition.value!.lock_version,reason:reason.value},'Agent已停用，不再接收新任务。')}>停用Agent</Button>}

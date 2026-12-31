@@ -175,8 +175,8 @@ test('Agent evaluation retry keeps one key and publishing rollback resolves evid
             await fill(`dialog fieldset:nth-of-type(${index+1}) input[maxlength="300"]`,'合成断言 '+index);
         }
         await readyClick('保存必测集');await waitFor("document.querySelector('dialog').innerText.includes('必测集已固化')");
-        await readyClick('确认费用并开始考核');await waitFor("document.querySelector('dialog').innerText.includes('提交响应暂不可用')");
-        agentSubmissionFailed=false;await readyClick('确认费用并开始考核');await waitFor("document.querySelector('dialog').innerText.includes('评测已排队')");
+        await readyClick('确认费用并开始评测');await waitFor("document.querySelector('dialog').innerText.includes('提交响应暂不可用')");
+        agentSubmissionFailed=false;await readyClick('确认费用并开始评测');await waitFor("document.querySelector('dialog').innerText.includes('评测已排队')");
         const queued=agentRequests.filter(v=>v.path.endsWith('/evaluations')&&v.method==='POST');
         assert.equal(queued[0].body.approval_action_id,undefined);assert.equal(queued.length,2);assert.deepEqual(queued[0].body,queued[1].body);
         agentEvaluations=[{id:'9960',version_id:'9910',status:2,valid_until:'2027-01-01T00:00:00Z',results:{cases:[{name:'合成断言',passed:true,run_id:'9920'}]}}];
