@@ -88,6 +88,14 @@ test('Agent Chat cards restore results without dispatch and open the existing ta
         assert.equal(await evaluate("window.cardInjected===true||!!document.querySelector('[aria-label=会话Agent任务] script')"),false);
         const loadedAt=await evaluate('performance.timeOrigin');await command('Page.reload');
         await waitFor(`performance.timeOrigin!==${loadedAt}&&document.querySelector('[aria-label=会话Agent任务]')?.innerText.includes('合成Agent卡片回答')`);
+        await fill('#chat-content','info@example.com');
+        assert.equal(await evaluate("!!document.querySelector('.chat-agent-panel')"),false);
+        await fill('#chat-content','@履约专员 分析库存');
+        await waitFor("!!document.querySelector('.chat-agent-list [role=option]')");
+        await evaluate("document.querySelector('#chat-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}))");
+        await waitFor("document.querySelector('#chat-content').value==='分析库存'&&!document.querySelector('#chat-model')");
+        await evaluate("document.querySelector('.chat-agent-trigger .chat-icon').click()");
+        await waitFor("!!document.querySelector('#chat-model')");
         await click('查看任务详情');
         await waitFor("document.querySelector('.editor-page')?.innerText.includes('任务：9930')");
         assert.equal(agentRequests.filter(v=>v.method==='POST').length,0);
@@ -106,24 +114,36 @@ test('Agent formal task closure confirms and blocks while costs remain unknown',
         resource_access:['view','run'].map(action=>({resource_type:'agent',resource_id:'9901',action,environment:1}))});
     menus.push({id:'9900',parent_id:'0',path:'/agents/tasks',name:'任务管理',kind:2,icon:'menu',visible:1,status:1});
     agentDraft={id:'9901',name:'正式合成Agent',code:'formal',status:1,published_version_id:'9910'};
-    agentFormalRun={id:'9930',version_id:'9910',status:'reconciling',cancel_requested:false,error_code:'agent_operation_unknown',
+    agentFormalRun={id:'9930',agent_id:'9901',version_id:'9910',status:'reconciling',cancel_requested:false,error_code:'agent_operation_unknown',
         created_at:'2026-12-28T06:00:00Z',deadline_at:'2026-12-28T06:10:00Z',input:{request:'合成问题'},steps:[],events:[],
         costs:[{attempt_id:'9931',status:1,currency:1,cost:'0',reserved:'1',tokens:0}]};
     agentCostPending=true;agentRequests.length=0;
     try {
         await navigate('/agents/tasks','任务管理');
-        await waitFor("[...document.querySelectorAll('tbody button')].some(button => button.textContent.trim() === '任务' && !button.disabled)");
-        await click('任务');
-        await waitFor("document.querySelector('dialog')?.innerText.includes('9930')");
-        await click('9930', 'document.querySelector("dialog tbody")');await waitFor("document.querySelector('dialog')?.innerText.includes('待核验，保留预占')");
+        await waitFor("document.querySelector('tbody a.detail-link')?.textContent==='9930'");
+        await click('9930','document.querySelector("tbody")');
+        await waitFor("!!document.querySelector('.agent-tabs')");
+        await click('费用明细','document.querySelector(".agent-tabs")');
+        await waitFor("document.querySelector('.editor-page')?.innerText.includes('待核验，保留预占')");
         await click('关闭未知结果任务');
         assert.equal(agentRequests.filter(v=>v.path.endsWith('/reconcile')).length,0);
-        await waitFor("[...document.querySelectorAll('dialog button')].some(v=>v.textContent.trim()==='确认关闭未知任务'&&!v.disabled)");
-        await click('确认关闭未知任务');await waitFor("document.querySelector('dialog')?.innerText.includes('仍有未知用量')");
-        await waitFor("[...document.querySelectorAll('dialog button')].some(v=>v.textContent.trim()==='确认关闭未知任务'&&!v.disabled)");
+        await waitFor("[...document.querySelectorAll('.editor-page button')].some(v=>v.textContent.trim()==='确认关闭未知任务'&&!v.disabled)");
+        await click('确认关闭未知任务');await waitFor("document.body.innerText.includes('仍有未知用量')");
+        await waitFor("[...document.querySelectorAll('.editor-page button')].some(v=>v.textContent.trim()==='确认关闭未知任务'&&!v.disabled)");
         agentCostPending=false;await click('确认关闭未知任务');
-        await waitFor("document.querySelector('dialog')?.innerText.includes('状态：失败')");
+        await waitFor("document.querySelector('.editor-page')?.innerText.includes('状态：失败')");
         assert.equal(agentRequests.filter(v=>v.path.endsWith('/runs')&&v.method==='POST').length,0);
+        await returnFromDetail();
+        await click('新增','document.querySelector(".page-actions")');
+        await waitFor("document.querySelector('.editor-page')?.innerText.includes('正式合成Agent')");
+        await click('正式合成Agent','document.querySelector(".editor-page")');
+        await waitFor("!!document.querySelector('.editor-page textarea')");
+        await fill('.editor-page textarea','合成问题');
+        await click('下一步','document.querySelector(".editor-page")');
+        assert.equal(agentRequests.filter(v=>v.path.endsWith('/runs')&&v.method==='POST').length,0);
+        await click('提交Agent任务','document.querySelector(".editor-page")');
+        await waitFor("document.querySelector('.editor-page h1')?.innerText.includes('任务详情')");
+        assert.equal(agentRequests.filter(v=>v.path.endsWith('/runs')&&v.method==='POST').length,1);
     } finally {
         for(const key of Object.keys(user))if(!(key in previous))delete user[key];Object.assign(user,previous);
         menus.splice(menus.findIndex(v=>v.id==='9900'),1);agentFormalRun=undefined;
@@ -134,7 +154,7 @@ test('Agent evaluation retry keeps one key and publishing rollback resolves evid
     const previous={...user,permissions:[...user.permissions]};
     signedIn=true;Object.assign(user,{environment:1,permissions:['agent:read','agent:edit','agent:publish'],
         resource_access:['view','edit','publish'].map(action=>({resource_type:'agent',resource_id:'9901',action,environment:1}))});
-    menus.push({id:'9900',parent_id:'0',path:'/agents/releases',name:'评测与发布',kind:2,icon:'menu',visible:1,status:1});
+    menus.push({id:'9900',parent_id:'0',path:'/agents',name:'Agent配置',kind:2,icon:'menu',visible:1,status:1});
     agentDraft={id:'9901',name:'发布合成Agent',code:'release',status:0,lock_version:0,published_version_id:'0'};
     agentActions=[{id:'9950',run_id:'9920',status:5,parameters:{label:'合成核验证据'}}];
     agentSuite=undefined;agentEvaluations=[];agentRequests.length=0;agentSubmissionFailed=true;
@@ -143,7 +163,8 @@ test('Agent evaluation retry keeps one key and publishing rollback resolves evid
         await click(text);
     }
     try {
-        await navigate('/agents/releases','评测与发布');
+        await navigate('/agents','发布合成Agent');
+        await click('版本');
         await waitFor("[...document.querySelectorAll('button')].some(v=>v.textContent.trim()==='评测与发布')");
         await click('评测与发布');
         await waitFor("document.querySelector('dialog')?.innerText.includes('当前发布版本：未发布')");
@@ -173,67 +194,29 @@ test('Agent evaluation retry keeps one key and publishing rollback resolves evid
     }
 });
 
-test('Agent sandbox retries one request, streams progress and confirms cancellation', async () => {
-    const previous = {...user, permissions:[...user.permissions]};
-    signedIn = true;
-    Object.assign(user, {environment:1, permissions:[...user.permissions,'agent:read','agent:run'],
-        resource_access:[{resource_type:'agent',resource_id:'9901',action:'view',environment:1},
-            {resource_type:'agent',resource_id:'9901',action:'run',environment:1}]});
-    menus.push({id:'9900',parent_id:'0',path:'/agents/tasks',name:'任务管理',kind:2,icon:'menu',visible:1,status:1});
-    agentDraft={id:'9901',name:'沙箱合成Agent',code:'sandbox',status:0,updated_at:'2026-12-28T06:00:00Z'};
-    agentSandboxEnabled=true; agentSubmissionFailed=true; agentSandboxRun=undefined; agentRequests.length=0;
+test('Task management lists only formal tasks and preserves filters when returning', async () => {
+    const previous={...user};
+    Object.assign(user,{admin:false,permissions:['agent:read'],environment:1,
+        resource_access:[{resource_type:'agent',resource_id:'9901',action:'view',environment:1}]});
+    menus.push({id:'9900',parent_id:'0',path:'/agents/tasks',name:'任务管理',kind:2,icon:'tasks',visible:1,status:1});
+    agentSandboxEnabled=true;
+    agentFormalRun={id:'9930',agent_id:'9901',version_id:'9910',status:'succeeded',created_at:'2026-12-28T06:00:00Z',
+        input:{request:'合成问题'},steps:[],events:[],costs:[],answer:'合成任务结果'};
+    agentRequests.length=0;
     try {
-        await navigate('/agents/tasks','任务管理');
-        await waitFor("[...document.querySelectorAll('button')].some(v=>v.textContent.trim()==='沙箱任务')");
-        await click('沙箱任务');
-        await waitFor("document.querySelector('dialog').innerText.includes('暂无本人任务')");
-        await click('新增', 'document.querySelector("dialog .page-actions")');
-        await waitFor("document.querySelector('dialog select')?.value === '9910'");
-        await fill('dialog textarea','浏览器合成沙箱输入');
-        await click('提交沙箱任务');
-        await waitFor("document.querySelector('dialog').innerText.includes('提交响应暂不可用')");
-        assert.equal(await evaluate("document.querySelector('dialog textarea').matches(':disabled')"),true);
-        agentSubmissionFailed=false;
-        await click('重试提交');
-        await waitFor("document.querySelector('dialog').innerText.includes('状态已保存')");
-        const posts=agentRequests.filter(v=>v.path.endsWith('/sandbox-runs')&&v.method==='POST');
-        assert.equal(posts.length,2); assert.deepEqual(posts[0].body,posts[1].body);
-        await click('刷新任务');
-        await waitFor("document.querySelector('dialog').innerText.includes('状态：执行中')");
-        assert.equal(agentRequests.filter(v=>v.path.endsWith('/sandbox-runs')&&v.method==='POST').length,2);
-        await click('取消任务');
-        assert.equal(agentRequests.filter(v=>v.path.endsWith('/cancel')).length,0);
-        await click('确认取消');
-        await waitFor("document.querySelector('dialog').innerText.includes('状态：已取消')");
-        assert.equal(agentRequests.filter(v=>v.path.endsWith('/cancel')).length,1);
-        await click('关闭','document.querySelector("dialog footer")');
-        await click('沙箱任务');
-        await waitFor("document.querySelector('dialog').innerText.includes('已取消')");
-        assert.equal(agentRequests.filter(v=>v.path.endsWith('/sandbox-runs')&&v.method==='POST').length,2);
-        assert.deepEqual(runtimeErrors,[]);
+        await navigate('/agents/tasks','9930');
+        assert.equal(await evaluate("document.body.innerText.includes('沙箱') || !!document.querySelector('.page-actions button')"),false);
+        await fill('[name=run_id]','9930');
+        await click('查询');
+        await waitFor("document.querySelector('tbody a.detail-link')?.textContent==='9930'");
+        await click('9930','document.querySelector("tbody")');
+        await waitFor("document.querySelector('.editor-page')?.innerText.includes('合成任务结果')");
+        await returnFromDetail();
+        assert.equal(await evaluate("document.querySelector('[name=run_id]').value"),'9930');
+        assert.ok(agentRequests.every(v=>!v.path.includes('sandbox') && v.method==='GET'));
     } finally {
-        for(const key of Object.keys(user)) if(!(key in previous))delete user[key];
-        Object.assign(user,previous); menus.splice(menus.findIndex(v=>v.id==='9900'),1);
-        agentSandboxEnabled=false; agentSubmissionFailed=false;
-    }
-});
-
-test('Agent sandbox view permission does not expose task submission', async () => {
-    const previous={...user,permissions:[...user.permissions]};
-    signedIn=true; user.permissions.push('agent:read');
-    user.environment=1; user.resource_access=[{resource_type:'agent',resource_id:'9901',action:'view',environment:1}];
-    menus.push({id:'9900',parent_id:'0',path:'/agents/tasks',name:'任务管理',kind:2,icon:'menu',visible:1,status:1});
-    agentSandboxEnabled=true; agentSandboxRun=undefined;
-    agentDraft={id:'9901',name:'只读合成Agent',code:'readonly',status:0,updated_at:'2026-12-28T06:00:00Z'};
-    try {
-        await navigate('/agents/tasks','任务管理');
-        await waitFor("[...document.querySelectorAll('button')].some(v=>v.textContent.trim()==='沙箱任务')");
-        await click('沙箱任务');
-        await waitFor("document.querySelector('dialog').innerText.includes('暂无本人任务')");
-        assert.equal(await evaluate("[...document.querySelectorAll('dialog button')].some(v=>v.textContent.trim()==='新增')"),false);
-    } finally {
-        for(const key of Object.keys(user)) if(!(key in previous))delete user[key];
-        Object.assign(user,previous); menus.splice(menus.findIndex(v=>v.id==='9900'),1); agentSandboxEnabled=false;
+        Object.assign(user,previous);menus.splice(menus.findIndex(v=>v.id==='9900'),1);
+        agentFormalRun=undefined;agentSandboxEnabled=false;
     }
 });
 
@@ -303,13 +286,13 @@ test('Agent workflow preview, save and version comparison stay inside configurat
         await waitFor("document.querySelector('#agent-draft [aria-label=节点职责]:disabled')?.value==='检查库存'");
         await returnFromDetail();
         await click('版本','document.querySelector("tbody")');
-        await waitFor("document.querySelector('dialog').innerText.includes('设为基准')");
+        await waitFor("document.querySelector('.editor-page').innerText.includes('设为基准')");
         await click('设为基准');
         await click('与 v1 对比');
-        await waitFor("document.querySelector('dialog').innerText.includes('新版说明')");
-        assert.equal(await evaluate("document.querySelector('dialog').innerText.includes('旧版说明')"),true);
+        await waitFor("document.querySelector('.editor-page').innerText.includes('新版说明')");
+        assert.equal(await evaluate("document.querySelector('.editor-page').innerText.includes('旧版说明')"),true);
         assert.equal(agentRequests.some(v=>v.path.endsWith('/runs')),false);
-        await click('关闭','document.querySelector("dialog")');
+        await returnFromDetail();
     } finally {
         user.permissions=previous;
         menus.splice(menus.findIndex(v=>v.id==='9900'),1);
@@ -329,6 +312,11 @@ test('Agent creation saves one draft without individual permission registration'
         await fill('.editor-page input[name=code]', 'browser-agent');
         await fill('.editor-page input:not([name])', '浏览器合成Agent');
         await evaluate("const select = document.querySelector('.editor-page select[required]'); select.value = '42'; select.dispatchEvent(new Event('change', { bubbles: true }));");
+        await click('确认配置','document.querySelector(".agent-process")');
+        await click('补充运行限制','document.querySelector(".editor-page")');
+        assert.equal(await evaluate("document.querySelector('#agent-limits').open"), true);
+        assert.equal(await evaluate("document.querySelector('#agent-draft').innerText.includes('审批有效期')"), true);
+        await click('能力配置','document.querySelector(".agent-process")');
         const skills = "document.querySelectorAll('.agent-picker')[0]";
         const tools = "document.querySelectorAll('.agent-picker')[1]";
         assert.equal(await evaluate(skills + ".querySelectorAll('.agent-choice').length"), 10);
@@ -357,6 +345,8 @@ test('Agent creation saves one draft without individual permission registration'
             tools:[{name:'warehouse_tool_24',title:'仓库查询24'}]};
         const beforeDetail = agentRequests.length;
         await click('浏览器合成Agent','document.querySelector("tbody")');
+        await waitFor("!!document.querySelector('.agent-tabs')");
+        await click('能力配置','document.querySelector(".agent-tabs")');
         await waitFor("document.querySelector('#agent-draft .agent-pickers')?.innerText.includes('仓库查询24')");
         assert.equal(agentRequests.slice(beforeDetail).some(v=>v.path==='/api/v1/agents/options'), false);
         assert.deepEqual(await evaluate("[...document.querySelectorAll('.agent-choice')].map(v=>v.textContent)"), ['技能0v1','技能10v1','仓库查询24']);
@@ -368,12 +358,12 @@ test('Agent creation saves one draft without individual permission registration'
         menus.splice(menus.findIndex(v=>v.id==='9900'),1);
     }
 });
-test('Agent menus separate configuration, tasks and release actions', async () => {
+test('Agent four menus route version and evaluation details without sandbox actions', async () => {
     const previous={...user,permissions:[...user.permissions]}; signedIn=true;
     Object.assign(user,{permissions:['agent:read','agent:create','agent:edit','agent:publish'],environment:1,
         resource_access:['view','edit','publish'].map(action=>({resource_type:'agent',resource_id:'9901',action,environment:1}))});
     menus.push({id:'9900',parent_id:'0',name:'Agent管理',kind:1,icon:'boxes',visible:1,status:1},
-        ...[['9902','/agents','Agent配置'],['9903','/agents/tasks','任务管理'],['9904','/agents/releases','评测与发布']]
+        ...[['9902','/agents','Agent配置'],['9903','/agents/tasks','任务管理'],['9904','/agents/versions','版本管理'],['9905','/agents/evaluations','评测管理']]
             .map(([id,path,name])=>({id,parent_id:'9900',path,name,kind:2,icon:'menu',visible:1,status:1})));
     agentDraft={id:'9901',name:'菜单拆分Agent',code:'menu',status:0,updated_at:'2026-12-28T06:00:00Z'};
     agentSandboxEnabled=true;
@@ -381,19 +371,31 @@ test('Agent menus separate configuration, tasks and release actions', async () =
         const buttons=()=>evaluate("[...document.querySelectorAll('main button')].map(v=>v.textContent.trim())");
         await navigate('/agents','Agent配置');await waitFor("document.body.innerText.includes('菜单拆分Agent')");
         assert.ok((await buttons()).includes('编辑'));assert.ok(!(await buttons()).includes('生成候选'));assert.ok((await buttons()).includes('版本'));
+        await click('版本','document.querySelector("main")');
+        await waitFor("location.pathname==='/agents/versions'&&document.querySelector('tbody')?.innerText.includes('菜单拆分Agent')");
+        await click('菜单拆分Agent','document.querySelector("tbody")');
+        await waitFor("document.querySelectorAll('.agent-process li').length===5");
+        await click('执行评测','document.querySelector(".agent-heading")');
+        await waitFor("location.pathname==='/agents/evaluations'&&document.querySelector('.editor-page')?.innerText.includes('维护评测用例')");
+        await click('维护评测用例','document.querySelector(".editor-page")');
+        await waitFor("document.querySelector('.agent-process')?.innerText.includes('确认保存')");
+        await click('测试问题','document.querySelector(".agent-process")');
+        await waitFor("!!document.querySelector('.agent-suite textarea')?.offsetWidth");
+        await navigate('/agents/evaluations','查看报告');
+        await click('查看报告','document.querySelector("tbody")');
+        await waitFor("document.querySelector('.editor-page')?.innerText.includes('前往发布')");
         assert.ok(!(await buttons()).includes('任务'));assert.ok(!(await buttons()).includes('评测与发布'));
         await evaluate("document.querySelector('.app-menu a[href=\"/agents/tasks\"]').click()");
-        await waitFor("location.pathname==='/agents/tasks' && document.body.innerText.includes('菜单拆分Agent')");
-        assert.ok((await buttons()).includes('沙箱审批'));assert.ok((await buttons()).includes('任务'));
-        assert.ok(!(await buttons()).includes('新增'));assert.ok(!(await buttons()).includes('生成候选'));
-        await navigate('/agents/releases','评测与发布');await waitFor("document.body.innerText.includes('菜单拆分Agent')");
-        assert.ok((await buttons()).includes('评测与发布'));assert.ok(!(await buttons()).includes('沙箱任务'));
-        const loadedAt=await evaluate('performance.timeOrigin');
-        await command('Page.reload');await waitFor(`performance.timeOrigin!==${loadedAt}&&document.querySelector('main h1')?.innerText==='评测与发布'`);
+        await waitFor("location.pathname==='/agents/tasks' && document.body.innerText.includes('暂无本人正式任务')");
+        assert.ok(!(await buttons()).some(v=>v.includes('沙箱')));
+        assert.ok(!(await buttons()).includes('新增'));
+        await command('Page.navigate',{url:origin+'/agents/releases'});
+        await waitFor("location.pathname==='/agents' && document.body.innerText.includes('菜单拆分Agent')");
+        assert.ok(!(await buttons()).includes('评测与发布'));
         assert.deepEqual(runtimeErrors,[]);
     } finally {
         for(const key of Object.keys(user))if(!(key in previous))delete user[key];Object.assign(user,previous);
-        for(const id of ['9900','9902','9903','9904'])menus.splice(menus.findIndex(v=>v.id===id),1);
+        for(const id of ['9900','9902','9903','9904','9905'])menus.splice(menus.findIndex(v=>v.id===id),1);
         agentSandboxEnabled=false;
     }
 });
@@ -428,6 +430,11 @@ async function waitFor(expression) {
         await new Promise(resolve => setTimeout(resolve, 50));
     }
     throw new Error(`Browser condition timed out: ${expression}\n${await evaluate('document.body.innerText')}`);
+}
+
+async function closeChatDetails() {
+    await click('关闭', 'document.querySelector("dialog[open]")');
+    await waitFor("!document.querySelector('dialog[open]')");
 }
 
 async function returnFromDetail() {
@@ -481,6 +488,9 @@ before(async () => {
                         status = 201; agentDraft = {id:'9901', ...body, status:0, lock_version:0, updated_at:'2026-12-28T06:00:00Z'};
                         data = {id:'9901', lock_version:0};
                     } else if (path === '/api/v1/agents') data = {items:agentDraft ? [agentDraft] : [], total:agentDraft ? 1 : 0,sandbox_enabled:agentSandboxEnabled};
+                    else if(path==='/api/v1/agents/catalog') data={items:[{id:'9910',agent_id:'9901',name:'菜单拆分Agent',version_no:1,release:0,published_version_id:'0',created_at:'2026-12-28T06:00:00Z',evaluation_status:2,report_id:'9960',evaluated_at:'2026-12-28T06:00:00Z',valid_until:'2027-12-28T06:00:00Z',results:{cases:[{name:'正常回答',passed:true}]}}],total:1};
+                    else if(path==='/api/v1/agents/chat-options') data={items:[{id:'9901',code:'demo',name:'履约专员',mode:'single',version_no:1}],total:1};
+                    else if(path==='/api/v1/agents/tasks') data={items:agentFormalRun?[{...agentFormalRun,version_no:1,agent_name:'正式合成Agent',initiator:'本人',costs:[]}]:[],total:agentFormalRun?1:0};
                     else if(path==='/api/v1/agents/workflow-debug') data={trace:body.workflow.nodes.map(n=>({id:n.id,active:true,input:body.question,output:'合成输出'}))};
                     else if(path==='/api/v1/agents/preview') data={steps:['输入','库存专员','汇总回答']};
                     else if(path==='/api/v1/agents/options') data={members:[{id:'9950',model_id:'42',name:'库存专员',specialty:'检查库存',version:1}],models:[{id:'42',name:'合成模型'}],
@@ -497,6 +507,7 @@ before(async () => {
                     else if(path==='/api/v1/agents/9901/publish'){agentDraft.published_version_id=body.version_id;agentDraft.status=1;agentDraft.lock_version++;data={id:'9901'};}
                     else if(path==='/api/v1/agents/9901/versions') data={items:[{id:'9910',version_no:1},{id:'9911',version_no:2}],total:2};
                     else if(path.startsWith('/api/v1/agents/9901/versions/')) data={artifact:{instructions:path.endsWith('9910')?'旧版说明':'新版说明'}};
+                    else if(path==='/api/v1/agents/9901/runs'&&request.method==='POST'){status=201;data={id:'9930'};}
                     else if(path==='/api/v1/agents/9901/runs') data={items:agentFormalRun?[agentFormalRun]:[],total:agentFormalRun?1:0};
                     else if(path==='/api/v1/agents/9901/runs/9930') data=agentFormalRun;
                     else if(path==='/api/v1/agents/9901/runs/9930/reconcile') {
@@ -634,6 +645,8 @@ before(async () => {
                     else if (path === '/api/v1/mcp/audits') data = { items: [{ id: '613', action: 'tool:publish', target_id: '611', request_id: 'fixture-audit', details: {}, created_at: '2026-12-23T00:00:00Z' }], total: 1, page: 1 };
                     else { unknownRequests.push(path); status = 404; data = {}; }
                 }
+                else if (path === '/api/v1/chat/route') data = { mode:'chat' };
+                else if (path === '/api/v1/chat/knowledge-bases') data = {configured:false, items:[]};
                 else if (path === '/api/v1/chat/models') data = { items: [{ code: 'fixture-chat', name: '隔离模型', actual_model: 'fixture', max_tokens: 16, currency: 'CNY' }] };
                 else if (path === '/api/v1/chat/conversations' && request.method === 'POST') {
                     chatConversation = { id: '901', title: body.title, version: 0, active_run_id: null, updated_at: '2026-12-23T00:00:00Z', has_more: false, messages: [] };
@@ -1366,10 +1379,12 @@ test('Chat creates directly, sends with Enter, escapes HTML and refreshes withou
     menus.push({ id: '105', parent_id: '10', path: '/chat', name: 'Chat 对话', kind: 2, icon: 'menu', visible: 1, status: 1 });
     chatRequests.length = 0;
     await navigate('/chat', '今天有什么可以帮你');
-    await click('新增', 'document.querySelector(".chat-history")');
+    await click('新对话', 'document.querySelector(".chat-stage-title")');
     await waitFor("location.pathname === '/chat/901' && !!document.querySelector('.chat-composer textarea')");
     assert.equal(await evaluate("!!document.querySelector('dialog[open]')"), false);
     await waitFor("document.querySelector('#chat-model')?.value === 'fixture-chat'");
+    assert.equal(await evaluate("document.querySelector('#chat-mode').innerText.trim()"), '普通对话');
+    assert.equal(await evaluate("document.querySelector('#chat-model option').textContent"), '隔离模型');
     await fill('.chat-composer textarea', '合成问题');
     for (const options of ["shiftKey: true", "isComposing: true"]) {
         await evaluate(`document.querySelector('.chat-composer textarea').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ${options}, bubbles: true }))`);
@@ -1379,6 +1394,15 @@ test('Chat creates directly, sends with Enter, escapes HTML and refreshes withou
     await waitFor("document.querySelector('.chat-messages')?.innerText.includes('合成回答') && !document.querySelector('[aria-label=发送消息][aria-busy=true]')");
     assert.equal(chatRequests.filter(item => item.path.endsWith('/runs')).length, 1);
     assert.equal(await evaluate("window.fixtureInjected === true || !!document.querySelector('.chat-markdown script')"), false);
+    // 从首页进入会话后立即打开详情，不能依赖刷新来重新绑定路由。
+    const conversationUrl = await evaluate('location.href');
+    for (const action of ['调用链路', '用量详情']) {
+        await click(action);
+        await waitFor("!!document.querySelector('dialog[open] button[aria-label=关闭弹窗]:enabled')");
+        assert.equal(await evaluate('location.href'), conversationUrl);
+        await closeChatDetails();
+        assert.equal(await evaluate('location.href'), conversationUrl);
+    }
     const previousLoad = await evaluate('performance.timeOrigin');
     await command('Page.reload');
     await waitFor(`performance.timeOrigin !== ${previousLoad} && document.querySelector('.chat-messages')?.innerText.includes('合成回答')`);
@@ -1404,7 +1428,7 @@ test('Chat question and answer show separate exact timestamps and a compact actu
     await evaluate('document.querySelector(".chat-trace-details summary").click()');
     assert.equal(await evaluate('document.querySelector(".chat-trace-details").open'), true);
     assert.equal(chatRequests.filter(item => item.path.endsWith('/runs')).length, before);
-    await returnFromDetail();
+    await closeChatDetails();
 });
 
 test('Chat uncertain retry preserves the request key and regeneration makes a distinct request', async () => {
@@ -1442,14 +1466,14 @@ test('Chat restores backup identity and displays pending primary separately from
     await navigate('/chat/901', '已切换备用');
     assert.equal(await evaluate("document.querySelector('.chat-assistant-heading:last-of-type')?.innerText.includes('backup-model') || document.querySelector('.chat-messages').innerText.includes('backup-model')"), true);
     await evaluate("[...document.querySelectorAll('button')].filter(button => button.textContent.trim() === '用量详情').at(-1).click()");
-    await waitFor("document.querySelector('.editor-page')?.innerText.includes('备用尝试')");
-    const text = await evaluate("document.querySelector('.editor-page').innerText");
+    await waitFor("document.querySelector('dialog[open]')?.innerText.includes('备用尝试')");
+    const text = await evaluate("document.querySelector('dialog[open]').innerText");
     for (const expected of ['主尝试：deepseek / primary-model', '备用尝试：qwen / backup-model', '费用待核对，保留预占 0.20 CNY', '估算成本：0.10 CNY', 'model_timeout', primary.id, backup.id]) {
         assert.ok(text.includes(expected), `Missing usage detail: ${expected}`);
     }
     assert.equal(await evaluate("document.querySelector('[title=backup-vendor]')?.textContent.includes('backup-attempt')"), true);
     assert.equal(chatRequests.filter(item => item.path.endsWith('/runs')).length, before);
-    await returnFromDetail();
+    await closeChatDetails();
 });
 
 test('Chat smooths streamed text without splitting emoji and restores history immediately', async () => {
@@ -1729,6 +1753,7 @@ test('Skill acceptance: tool search and pagination retain selections without sub
     await click('保存草稿', 'document.querySelector(".editor-page")');
     await waitFor("!document.querySelector('.editor-page')");
     assert.deepEqual(skillDraft.tools, ['query_0', 'query_44']);
+    await waitFor("document.querySelector('tbody')?.innerText.includes('验收查询修改')");
     await click('验收查询修改', 'document.querySelector("tbody")');
     await waitFor("document.querySelector('.skill-linked-tools')?.innerText.includes('合成工具44')");
     assert.deepEqual(await evaluate("[...document.querySelectorAll('.skill-linked-tools span')].map(el=>el.textContent)"), ['合成工具0','合成工具44']);
@@ -1748,12 +1773,20 @@ test('Skill acceptance: employee published view and Chat composer preserve versi
     await returnFromDetail();
     user.admin = true;user.permissions=management;
     await navigate('/chat', '今天有什么可以帮你');
-    await click('新增', 'document.querySelector(".chat-history")');
-    await waitFor("location.pathname === '/chat/901' && document.querySelector('#chat-content:not([disabled])') && document.querySelector('#chat-model')?.value === 'fixture-chat'");
-    await waitFor("!!document.querySelector('#chat-skill option[value=\"801\"]')");
-    await evaluate("const select = document.querySelector('#chat-skill'); select.value = '801'; select.dispatchEvent(new Event('change', { bubbles: true }));");
-    await waitFor("document.querySelector('#chat-skill')?.value === '801'");
-    const skillSelection = await evaluate("({ title: document.querySelector('#chat-skill').parentElement.title, className: document.querySelector('#chat-skill').parentElement.className })");
+    await waitFor("document.querySelector('#chat-content:not([disabled])') && document.querySelector('#chat-model')?.value === 'fixture-chat'");
+    await evaluate("document.querySelector('#chat-mode').click()");
+    await waitFor("document.querySelectorAll('.chat-mode-list button').length===5");
+    await evaluate("document.querySelectorAll('.chat-mode-list button')[4].click()");
+    await waitFor("document.body.innerText.includes('知识库服务暂未接入')&&document.querySelector('.chat-send').disabled");
+    await evaluate("document.querySelector('#chat-mode').click()");
+    await evaluate("document.querySelectorAll('.chat-mode-list button')[2].click()");
+    await evaluate("document.querySelector('#chat-skill').click()");
+    await waitFor("!!document.querySelector('#chat-skill-search') && !!document.querySelector('.chat-agent-list [role=option]')");
+    await fill('#chat-skill-search','验收');
+    await waitFor("!!document.querySelector('.chat-agent-list [role=option]')");
+    await evaluate("document.querySelector('.chat-agent-list [role=option]').click()");
+    await waitFor("document.querySelector('#chat-skill')?.innerText.includes('验收查询')");
+    const skillSelection = await evaluate("({ title: document.querySelector('#chat-skill').title })");
     assert.ok(skillSelection.title.includes('验收查询 · v1：合成数据查询'), JSON.stringify(skillSelection));
     await fill('#chat-content', '合成Skill问题');
     await command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });

@@ -44,6 +44,50 @@ class ChatTests(IsolatedAsyncioTestCase):
         self.require = mock.start()
         self.addCleanup(mock.stop)
 
+    async def test_modes_use_authorized_choices_and_fail_closed_without_rag(self):
+        options = [dict(mode="agent", name="交班复核")]
+        self.assertEqual(chat.chat_modes.match("请执行交班复核", options), options[0])
+        self.assertEqual(chat.chat_modes.match("退件SOP", options)["mode"], "knowledge")
+        self.assertEqual(chat.chat_modes.match("翻译示例", options)["mode"], "chat")
+        self.assertIsNone(chat.chat_modes.match("查询仓库库存", options))
+        self.assertFalse((await chat.knowledge_bases(self.actor, self.request))["configured"])
+        self.query_results(None, [])
+        with self.assertRaises(chat.AppError):
+            await chat.submit_run(1, self.body(request_mode="knowledge", knowledge_base_id="test"),
+                                  self.actor, self.db, self.request)
+        self.tasks.start_soon.assert_not_called()
+
+    async def test_knowledge_turn_uses_evidence_and_skips_tool_discovery(self):
+        self.query_results(None, [])
+        with patch.object(chat.chat_modes, "retrieve", new=AsyncMock(return_value=[dict(source="SOP",text="证据")])):
+            await chat.submit_run(1, self.body(request_mode="knowledge", knowledge_base_id="test"),
+                                  self.actor, self.db, self.request)
+        args = self.tasks.start_soon.call_args.args
+        self.assertTrue(args[-1])
+        self.assertIn("证据", args[-3].messages[0].content)
+
+    async def test_rag_authorized_sources_and_empty_evidence(self):
+        from blm_ai_platform.platform_gateway import chat_modes
+        self.request.app.state.settings=SimpleNamespace(environment="test", rag_url="https://example.invalid",
+            rag_token=SimpleNamespace(get_secret_value=lambda: "fixture"))
+        with patch.object(chat_modes, "require_capability"), patch.object(chat_modes.httpx, "AsyncClient") as factory:
+            client=factory.return_value.__aenter__.return_value
+            def result(items):
+                response=MagicMock(status_code=200)
+                response.json.return_value=dict(items=items)
+                return response
+            bases=result([dict(id="one",name="资料")])
+            client.post.side_effect=[bases,result([dict(source="来源", text="合成证据")]),bases,result([]),bases]
+            items=await chat_modes.retrieve(self.request,self.actor,"one","合成问题")
+            self.assertEqual(items,[dict(source="来源",text="合成证据")])
+            self.assertEqual(client.post.call_args.kwargs["json"]["user_id"],"201")
+            with self.assertRaises(AppError) as empty:
+                await chat_modes.retrieve(self.request,self.actor,"one","无证据")
+            self.assertEqual(empty.exception.code,"rag_empty")
+            with self.assertRaises(AppError) as forbidden:
+                await chat_modes.retrieve(self.request,self.actor,"other","问题")
+            self.assertEqual(forbidden.exception.code,"rag_denied")
+
     def body(self, **changes):
         return chat.RunInput.model_validate(dict(request_key=str(uuid4()), model="fixture", content="question", max_tokens=16, **changes))
 
@@ -55,7 +99,7 @@ class ChatTests(IsolatedAsyncioTestCase):
 
     async def test_exact_retry_returns_existing_run_without_scheduling_or_writing(self):
         body = self.body()
-        digest = hashlib.sha256(json.dumps(body.model_dump(mode="json", exclude={"skill_id"}), sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        digest = hashlib.sha256(json.dumps(body.model_dump(mode="json", exclude={"skill_id","request_mode","routing_attempt","parent_run_id","knowledge_base_id"}), sort_keys=True, ensure_ascii=False).encode()).hexdigest()
         self.query_results(dict(id=2, conversation_id=1, payload_digest=digest, is_deleted=0))
         self.current["active_run_id"] = 2
         result = await chat.submit_run(1, body, self.actor, self.db, self.request)
@@ -83,7 +127,7 @@ class ChatTests(IsolatedAsyncioTestCase):
         self.query_results(messages=[dict(role=2, content="old answer"), dict(role=1, content="old question")])
         self.tasks.start_soon.side_effect = lambda *args: self.assertEqual(self.db.commit.await_count, 1)
         await chat.submit_run(1, self.body(), self.actor, self.db, self.request)
-        completion = self.tasks.start_soon.call_args.args[-2]
+        completion = self.tasks.start_soon.call_args.args[-3]
         self.assertEqual([item.content for item in completion.messages], ["old question", "old answer", "question"])
         self.assertTrue(completion.stream)
 
@@ -92,7 +136,7 @@ class ChatTests(IsolatedAsyncioTestCase):
         self.query_results(messages=[dict(id=11, sequence=2, role=2, content="old answer"),
                                      dict(id=10, sequence=1, role=1, content="question")])
         await chat.submit_run(1, body, self.actor, self.db, self.request)
-        completion = self.tasks.start_soon.call_args.args[-2]
+        completion = self.tasks.start_soon.call_args.args[-3]
         self.assertEqual([item.content for item in completion.messages], ["question"])
         updates = [call.args[0].compile().params for call in self.db.execute.call_args_list if call.args[0].is_update]
         self.assertEqual(updates[0]["in_context"], 0)
@@ -107,7 +151,7 @@ class ChatTests(IsolatedAsyncioTestCase):
         inserts = [call.args[0].compile().params for call in self.db.execute.call_args_list if call.args[0].is_insert]
         saved = next(item for item in inserts if "skill_snapshot" in item)
         self.assertEqual((saved["skill_id"], saved["skill_version_id"], saved["skill_snapshot"]), (11, 12, snapshot))
-        self.assertEqual(self.tasks.start_soon.call_args.args[-1], snapshot)
+        self.assertEqual(self.tasks.start_soon.call_args.args[-2], snapshot)
 
     async def test_unavailable_skill_never_persists_or_schedules_a_run(self):
         self.query_results()
@@ -156,7 +200,7 @@ class ChatTests(IsolatedAsyncioTestCase):
         self.assertNotIn("reserved_amount", updates[1].compile().params)
 
     async def test_worker_success_failure_and_pre_dispatch_stop(self):
-        for mode, expected in (("success", 3), ("incomplete", 4), ("stop", 5), ("stop_during_stream", 5), ("settlement_failure", 4)):
+        for mode, expected in (("success", 3), ("knowledge", 3), ("incomplete", 4), ("stop", 5), ("stop_during_stream", 5), ("settlement_failure", 4)):
             with self.subTest(mode=mode), ExitStack() as stack:
                 self.db.execute.reset_mock()
                 self.db.scalar.side_effect = [0, 0, 1] if mode == "stop_during_stream" else None
@@ -178,13 +222,16 @@ class ChatTests(IsolatedAsyncioTestCase):
                     side_effect=AppError(409, "reservation_inconsistent", "fixture") if mode == "settlement_failure" else None)))
                 failure = stack.enter_context(patch.object(chat, "record_invocation_failure", new=AsyncMock()))
                 body = CompletionInput(model="fixture", messages=[dict(role="user", content="question")], max_tokens=16, stream=True)
-                await chat.execute_run(self.request, self.actor, 2, 1, 4, body)
+                self.request.app.state.internal_client.business_mcp.reset_mock()
+                await chat.execute_run(self.request, self.actor, 2, 1, 4, body, knowledge=mode=="knowledge")
+                if mode=="knowledge":
+                    self.request.app.state.internal_client.business_mcp.assert_not_awaited()
                 updates = [call.args[0].compile().params for call in self.db.execute.call_args_list if call.args[0].is_update]
                 self.assertEqual(updates[-2]["status"], expected)
                 self.assertEqual(updates[-3]["in_context"], 1 if mode == "success" else 0)
                 self.assertEqual(updates[-1]["active_run_id"], 0)
                 self.assertEqual(reserve.await_count, 0 if mode == "stop" else 1)
-                self.assertEqual(settle.await_count, 1 if mode in {"success", "settlement_failure"} else 0)
+                self.assertEqual(settle.await_count, 1 if mode in {"success", "knowledge", "settlement_failure"} else 0)
                 self.assertEqual(failure.await_count, 1 if mode in {"incomplete", "settlement_failure", "stop_during_stream"} else 0)
 
     async def fallback_run(self, *, code="model_server_error", partial=False, backup_error=False,

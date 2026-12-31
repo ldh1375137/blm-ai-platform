@@ -14,7 +14,8 @@ from blm_ai_platform.platform_gateway.admin import require_browser_principal
 from blm_ai_platform.platform_gateway.agent_delivery_models import operation
 from blm_ai_platform.platform_gateway.agent_runtime_models import agent_event, agent_run
 from blm_ai_platform.platform_gateway.agent_schemas import AgentSchema
-from blm_ai_platform.platform_gateway.agents import definition, enabled
+from blm_ai_platform.platform_gateway.agent_models import agent, agent_version
+from blm_ai_platform.platform_gateway.agents import definition, enabled, visible_ids
 from blm_ai_platform.platform_gateway.invocation_models import usage_attempt
 from blm_ai_platform.shared.db.schema import BUSINESS_TOOL_CONFIG_REVISIONS
 from blm_ai_platform.shared.authorization import require_capability, require_resource
@@ -34,6 +35,10 @@ STATES = {1: "queued", 2: "running", 3: "succeeded", 4: "failed", 5: "cancelled"
 class TaskInput(AgentSchema):
     request_key: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
     request: str = Field(min_length=1, max_length=8000)
+    version_no: int | None = Field(default=None, ge=1)
+    request_mode: str = Field(default="agent", pattern="^(auto|agent)$")
+    parent_run_id: str = Field(default="", pattern=r"^(?:[1-9][0-9]{0,18})?$")
+    routing_attempt: str = Field(default="", pattern=r"^(?:[1-9][0-9]{0,18})?$")
     conversation_id: str = Field(default="0", pattern=r"^(0|[1-9][0-9]{0,18})$")
 
     @model_validator(mode="after")
@@ -65,6 +70,9 @@ def summary(row):
     return dict(id=str(row["id"]), agent_id=str(row["agent_id"]), version_id=str(row["agent_version_id"]),
         status=STATES[row["status"]], error_code=row["error_code"], cancel_requested=bool(row["cancel_requested"]),
         created_at=iso_date(row["create_date"]), deadline_at=iso_date(row["deadline_at"]),
+        conversation_id=str(row.get("conversation_id") or 0),
+        parent_run_id=(row["input"] or {}).get("parent_run_id", ""),
+        request_mode=(row["input"] or {}).get("request_mode", "agent"),
         event_sequence=row["event_sequence"], trace_id=row["trace_id"], source=row["source"])
 
 
@@ -73,8 +81,17 @@ async def submit(agent_id: PathId, body: TaskInput, actor: Employee, db: Databas
     row = await access(request, db, actor, agent_id, execute=True)
     previous = (await db.execute(sa.select(agent_run).where(common_filter(agent_run),
         agent_run.c.initiator_user_id == int(actor.id), agent_run.c.request_key == body.request_key))).mappings().one_or_none()
+    if body.parent_run_id and body.conversation_id == "0":
+        raise AppError(422, "missing_conversation", "追问需要会话")
+    payload = dict(request=body.request)
+    if body.parent_run_id:
+        payload["parent_run_id"] = body.parent_run_id
+    if body.request_mode == "auto":
+        payload["request_mode"] = "auto"
+    if body.routing_attempt:
+        payload["routing_attempt"] = body.routing_attempt
     if previous:
-        if (previous["agent_id"] != agent_id or previous["run_mode"] != 1 or previous["input"] != dict(request=body.request)
+        if (previous["agent_id"] != agent_id or previous["run_mode"] != 1 or {k:v for k,v in previous["input"].items() if k != "context_sequence"} != payload
             or previous["conversation_id"] != int(body.conversation_id)):
             raise AppError(409, "agent_request_key_conflict", "请求号已绑定不同任务参数")
         return dict(id=str(previous["id"]), replayed=True)
@@ -82,23 +99,75 @@ async def submit(agent_id: PathId, body: TaskInput, actor: Employee, db: Databas
         raise AppError(409, "agent_not_published", "正式任务只能使用当前已发布版本")
     from blm_ai_platform.platform_gateway.agent_coordination import resolve_members
     from blm_ai_platform.platform_gateway.agent_models import agent_version
-    artifact = await db.scalar(sa.select(agent_version.c.artifact).where(common_filter(agent_version),
-        agent_version.c.id == row["published_version_id"], agent_version.c.agent_id == agent_id))
+    artifact, number = (await db.execute(sa.select(agent_version.c.artifact, agent_version.c.version_no)
+        .where(common_filter(agent_version), agent_version.c.id == row["published_version_id"],
+               agent_version.c.agent_id == agent_id))).one()
+    if body.version_no and body.version_no != number:
+        raise AppError(409, "agent_version_changed", "Agent 版本已切换，请重新选择")
     if artifact:
         from blm_ai_platform.platform_gateway.agent_policy import workflow_models
-        for product_id in workflow_models(artifact):
+        from .access_models import model_product
+        for product_id, route_id in workflow_models(artifact).items():
             require_resource(actor, "model", product_id, "invoke")
+            if body.conversation_id != "0" and not await db.scalar(sa.select(model_product.c.id).where(
+                    common_filter(model_product), model_product.c.id == int(product_id), model_product.c.status == 1,
+                    model_product.c.published_route_id == int(route_id))):
+                raise AppError(409, "agent_model_changed", "模型路由已变化，请先重新评测并发布 Agent")
         await resolve_members(db, actor, artifact.get("coordination", {}).get("nodes"))
     if body.conversation_id != "0":
         from blm_ai_platform.platform_gateway.chat import require_conversation
-        await require_conversation(db, actor, int(body.conversation_id))
+        chat = await require_conversation(db, actor, int(body.conversation_id))
+        if body.parent_run_id:
+            from .chat_modes import prior_task
+            await prior_task(db, actor, chat["id"], body.parent_run_id, agent_id, row["published_version_id"])
+        elif chat["next_sequence"] > 1:
+            payload["context_sequence"] = chat["next_sequence"]
     context = get_request_context(request)
     await db.rollback()
     return await RunStore(request.app.state.storage.session_factory, run_mode=1).submit_sandbox(
         agent_id=agent_id, version_id=row["published_version_id"], initiator_user_id=int(actor.id),
         department_id=int(actor.department_id), request_key=body.request_key, request=body.request,
         _formal=True, trace_id=context.trace_id, request_id=context.request_id,
-        conversation_id=int(body.conversation_id))
+        conversation_id=int(body.conversation_id), chat_input=payload)
+
+
+async def task_page(db, actor, page, name, run_id, status, start, end, agent_id=None):
+    # 与单条任务详情相同，管理员也只能读取本人发起的正式任务。
+    conditions = [common_filter(agent_run), common_filter(agent), common_filter(agent_version),
+        agent_run.c.initiator_user_id == int(actor.id), agent_run.c.run_mode == 1]
+    if not actor.admin:
+        conditions.append(agent_run.c.agent_id.in_(visible_ids(actor)))
+    if agent_id:
+        conditions.append(agent_run.c.agent_id == agent_id)
+    if name:
+        conditions.append(agent.c.name.contains(name, autoescape=True))
+    if run_id:
+        conditions.append(agent_run.c.id == run_id)
+    if status:
+        conditions.append(agent_run.c.status == status)
+    if start:
+        conditions.append(agent_run.c.create_date >= start)
+    if end:
+        conditions.append(agent_run.c.create_date <= end)
+    source = agent_run.join(agent, agent.c.id == agent_run.c.agent_id).join(agent_version,
+        sa.and_(agent_version.c.id == agent_run.c.agent_version_id, agent_version.c.agent_id == agent.c.id))
+    total = await db.scalar(sa.select(sa.func.count()).select_from(source).where(*conditions))
+    rows = (await db.execute(sa.select(agent_run, agent.c.name.label("agent_name"), agent_version.c.version_no)
+        .select_from(source).where(*conditions).order_by(agent_run.c.create_date.desc(), agent_run.c.id.desc())
+        .offset((page - 1) * 10).limit(10))).mappings().all()
+    costs = {}
+    if rows:
+        amounts = await db.execute(sa.select(operation.c.run_id, usage_attempt.c.currency,
+            sa.func.sum(usage_attempt.c.cost_amount), sa.func.sum(sa.case((usage_attempt.c.status == 1, 1), else_=0)))
+            .join_from(operation, usage_attempt, usage_attempt.c.id == operation.c.attempt_id)
+            .where(common_filter(operation), common_filter(usage_attempt), operation.c.run_id.in_([r["id"] for r in rows]))
+            .group_by(operation.c.run_id, usage_attempt.c.currency))
+        for ident, currency, amount, pending in amounts:
+            costs.setdefault(ident, []).append(dict(currency=currency, amount=str(amount or 0), pending=bool(pending)))
+    return dict(total=total, page=page, items=[dict(**summary(row), agent_name=row["agent_name"], request=(row["input"] or {}).get("request", "")[:120],
+        version_no=row["version_no"], initiator=actor.display_name, costs=costs.get(row["id"], []),
+        duration_seconds=max(0, int((row["modify_date"] - row["create_date"]).total_seconds()))
+            if row["status"] in (3, 4, 5) else None) for row in rows])
 
 
 @router.get("", summary="本人正式任务分页；不因管理员身份扩大范围")
@@ -129,7 +198,13 @@ async def conversation_tasks(conversation_id: PathId, actor: Employee, db: Datab
     total = await db.scalar(sa.select(sa.func.count()).select_from(agent_run).where(conditions))
     rows = (await db.execute(sa.select(agent_run).where(conditions).order_by(agent_run.c.create_date.desc(),
         agent_run.c.id.desc()).offset((page - 1) * 10).limit(10))).mappings().all()
-    return dict(items=[await snapshot(db, actor, row["agent_id"], row["id"]) for row in rows], total=total)
+    names = {}
+    if rows:
+        versions = await db.execute(sa.select(agent_version.c.id, agent_version.c.version_no, agent_version.c.artifact["name"].as_string())
+            .where(common_filter(agent_version), agent_version.c.id.in_([row["agent_version_id"] for row in rows])))
+        names = {ident: dict(agent_name=name, version_no=number) for ident, number, name in versions}
+    return dict(items=[dict(**await snapshot(db, actor, row["agent_id"], row["id"]),
+        **names.get(row["agent_version_id"], {})) for row in rows], total=total)
 
 
 async def snapshot(db, actor, agent_id, run_id):

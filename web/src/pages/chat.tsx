@@ -4,19 +4,28 @@ import { dictionaryLabel } from '../lib/dictionaries';
 import { formatMoney } from '../lib/money';
 import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import { RouterLink, useRoute, useRouter } from 'vue-router';
-import { Plus, ArrowUp, ChevronDown, Settings2, Square, Pencil, Trash2, RotateCcw, PanelLeft, MessageSquare, Copy, Check, X, Sparkles, ArrowDown, Plug, Search, Atom } from '@lucide/vue';
+import { Plus, Bot, Sparkles, BookOpen, WandSparkles, ArrowUp, ChevronDown, Square, Pencil, Trash2, RotateCcw, History, MessageSquare, Copy, Check, ArrowDown, Plug, Search, Atom } from '@lucide/vue';
 
-import { Badge, Button, ErrorNotice, Field, Modal } from '../components/ui';
-import { AccessPagination, PAGE_SIZE, shanghaiTime } from '../components/model-access';
+import { Badge, Button, ErrorNotice, Field, Modal, SelectValue } from '../components/ui';
+import { AccessPagination, shanghaiTime } from '../components/model-access';
 import { api, ApiError } from '../lib/api';
-import type { ChatConversation, ChatDetail, ChatMessage, ChatModel, ChatRun, ChatRunInput, Paged, SkillVersion } from '../lib/api';
+import type { ChatMode, ChatConversation, ChatDetail, ChatMessage, ChatModel, ChatRun, ChatRunInput, Paged, SkillVersion } from '../lib/api';
 import { requestKey } from '../lib/request-key';
 import { useAuth } from '../auth';
 import MarkdownIt from 'markdown-it';
 import { AgentChatEntry } from './agent-chat-entry';
-import { AgentChatCards } from './agent-chat-cards';
-import { can } from '../lib/api';
+import { useAgentCards,type TaskCard } from './agent-chat-cards';
+import { useChatAgent,type AgentOption } from './chat-agent-picker';
+import { agentSave,agentRead,can } from '../lib/api';
 
+const modeLabels = {
+    auto:{name:'智能模式',icon:WandSparkles,hint:'自动匹配能力，Agent 执行前确认'},
+    chat:{name:'普通对话',icon:MessageSquare,hint:'通用问答、翻译与内容生成'},
+    skill:{name:'Skill 模式',icon:Sparkles,hint:'按指定技能的规则处理问题'},
+    agent:{name:'Agent 模式',icon:Bot,hint:'分步执行任务，支持继续追问'},
+    knowledge:{name:'知识库模式',icon:BookOpen,hint:'依据授权资料回答并标注来源'},
+};
+const modeKeys=Object.keys(modeLabels) as ChatMode[];
 const markdown = new MarkdownIt({ html: false, breaks: true, linkify: true });
 // 仅允许正文中的换行标签，代码块和其他原始HTML仍按文本显示
 markdown.renderer.rules.text = (tokens, index) => markdown.utils.escapeHtml(tokens[index].content)
@@ -66,9 +75,8 @@ export const ChatPage = defineComponent(() => {
     const page = ref(1); const history = ref<Paged<ChatConversation> | null>(null);
     const detail = ref<ChatDetail | null>(null); const models = ref<ChatModel[]>([]);
     const model = ref(''); const draft = ref('');
-    const skills = ref<SkillVersion[]>([]), skillId = ref(''), skillPage = ref(0), skillTotal = ref(0);
-    const skillLoading = ref(false), skillError = shallowRef<unknown>(null);
-    const selectedSkill = computed(() => skills.value.find(item => item.id === skillId.value));
+    const skillId = ref(''), selectedSkill = ref<SkillVersion>();
+    const skillError = shallowRef<unknown>(null);
     const selectedModel = computed(() => models.value.find(item => item.code === model.value));
     const snapshot = ref<ChatRun | null>(null); const usageDetail = ref<ChatRun | null>(null);
     const activeRun = computed(() => {
@@ -86,6 +94,134 @@ export const ChatPage = defineComponent(() => {
     const historyOpen = ref(false);
     const agentTasksOpen = ref(false), agentTasksBusy = ref(false);
     const agentCardRevision=ref(0),agentCardTarget=ref<{agentId:string;runId:string}|null>(null);
+    const cards=useAgentCards(selectedId,agentCardRevision,messagesBox);
+    const timeline=computed(()=>[...(detail.value?.messages??[]),...cards.items.value.slice().reverse()]
+        .sort((a,b)=>Date.parse(a.created_at||'')-Date.parse(b.created_at||'')));
+    const canUseAgent=computed(()=>can(auth.user,'agent:read')&&can(auth.user,'agent:run'));
+    const mode = ref<ChatMode>('chat');
+    const historyQuery=ref(''), historyMode=ref('');
+    const bases=ref<{id:string;name:string}[]>([]), base=ref(''), knowledgeNotice=ref('');
+    const parent=ref(''), routing=ref(false);
+    const proposal=ref<{agent:AgentOption;attempt:string;parent:string}>();
+    const lastTask=computed(()=>cards.items.value[0]);
+    const agentBusy=computed(()=>cards.items.value.some(task=>['queued','running'].includes(task.status)));
+    const agentRetry=ref<{conversation:string;agent:AgentOption;request:string;key:string;parent:string;mode:ChatMode;attempt:string}>();
+    const agentLocked=computed(()=>routing.value||agentBusy.value||modalBusy.value||loading.value||!!activeRun.value||pending.value||!!uncertain.value||!!agentRetry.value);
+    const picker=useChatAgent(draft,canUseAgent,agentLocked,skillId,selectedSkill,selectSkill,changeMode);
+    const chosen=picker.selected;
+    const modeOpen=ref(false);
+    const unavailable=computed(()=>mode.value==='agent'?!chosen.value:!selectedModel.value ||
+        (mode.value==='skill'&&!selectedSkill.value)||(mode.value==='knowledge'&&!base.value));
+    function changeMode(next:ChatMode){
+        modeOpen.value=false;
+        picker.reset();
+        parent.value='';
+        void selectSkill('');
+        mode.value=next;
+        if(next==='knowledge')void readBases();
+    }
+    async function readBases(saved=''){
+        const id=selectedId.value;
+        bases.value=[];base.value='';knowledgeNotice.value='正在读取知识库…';
+        try{
+            const result=await api.knowledgeBases(detailController?.signal);
+            if(!alive||id!==selectedId.value||mode.value!=='knowledge')return;
+            bases.value=result.items;
+            base.value=result.items.find(item=>item.id===saved)?.id??'';
+            knowledgeNotice.value=!result.configured?'知识库服务暂未接入':!result.items.length?'暂无已授权的知识库':'';
+            if(saved&&!base.value)notifyError('原知识库已不可用，请重新选择');
+        }catch(e){if(id===selectedId.value&&alive){knowledgeNotice.value='无法读取知识库';error.value=e;}}
+    }
+    function modeSelector(){
+        const Icon=modeLabels[mode.value].icon;
+        return <div class="chat-mode" onKeydown={e=>{if(e.key==='Escape')modeOpen.value=false;}}
+            onFocusout={e=>{if(!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node|null))modeOpen.value=false;}}>
+            <button type="button" id="chat-mode" class="chat-selector" disabled={agentLocked.value} aria-expanded={modeOpen.value}
+                onClick={()=>{picker.close();modeOpen.value=!modeOpen.value;}}>
+                <Icon size={16}/>{modeLabels[mode.value].name}<ChevronDown size={14}/>
+            </button>
+            {modeOpen.value&&<div class="chat-mode-list" aria-label="对话模式">
+                {modeKeys.map(key=>{
+                    const {name,icon:SymbolIcon,hint}=modeLabels[key];
+                    return <button type="button" key={key} aria-pressed={mode.value===key}
+                        disabled={key==='agent'&&!canUseAgent.value||key==='skill'&&!can(auth.user,'skill:read')}
+                        onClick={()=>changeMode(key)}>
+                        <SymbolIcon size={18}/><span>{name}<small>{hint}</small></span>{mode.value===key&&<Check size={16}/>}
+                    </button>;
+                })}
+            </div>}
+        </div>;
+    }
+    function taskOption(task:TaskCard):AgentOption{
+        return {id:task.agent_id,name:task.agent_name||'Agent',version_no:task.version_no||1,description:'',code:'',mode:'single'};
+    }
+    function renderTask(task:TaskCard){
+        return cards.card(task,task.answer?<StreamingAnswer content={task.answer} streaming={false}/>:null,
+            ()=>void chatPage.detail(task.id,task.agent_id,'task'),()=>{
+                changeMode('agent');chosen.value=taskOption(task);parent.value=task.id;
+                void nextTick(()=>document.querySelector<HTMLTextAreaElement>('#chat-content')?.focus());
+            },agentLocked.value,()=>void copyMessage(task.id,task.answer));
+    }
+    async function autoRoute(){
+        const conversation=selectedId.value;
+        routing.value=true;error.value=null;
+        try{
+            const task=lastTask.value;
+            if(task?.status==='succeeded'&&timeline.value.at(-1)?.id===task.id&&/^(继续|接着|上次|刚才|那|再|剩下|其中|基于|根据上|为什么)/.test(draft.value.trim())){
+                proposal.value={agent:taskOption(task),attempt:'',parent:task.id};return;
+            }
+            const choice=await api.chatRoute(draft.value,model.value,requestKey(),detailController?.signal);
+            if(!alive||selectedId.value!==conversation)return;
+            if(choice.cost)notifySuccess('意图识别费用 '+choice.cost+' '+choice.currency);
+            if(choice.mode==='clarify'){notifyError('请补充查询对象和目标，或手动指定 Skill / Agent');return;}
+            if(choice.mode==='knowledge'){changeMode('knowledge');return;}
+            if(choice.mode==='agent'&&choice.id&&choice.name){
+                proposal.value={agent:{id:choice.id,name:choice.name,version_no:choice.version_no||1,code:'',description:'',mode:'single'},
+                    attempt:choice.routing_attempt||'',parent:''};return;
+            }
+            if(choice.mode==='skill'&&!choice.id){notifyError('未能匹配 Skill');return;}
+            await send(false,false,choice.id||'',choice.routing_attempt);
+        }catch(e){if(alive&&selectedId.value===conversation)error.value=e;}
+        finally{routing.value=false;}
+    }
+    async function dispatchAgent(retry=false,agent=chosen.value,attemptId='',parentId=parent.value){
+        if(!selectedId.value||pending.value||activeRun.value||!canUseAgent.value||uncertain.value)return;
+        const attempt=retry?agentRetry.value:agent&&{
+            conversation:selectedId.value,agent,request:draft.value.trim(),key:requestKey(),
+            parent:parentId,mode:mode.value,attempt:attemptId
+        };
+        if(!attempt||attempt.conversation!==selectedId.value||(!retry&&agentRetry.value))return;
+        if(!attempt.request||attempt.request.length>8000){notifyError('请填写 1 至 8000 字的任务要求');return;}
+        picker.close();pending.value=true;error.value=null;
+        try{
+            await agentSave('/'+attempt.agent.id+'/runs',{version_no:attempt.agent.version_no,request:attempt.request,request_key:attempt.key,conversation_id:attempt.conversation,
+                parent_run_id:attempt.parent,request_mode:attempt.mode,routing_attempt:attempt.attempt});
+            if(!alive)return;
+            agentRetry.value=undefined;
+            if(selectedId.value===attempt.conversation){draft.value='';parent.value='';agentCardRevision.value++;
+                void loadDetail(attempt.conversation,detailController?.signal).catch(e=>{if(selectedId.value===attempt.conversation)error.value=e;});}
+            notifySuccess('Agent 任务已提交');
+        }catch(failure){
+            if(!alive)return;
+            if(!(failure instanceof ApiError)||failure.status===0||failure.status>=500)agentRetry.value=attempt;
+            else agentRetry.value=undefined;
+            if(selectedId.value===attempt.conversation)error.value=failure;
+        }finally{if(alive)pending.value=false;}
+    }
+    let firstSendId = '';
+    function submitMessage(){
+        if(agentLocked.value||picker.unresolved())return;
+        if(unavailable.value){notifyError('请先选择当前模式需要的能力');return;}
+        picker.close();
+        if (!selectedId.value) { void createConversation(true); return; }
+        if(mode.value==='auto')void autoRoute();
+        else if(mode.value==='agent'){
+            const last=lastTask.value;
+            const previous=last?.status==='succeeded'&&last.agent_id===chosen.value?.id&&timeline.value.at(-1)?.id===last.id?last.id:'';
+            void dispatchAgent(false,chosen.value,'',parent.value||previous);
+        }
+        else void send();
+    }
     const copiedId = ref('');
     const feedbackBusy = ref(false);
     const deleteTarget = ref<ChatConversation | null>(null);
@@ -95,37 +231,27 @@ export const ChatPage = defineComponent(() => {
     let skillController: AbortController | null = null;
 
     async function selectSkill(id: string) {
-        skillController?.abort(); skillId.value = id; skillError.value = null;
+        if (id && selectedSkill.value?.id === id) return;
+        skillController?.abort(); selectedSkill.value = undefined; skillId.value = id; skillError.value = null;
         if (!id) return;
         const controller = new AbortController(); skillController = controller;
         try {
             const item = await api.availableSkill(id, controller.signal);
-            if (!controller.signal.aborted) skills.value = [...skills.value.filter(entry => entry.id !== id), item];
+            if (!controller.signal.aborted) selectedSkill.value = item;
         } catch (failure) {
             if (!controller.signal.aborted) {
-                skills.value = skills.value.filter(item => item.id !== id); skillError.value = failure;
+                skillError.value = failure;
             }
         }
     }
-    async function loadSkills(target: number) {
-        if (skillLoading.value) return;
-        skillLoading.value = true; skillError.value = null;
-        try {
-            const data = await api.availableSkills(target, modelController.signal);
-            if (!modelController.signal.aborted) {
-                const selected = selectedSkill.value;
-                skills.value = selected && !data.items.some(item => item.id === selected.id) ? [selected, ...data.items] : data.items;
-                skillPage.value = data.page; skillTotal.value = data.total;
-            }
-        } catch (failure) { if (!modelController.signal.aborted) skillError.value = failure; }
-        finally { if (alive) skillLoading.value = false; }
-    }
-    watch(() => route.query.skill, id => { void selectSkill(typeof id === 'string' ? id : ''); }, { immediate: true });
+    watch(() => route.query.skill, id => {
+        if(typeof id==='string'){mode.value='skill';void selectSkill(id);}
+    }, { immediate: true });
 
     async function loadHistory() {
         listController?.abort(); const controller = new AbortController(); listController = controller;
         listLoading.value = true; listError.value = null;
-        try { const data = await api.chatConversations(page.value, controller.signal); if (!controller.signal.aborted) history.value = data; }
+        try { const data = await api.chatConversations(page.value, controller.signal, historyQuery.value, historyMode.value); if (!controller.signal.aborted) history.value = data; }
         catch (failure) { if (!controller.signal.aborted) listError.value = failure; }
         finally { if (!controller.signal.aborted) listLoading.value = false; }
     }
@@ -148,7 +274,7 @@ export const ChatPage = defineComponent(() => {
         snapshot.value = data;
         if (dialog.value === 'trace' && usageDetail.value?.id === data.id) usageDetail.value = data;
         const item = detail.value?.messages.find(entry => entry.id === data.message_id);
-        if (item) { item.content = data.content; item.status = data.status; item.actual_model = data.actual_model; item.in_context = data.status === 'succeeded'; item.fallback = data.fallback; }
+        if (item) { item.content = data.content; item.status = data.status; item.actual_model = data.actual_model; item.in_context = data.status === 'succeeded' && item.chat_config?.execution_mode !== 'knowledge'; item.fallback = data.fallback; }
         if (follow) void nextTick(() => messagesBox.value?.scrollTo({ top: messagesBox.value.scrollHeight }));
     }
     async function subscribe(id: string, signal?: AbortSignal) {
@@ -180,23 +306,50 @@ export const ChatPage = defineComponent(() => {
     watch(selectedId, (id, _previous, onCleanup) => {
         closeStream(); detailController?.abort();
         const controller = new AbortController(); detailController = controller;
-        detail.value = null; snapshot.value = null; draft.value = ''; error.value = null; dialog.value = null;
+        const firstSend = !!id && firstSendId === id;
+        firstSendId = '';
+        if (!firstSend) {
+            proposal.value=undefined;modeOpen.value=false;parent.value='';
+            picker.reset(); draft.value = '';mode.value=route.query.skill?'skill':'chat';
+            if(!route.query.skill)void selectSkill('');
+        }
+        detail.value = null; snapshot.value = null; error.value = null; dialog.value = null;
         loading.value = !!id;
         if (id) void loadDetail(id, controller.signal, true).then(async data => {
-            const latest = data.messages.at(-1)?.model;
+            if (firstSend && !controller.signal.aborted && !data.active_run_id) {
+                loading.value = false;
+                submitMessage();
+                return;
+            }
+            if(controller.signal.aborted)return;
+            const config=data.chat_config;
+            const latest = config?.model||data.messages.at(-1)?.model;
             if (!controller.signal.aborted && latest && models.value.some(item => item.code === latest)) model.value = latest;
-            if (!controller.signal.aborted && !route.query.skill) void selectSkill(data.messages.at(-1)?.skill?.id ?? '');
+            if(!route.query.skill){
+                const savedSkill=config?.skill_id||data.messages.at(-1)?.skill?.id;
+                mode.value=config?.request_mode??(savedSkill?'skill':'chat');
+                if(mode.value==='skill')void selectSkill(savedSkill||'');
+                if(mode.value==='knowledge')void readBases(config?.knowledge_base_id);
+                if(mode.value==='agent'&&!canUseAgent.value){
+                    mode.value='chat';notifyError('当前没有 Agent 调用权限，请选择其他模式');
+                }
+                if(mode.value==='agent'&&config?.agent_id&&canUseAgent.value){
+                    const result=await agentRead<{items:AgentOption[]}>('/chat-options?name='+encodeURIComponent(config.agent_name||''),controller.signal);
+                    if(controller.signal.aborted)return;
+                    chosen.value=result.items.find(a=>a.id===config.agent_id);
+                    if(!chosen.value)notifyError('原 Agent 已不可用，请重新选择');
+                }
+            }
             if (!controller.signal.aborted && data.active_run_id) await subscribe(data.active_run_id, controller.signal);
         }).catch(failure => { if (!controller.signal.aborted) error.value = failure; })
             .finally(() => { if (!controller.signal.aborted) loading.value = false; });
         onCleanup(() => { controller.abort(); closeStream(); });
     }, { immediate: true });
     onMounted(() => {
-        void loadSkills(1);
         void api.chatModels(modelController.signal).then(data => {
             if (modelController.signal.aborted) return;
             models.value = data.items;
-            const latest = detail.value?.messages.at(-1)?.model;
+            const latest = detail.value?.chat_config?.model||detail.value?.messages.at(-1)?.model;
             model.value = data.items.find(item => item.code === latest)?.code ?? data.items[0]?.code ?? '';
         }).catch(failure => { if (!modelController.signal.aborted) error.value = failure; });
     });
@@ -223,21 +376,24 @@ export const ChatPage = defineComponent(() => {
         } catch (failure) { if (alive) error.value = failure; }
         finally { if (alive) moreLoading.value = false; }
     }
-    async function send(regenerate = false, retry = false) {
+    async function send(regenerate = false, retry = false, matchedSkill='', routingAttempt='') {
         if (pending.value || !selectedId.value) return;
         if (!retry && !selectedModel.value) {
             const message = '请选择有效模型。';
             if (regenerate) modalError.value = message; else error.value = message;
             return;
         }
-        if (!retry && skillId.value && !selectedSkill.value) {
+        if (!retry && mode.value==='skill' && (!skillId.value || !selectedSkill.value)) {
             error.value = '所选Skill暂不可用，请重新选择或明确切换为普通对话。';
             return;
         }
         const id = selectedId.value;
         const body = retry && uncertain.value?.conversationId === id ? uncertain.value.body : {
             request_key: requestKey(), model: model.value, max_tokens: Math.min(selectedModel.value!.max_tokens, chatOutputTokenLimit),
-            content: regenerate ? '' : draft.value, regenerate, skill_id: skillId.value,
+            content: regenerate ? '' : draft.value, regenerate, skill_id: matchedSkill||skillId.value,
+            request_mode: mode.value, routing_attempt:routingAttempt,
+            knowledge_base_id:mode.value==='knowledge'?base.value:'',
+            parent_run_id:mode.value!=='knowledge'&&lastTask.value?.status==='succeeded'&&timeline.value.at(-1)?.id===lastTask.value.id?lastTask.value.id:'',
         };
         pending.value = true; error.value = null; modalError.value = null;
         let accepted = false;
@@ -270,6 +426,7 @@ export const ChatPage = defineComponent(() => {
                 await api.deleteChat(target.id, target.version); notifySuccess('会话已删除');
                 if (alive) {
                     dialog.value = null; deleteTarget.value = null;
+                    if(agentRetry.value?.conversation===target.id)agentRetry.value=undefined;
                     if (uncertain.value?.conversationId === target.id) uncertain.value = null;
                     if (selectedId.value === target.id) await router.push('/chat');
                     if (history.value?.items.length === 1 && page.value > 1) page.value--;
@@ -378,7 +535,7 @@ export const ChatPage = defineComponent(() => {
                     {step.error_code && <p>异常：{step.error_code}</p>}
                 </li>;
                 })}</ol>
-                    <p class="text-muted">Agent任务在独立入口查看；此处仅展示当前对话执行元数据。多Agent和RAG按后续规划接入。</p>
+                    <p class="text-muted">Agent 任务的执行记录可从对应任务卡片查看。</p>
                 </details>
             </>}
         </div>;
@@ -419,29 +576,32 @@ export const ChatPage = defineComponent(() => {
             if (alive) { copiedId.value = id; notifySuccess('消息已复制'); }
         } catch { error.value = '当前浏览器不支持复制，请选中消息正文复制。'; }
     }
-    async function createConversation() {
+    async function createConversation(firstSend = false) {
         if (pending.value || modalBusy.value) return;
         modalBusy.value = true; error.value = null;
         try {
-            const created = await api.createChat('新对话'); notifySuccess('会话已创建');
-            if (alive) { historyOpen.value = false; page.value = 1; await router.push({ path: `/chat/${created.id}`, query: skillId.value ? { skill: skillId.value } : {} }); void loadHistory(); }
+            const created = await api.createChat('新对话'); if (!alive || (firstSend && selectedId.value)) return;
+            if (firstSend) firstSendId = created.id;
+            else notifySuccess('会话已创建');
+            if (alive) { modalBusy.value = false; historyOpen.value = false; page.value = 1; await router.push({ path: `/chat/${created.id}`, query: {} }); void loadHistory(); }
         } catch (failure) { if (alive) error.value = failure; }
         finally { if (alive) modalBusy.value = false; }
     }
     return () => <>
-        <section class={['chat-workspace', historyOpen.value && 'is-history-open']} aria-label="Chat 对话">
-            {historyOpen.value && <button type="button" class="chat-history-backdrop" aria-label="关闭历史会话" onClick={() => historyOpen.value = false} />}
-            <aside class="chat-history" aria-label="会话侧栏">
-                <div class="chat-history-heading"><h1>Chat 对话</h1><button type="button" class="chat-icon chat-mobile-history" aria-label="关闭历史会话" onClick={() => historyOpen.value = false}><X size={18} /></button></div>
-                <Button class="chat-new" variant="secondary" busy={modalBusy.value && !dialog.value} disabled={pending.value || modalBusy.value} onClick={() => void createConversation()}><Plus size={16} />新增</Button>
-                <div class="chat-history-label"><span>历史会话</span></div>
+        {historyOpen.value && !dialog.value && <Modal title="历史会话" onClose={() => historyOpen.value = false}>
+                <form class="mb-3 flex gap-2" onSubmit={event=>{event.preventDefault();page.value=1;void loadHistory();}}>
+                    <input class="ui-input" maxlength={100} placeholder="搜索会话标题" value={historyQuery.value} onInput={e=>historyQuery.value=(e.target as HTMLInputElement).value}/>
+                    <select class="ui-input" aria-label="按模式筛选" value={historyMode.value} onChange={e=>{historyMode.value=(e.target as HTMLSelectElement).value;page.value=1;void loadHistory();}}>
+                        <option value="">全部模式</option>{modeKeys.map(key=><option value={key}>{modeLabels[key].name}</option>)}
+                    </select><Button type="submit">查询</Button>
+                </form>
                 <ErrorNotice error={listError.value} />
                 <nav aria-label="历史会话" class="chat-history-list">
                     {history.value?.items.map(item => <div key={item.id} class={['chat-history-row', selectedId.value === item.id && 'is-active']}>
                         <RouterLink to={`/chat/${item.id}`} title={item.title}
                             aria-current={selectedId.value === item.id ? 'page' : undefined} onClick={() => historyOpen.value = false}
                             class="chat-history-link">
-                            <MessageSquare size={15} aria-hidden="true" /><span>{item.title}</span>{!!item.active_run_id && <span class="chat-live-dot" aria-label="生成中" />}
+                            <MessageSquare size={15} aria-hidden="true" /><span>{item.title}</span><small>{modeLabels[item.chat_config?.request_mode||'chat'].name}</small>{!!item.active_run_id && <span class="chat-live-dot" aria-label="生成中" />}
                         </RouterLink>
                         <button type="button" class="chat-icon" title="删除会话" aria-label={`删除会话：${item.title}`}
                             disabled={pending.value || modalBusy.value || listLoading.value || !!item.active_run_id || (selectedId.value === item.id && !!activeRun.value)}
@@ -451,29 +611,39 @@ export const ChatPage = defineComponent(() => {
                 </nav>
                 <div class="chat-history-pagination"><AccessPagination page={page.value} total={history.value?.total ?? 0} loading={listLoading.value} onPage={v=>page.value=v}/></div>
                 <p class="chat-history-note">会话仅本人可见</p>
-            </aside>
+        </Modal>}
+        <section class="chat-workspace" aria-label="Chat 对话">
             <div class="chat-stage">
-                <header class="chat-stage-heading"><div class="chat-stage-title"><button type="button" class="chat-icon chat-mobile-history" aria-label="打开历史会话" aria-expanded={historyOpen.value} onClick={() => historyOpen.value = true}><PanelLeft size={19} /></button><h2 title={detail.value?.title}>{detail.value?.title || '新对话'}</h2></div><div class="chat-header-actions">
-                    {can(auth.user,'agent:read')&&<Button variant="secondary" onClick={()=>{agentCardTarget.value=null;agentTasksOpen.value=true;}}>Agent任务</Button>}
+                <header class="chat-stage-heading">
+                    <div class="chat-stage-title">
+                        <Button variant="ghost" disabled={pending.value || modalBusy.value || routing.value} onClick={() => void createConversation()}><Plus size={16}/>新对话</Button>
+                        {detail.value && detail.value.title !== '新对话' && <h2 title={detail.value.title}>{detail.value.title}</h2>}
+                    </div>
+                    <div class="chat-header-actions">
                     {selectedId.value && <>
                     <button type="button" class="chat-icon" title="重命名会话" aria-label="重命名会话" disabled={!detail.value || !!activeRun.value || pending.value} onClick={() => openDialog('rename')}><Pencil size={16} /></button>
                     <button type="button" class="chat-icon" title="删除会话" aria-label="删除会话" disabled={!detail.value || !!activeRun.value || pending.value} onClick={() => openDialog('delete')}><Trash2 size={16} /></button></>}
+                    <Button variant="ghost" disabled={modalBusy.value||routing.value||pending.value} onClick={() => { picker.close(); historyOpen.value = true; void loadHistory(); }}><History size={16}/>历史会话</Button>
                 </div></header>
                 <div class="chat-notices"><ErrorNotice error={error.value} />
                     <ErrorNotice error={skillError.value} />
+                    {agentRetry.value&&<div class="chat-recovery">{agentRetry.value.conversation===selectedId.value?
+                        <><p>{agentRetry.value.agent.name} 的提交结果尚未确认。恢复将使用原请求号。</p>
+                        <Button busy={pending.value} onClick={()=>void dispatchAgent(true)}>恢复 Agent 提交</Button></>:
+                        <RouterLink to={'/chat/'+agentRetry.value.conversation}>返回原会话恢复 Agent 提交</RouterLink>}</div>}
                     {uncertain.value && uncertain.value.conversationId !== selectedId.value && <p role="alert">有一轮提交结果尚未确认，请先 <RouterLink to={`/chat/${uncertain.value.conversationId}`} class="text-brand">返回原会话恢复提交</RouterLink>。</p>}
                 </div>
-                {!selectedId.value ? <div class="chat-empty"><div class="chat-empty-mark"><Sparkles size={28} /></div><h2>今天有什么可以帮你？</h2><p>{selectedSkill.value ? `已选择Skill：${selectedSkill.value.name} · v${selectedSkill.value.version}，新增对话后使用。` : '请从会话列表新增对话，或继续历史会话。'}</p></div>
-                : !detail.value ? <div class="chat-empty"><p>{loading.value ? '正在读取会话…' : '会话读取失败，请重新打开页面或返回历史列表。'}</p>{!loading.value && <Button variant="secondary" onClick={() => void refresh()}>重试读取</Button>}</div> : <>
+                {selectedId.value && !detail.value ? <div class="chat-empty"><p>{loading.value ? '正在读取会话…' : '会话读取失败，请重新打开页面或返回历史列表。'}</p>{!loading.value && <Button variant="secondary" onClick={() => void refresh()}>重试读取</Button>}</div> : <>
                     <div ref={messagesBox} role="log" aria-label="对话消息" aria-live="off" class="chat-messages">
                         <div class="chat-reading-column">
-                            {can(auth.user,'agent:read')&&<AgentChatCards key={`${selectedId.value}-${agentCardRevision.value}`} conversationId={selectedId.value!} onOpen={(agentId,runId)=>chatPage.detail(runId,agentId,'task')}/>}
-                            {detail.value.has_more && <div class="chat-older"><Button variant="ghost" busy={moreLoading.value} onClick={() => void older()}>加载更早消息</Button></div>}
-                            {!detail.value.messages.length && <div class="chat-conversation-empty"><Sparkles size={26} /><h3>从一个问题开始</h3></div>}
-                            {detail.value.messages.map(item => <article key={item.id} aria-label={item.role === 'user' ? '我的问题' : '助手回答'} class={['chat-message', item.role === 'user' ? 'chat-message--user' : 'chat-message--assistant']}>
+                            {cards.controls()}
+                            {detail.value?.has_more && <div class="chat-older"><Button variant="ghost" busy={moreLoading.value} onClick={() => void older()}>加载更早消息</Button></div>}
+                            {!timeline.value.length && <div class="chat-conversation-empty"><h3>{mode.value==='agent'?'你想让 Agent 完成什么任务？':mode.value==='skill'?'今天想使用哪项技能？':mode.value==='knowledge'?'你想查阅什么资料？':'今天有什么可以帮你？'}</h3></div>}
+                            {timeline.value.map(item => 'agent_id' in item?renderTask(item):<article key={item.id} aria-label={item.role === 'user' ? '我的问题' : '助手回答'} class={['chat-message', item.role === 'user' ? 'chat-message--user' : 'chat-message--assistant']}>
                                 {item.role === 'assistant' && <div class="chat-assistant-heading"><span class="chat-assistant-mark"><Atom size={20} aria-hidden="true" /></span><strong>BLM AI</strong><span>{item.actual_model || item.model}{item.fallback ? ' · 已切换备用' : ''}</span>
                                     {item.status !== 'succeeded' && <span class={['chat-message-status', !running(item.status) && 'is-warning']}>{stateName(item.status)}</span>}
-                                    {!item.in_context && item.status === 'succeeded' && <span>历史版本</span>}
+                                    {!item.in_context && item.chat_config?.execution_mode!=='knowledge' && item.status === 'succeeded' && <span>历史版本</span>}
+                                    {item.chat_config&&<span>{item.chat_config.request_mode==='auto'?'智能匹配 · ':''}{modeLabels[item.chat_config.execution_mode].name}</span>}
                                     {item.skill && <span>{item.skill.name} · v{item.skill.version}</span>}
                                 </div>}
                                 {item.role === 'assistant' && item.content
@@ -487,17 +657,18 @@ export const ChatPage = defineComponent(() => {
                                     aria-label={`${item.role === 'user' ? '发送时间' : '回答创建时间'}（北京时间）：${shanghaiTime(item.created_at)}`}>
                                     {shanghaiTime(item.created_at)}（北京时间）
                                 </time>}
+                                {item.role==='assistant'&&item.chat_config?.sources?.map((source,index)=><p class="text-muted">[{index+1}] {source}</p>)}
                                 <div class="chat-message-actions">
                                     {!!item.content && <button type="button" class="chat-icon" title={copiedId.value === item.id ? '已复制' : '复制消息'} aria-label={copiedId.value === item.id ? '已复制消息' : '复制消息'} onClick={() => void copyMessage(item.id, item.content)}>{copiedId.value === item.id ? <Check size={15} /> : <Copy size={15} />}</button>}
-                                    {item.role === 'assistant' && item.id === detail.value?.messages.at(-1)?.id && <button type="button" class="chat-icon" title="重新生成回答" aria-label="重新生成回答" disabled={!!activeRun.value || !selectedModel.value || pending.value || !!uncertain.value} onClick={() => openDialog('regenerate')}><RotateCcw size={15} /></button>}
+                                    {item.role === 'assistant' && item.id === timeline.value.at(-1)?.id && !['agent','knowledge'].includes(mode.value) && item.chat_config?.execution_mode!=='knowledge' && <button type="button" class="chat-icon" title="重新生成回答" aria-label="重新生成回答" disabled={agentLocked.value||unavailable.value} onClick={() => openDialog('regenerate')}><RotateCcw size={15} /></button>}
                                     {detail.value?.feedback_enabled && item.role === 'assistant' && item.status === 'succeeded' && <>
                                         <button type="button" class="chat-text-action" aria-pressed={item.feedback_rating === 1}
                                             disabled={feedbackBusy.value} onClick={() => void rateAnswer(item, 1)}>{item.feedback_rating === 1 ? '已标为有帮助' : '有帮助'}</button>
                                         <button type="button" class="chat-text-action" aria-pressed={item.feedback_rating === 2}
                                             disabled={feedbackBusy.value} onClick={() => void rateAnswer(item, 2)}>{item.feedback_rating === 2 ? '已标为无帮助' : '无帮助'}</button>
                                     </>}
-                                    {item.role === 'assistant' && <button type="button" class="chat-text-action" onClick={() => chatPage.detail(item.run_id, undefined, 'usage')}>用量详情</button>}
-                                    {item.role === 'assistant' && <button type="button" class="chat-text-action" onClick={() => chatPage.detail(item.run_id, undefined, 'trace')}>调用链路</button>}
+                                    {item.role === 'assistant' && <button type="button" class="chat-text-action" onClick={() => void showUsage(item.run_id, 'usage')}>用量详情</button>}
+                                    {item.role === 'assistant' && <button type="button" class="chat-text-action" onClick={() => void showUsage(item.run_id, 'trace')}>调用链路</button>}
                                 </div>
                             </article>)}
                         </div>
@@ -506,49 +677,50 @@ export const ChatPage = defineComponent(() => {
                         {activeRun.value && <p role="status" class="chat-generation-state">{snapshot.value?.cancel_requested ? '已请求停止，正在保存回答及处理用量…' : '正在生成回答，离开页面后仍会继续。'}</p>}
                         {snapshot.value && !running(snapshot.value.status) && snapshot.value.error_message && <ErrorNotice error={snapshot.value.error_message} />}
                         {uncertain.value?.conversationId === selectedId.value && <div class="chat-recovery"><p>提交结果尚未确认。恢复会沿用原提交，不新增调用。</p><Button variant="secondary" busy={pending.value} onClick={() => void send(false, true)}>恢复本轮提交</Button></div>}
-                        {!models.value.length && <p class="chat-model-notice">{auth.user?.admin ? '暂无可用模型，请检查发布、启用状态及费率。' : <>暂无可用模型，请联系管理员配置角色的 <RouterLink to="/model-catalog?view=usage" class="text-brand">逻辑模型</RouterLink> 权限及预算。</>}</p>}
-                        <form class="chat-composer" onSubmit={event => { event.preventDefault(); if (!activeRun.value && !uncertain.value) void send(); }}>
-                            <label for="chat-content" class="sr-only">发送给模型的文本</label><textarea id="chat-content" class="chat-textarea" rows={2} value={draft.value} maxlength={16000} required placeholder="向 BLM AI 提问…" disabled={!!activeRun.value || pending.value || !!uncertain.value} onInput={event => draft.value = (event.target as HTMLTextAreaElement).value}
+                        {!chosen.value&&!models.value.length && <p class="chat-model-notice">{auth.user?.admin ? '暂无可用模型，请检查发布、启用状态及费率。' : <>暂无可用模型，请联系管理员配置角色的 <RouterLink to="/model-catalog?view=usage" class="text-brand">逻辑模型</RouterLink> 权限及预算。</>}</p>}
+                        {mode.value==='knowledge'&&knowledgeNotice.value&&<p class="chat-model-notice">{knowledgeNotice.value}</p>}
+                        {routing.value&&<p role="status">正在匹配可用能力…</p>}
+                        <div class="chat-agent-anchor">{picker.panel()}</div>
+                        <form class="chat-composer" onSubmit={event => { event.preventDefault();submitMessage(); }}>
+                            <label for="chat-content" class="sr-only">发送给模型的文本</label><textarea id="chat-content" class="chat-textarea" rows={2} value={draft.value} maxlength={mode.value==='agent'?8000:16000} required placeholder={chosen.value?'向 '+chosen.value.name+' 布置任务…':mode.value==='knowledge'?'请输入需要从知识库查证的问题…':mode.value==='skill'?'请输入技能需要处理的问题…':'输入问题，@ 选择 Agent，/ 使用 Skill…'} disabled={agentLocked.value} onInput={event => picker.input((event.target as HTMLTextAreaElement).value)}
                                 onKeydown={event => {
+                                    if(picker.key(event))return;
                                     if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
                                     event.preventDefault();
-                                    if (!event.repeat && !activeRun.value && !pending.value && !uncertain.value && selectedModel.value && draft.value.trim()) (event.currentTarget as HTMLTextAreaElement).form?.requestSubmit();
+                                    if (!event.repeat && !activeRun.value && !pending.value && !uncertain.value && (selectedModel.value||chosen.value) && draft.value.trim()) (event.currentTarget as HTMLTextAreaElement).form?.requestSubmit();
                                 }} />
                             <div class="chat-composer-toolbar">
-                                {skillTotal.value > PAGE_SIZE && <AccessPagination page={skillPage.value} total={skillTotal.value}
-                                    loading={skillLoading.value || !!activeRun.value || pending.value || !!uncertain.value} onPage={v=>void loadSkills(v)}/>}
-                                <div class="chat-skill-controls">
-                                    <fieldset disabled={!!activeRun.value || pending.value || !!uncertain.value} class="chat-model-field">
-                                        <label for="chat-skill" class="sr-only">选择Skill</label>
-                                        <div class={['chat-selector', { 'is-selected': !!skillId.value }]} title={selectedSkill.value ? `${selectedSkill.value.name} · v${selectedSkill.value.version}：${selectedSkill.value.description}` : '普通对话，可选择Skill使用专属任务指引'}>
-                                            <Sparkles size={15} aria-hidden="true" />
-                                            <select id="chat-skill" class="chat-skill-select" value={skillId.value} onChange={event => void selectSkill((event.target as HTMLSelectElement).value)}>
-                                                <option value="">普通对话</option>
-                                                {skillId.value && !selectedSkill.value && <option value={skillId.value}>所选Skill待核对或不可用</option>}
-                                                {skills.value.map(item => <option key={item.id} value={item.id}>{item.name} · v{item.version}</option>)}
-                                            </select>
-                                            <ChevronDown size={13} aria-hidden="true" />
-                                        </div>
-                                    </fieldset>
-                                    {skillPage.value === 0 && <button type="button" class="chat-text-action chat-skill-more" disabled={skillLoading.value} onClick={() => void loadSkills(1)}>{skillLoading.value ? '加载中…' : '重试加载Skill'}</button>}
-                                    <RouterLink to="/skills" class="chat-icon chat-skill-manage" title="Skill管理" aria-label="Skill管理"><Settings2 size={16} /></RouterLink>
-                                </div>
+                                {modeSelector()}
+                                {mode.value==='skill'&&picker.trigger('Skill')}
+                                {mode.value==='agent'&&picker.trigger()}
+                                {mode.value==='knowledge'&&<select class="chat-selector" disabled={agentLocked.value||!bases.value.length} aria-label="选择知识库" value={base.value} onChange={e=>base.value=(e.target as HTMLSelectElement).value}>
+                                    <option value="">选择知识库</option>{bases.value.map(k=><option value={k.id}>{k.name}</option>)}
+                                </select>}
+                                {mode.value!=='agent'&&<select id="chat-model" aria-label="调用模型" class="ui-select chat-model-select"
+                                    disabled={agentLocked.value||!models.value.length} value={model.value} required
+                                    onChange={event=>model.value=(event.target as HTMLSelectElement).value}>
+                                    <SelectValue/>
+                                    {!models.value.length&&<option value="">暂无可调用模型</option>}
+                                    {models.value.map(item=><option key={item.code} value={item.code}>{item.name}</option>)}
+                                </select>}
                                 <div class="chat-composer-controls">
-                                <fieldset disabled={!!activeRun.value || pending.value || !!uncertain.value} class="chat-model-field"><label for="chat-model" class="sr-only">调用模型</label><div class="chat-selector chat-model-selector" title={selectedModel.value ? `${selectedModel.value.name} · ${selectedModel.value.actual_model}` : '暂无可调用模型'}><select id="chat-model" class="chat-model-select" value={model.value} onChange={event => model.value = (event.target as HTMLSelectElement).value} required>
-                                    {!models.value.length && <option value="">暂无可调用模型</option>}{models.value.map(item => <option key={item.code} value={item.code}>{item.name} · {item.actual_model}</option>)}
-                                </select><ChevronDown size={13} aria-hidden="true" /></div></fieldset>
                                 {activeRun.value ? <button type="button" class="chat-send" title="停止生成" aria-label="停止生成" disabled={snapshot.value?.cancel_requested} onClick={() => openDialog('stop')}><Square size={17} /></button> : <>
-                                    <button type="submit" class="chat-send" title="发送消息（Enter）" aria-label="发送消息" aria-busy={pending.value} disabled={pending.value || !selectedModel.value || !draft.value.trim() || !!uncertain.value}><ArrowUp size={20} /></button>
+                                    <button type="submit" class="chat-send" title="发送消息（Enter）" aria-label="发送消息" aria-busy={pending.value} disabled={agentLocked.value || unavailable.value || !draft.value.trim()}>发送<ArrowUp size={16} /></button>
                                 </>}
                             </div></div>
                         </form>
-                        <p class="chat-composer-hint">Enter 发送 · Shift + Enter 换行</p>
+                        <p class="chat-composer-hint">{mode.value==='agent'?(parent.value?'正在追问选定任务':'按发布版本执行并计费，连续提问会关联上次已完成的任务'):mode.value==='auto'?'智能匹配可能产生模型费用 · Agent 执行前确认':'Enter 发送 · Shift + Enter 换行'}</p>
                     </div></footer>
                 </>}
             </div>
         </section>
+        {proposal.value&&<Modal title="确认执行 Agent" onClose={()=>proposal.value=undefined}>
+            <p>已匹配 {proposal.value.agent.name} · v{proposal.value.agent.version_no}。{proposal.value.parent?'本次将追问上一条任务。':''}执行将按实际用量计费。</p>
+            <div class="mt-4 flex justify-end gap-2"><Button variant="secondary" onClick={()=>proposal.value=undefined}>取消</Button>
+            <Button onClick={()=>{const item=proposal.value!;proposal.value=undefined;void dispatchAgent(false,item.agent,item.attempt,item.parent);}}>确认执行</Button></div>
+        </Modal>}
         {agentTasksOpen.value&&<Modal page={!!agentCardTarget.value} title={agentCardTarget.value ? "Agent 任务详情" : "Agent任务"} busy={agentTasksBusy.value} onClose={()=>{if(!agentTasksBusy.value){agentTasksOpen.value=false;agentCardRevision.value++;}}}><AgentChatEntry conversationId={selectedId.value||'0'} initialAgentId={agentCardTarget.value?.agentId} initialRunId={agentCardTarget.value?.runId} onBusy={value=>agentTasksBusy.value=value}/></Modal>}
-        {dialog.value && <Modal page={dialog.value === 'usage' || dialog.value === 'trace'} title={{ rename: '重命名会话', delete: '删除会话', regenerate: '重新生成回答', stop: '停止生成', usage: '本轮调用与用量', trace: '本轮调用链路' }[dialog.value]} busy={modalBusy.value || pending.value} error={modalError.value} onClose={() => dialog.value = null}>
+        {dialog.value && <Modal title={{ rename: '重命名会话', delete: '删除会话', regenerate: '重新生成回答', stop: '停止生成', usage: '本轮调用与用量', trace: '本轮调用链路' }[dialog.value]} busy={modalBusy.value || pending.value} error={modalError.value} onClose={() => dialog.value = null}>
             {dialog.value === 'rename' ? <form onSubmit={event => void saveDialog(event)} class="grid gap-4"><Field label="会话标题" defaultValue={detail.value?.title} required maxlength={100} onInput={event => dialogTitle.value = (event.target as HTMLInputElement).value} /><Button type="submit" busy={modalBusy.value}>保存</Button></form> : dialog.value === 'usage' || dialog.value === 'trace' ? usageDetail.value ? dialog.value === 'trace' ? traceView(usageDetail.value) : usageView(usageDetail.value) : <p>正在读取明细…</p> : <div class="grid gap-4 text-sm">
                 <p>{dialog.value === 'delete' ? `确认删除“${deleteTarget.value?.title ?? '新对话'}”？删除后立即清空本会话的消息正文和标题，无法恢复；调用及费用账本继续保留。` : dialog.value === 'stop' ? '将尽力停止上游生成并保存已收到的文本。厂商可能已产生费用，无法确认用量时预算仍会保留预占。' : '使用当前所选模型重新回答最后一条用户消息，将新增一次收费调用。旧回答保留为历史版本。'}</p>
                 <Button busy={modalBusy.value || pending.value} onClick={() => dialog.value === 'regenerate' ? void send(true) : void saveDialog()}>{dialog.value === 'delete' ? '确认删除' : dialog.value === 'stop' ? '确认停止' : '确认重新生成'}</Button>

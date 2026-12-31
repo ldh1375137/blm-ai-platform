@@ -700,6 +700,10 @@ async def reserve(session, actor, key, body, request_key, request, *, fallback=F
         exchange=dict(source_currency=price["currency"], currency=grant["currency"], multiplier=str(multiplier),
             usd_cny=str(policy["usd_cny"]), version=policy["lock_version"], source=policy["source"],
             rate_date=policy["rate_date"], fetched_at=policy["fetched_at"]))
+    if agent_context is not None:
+        snapshot["usage_kind"] = "agent"
+    elif getattr(getattr(request, "state", None), "chat_usage_kind", None):
+        snapshot["usage_kind"] = request.state.chat_usage_kind
     snapshot["token_bound"] = token_bound if key is not None or agent_context is not None else 0
     snapshot["routing"] = dict(requested_model=body.model, route_version=route["version"],
         actual_deployment=dict(resource_id=str(route["resource_id"]), provider_id=str(route["provider_id"]),
@@ -863,6 +867,7 @@ async def usage_page(actor, session, page, request, *, admin, department_ids=Non
         model_product.c.tenant_id == 0, model_product.c.id.in_(product_ids)))).all() if product_ids else []
     product_names = {product_id: name for product_id, name in products}
     return dict(items=[dict(id=str(row["id"]), user_id=str(row["user_id"]), department_id=str(row["department_id"]),
+        usage_kind=(row["price_snapshot"] or {}).get("usage_kind", ""),
         user_name=user_names.get(str(row["user_id"]), ""), product_name=product_names.get(row["product_id"], ""),
         product_id=str(row["product_id"]), route_id=str(row["route_id"]), request_key=row["request_key"],
         status={1: "pending_reconciliation", 2: "settled", 3: "reconciled"}[row["status"]],

@@ -10,6 +10,7 @@ metadata = sa.MetaData()
 
 conversation = sa.Table(
     "od_chat_conversation", metadata, identity(),
+    sa.Column("chat_config", sa.JSON(), nullable=True, comment="对话模式与能力引用"),
     column("owner_user_id", sa.BigInteger, "所属用户ID"),
     column("title", sa.String(300), "会话标题", ""),
     column("active_run_id", sa.BigInteger, "当前执行ID"),
@@ -44,6 +45,7 @@ feedback = sa.Table(
 
 run = sa.Table(
     "od_chat_run", metadata, identity(),
+    sa.Column("chat_config", sa.JSON(), nullable=True, comment="对话模式与能力引用"),
     column("conversation_id", sa.BigInteger, "会话ID"),
     column("owner_user_id", sa.BigInteger, "归属员工ID"),
     column("request_key", sa.String(300), "提交幂等键", ""),

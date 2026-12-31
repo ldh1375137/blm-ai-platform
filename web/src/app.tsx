@@ -36,7 +36,7 @@ export const App = defineComponent(() => {
         const titles: Record<string, string> = {
             '/resources':'资源管理','/connections':'业务连接','/client-applications':'应用接入','/': '工作台', '/login': '登录', '/models': '模型接入', '/tools': 'MCP 管理', '/chat': 'Chat 对话',
             '/accounts': '用户管理', '/security': '个人资料', '/services': '服务监控', '/skills': 'Skill配置', '/agents': 'Agent配置',
-            '/skills/audits': '操作日志', '/agents/tasks': '任务管理', '/agents/releases': '评测与发布',
+            '/skills/audits': '操作日志', '/agents/tasks': '任务管理', '/agents/versions':'版本管理', '/agents/evaluations':'评测管理',
             '/organization': '部门管理', '/roles': '角色管理', '/menus': '菜单管理', '/dictionaries': '字典管理', '/identity-audits': '操作审计',
             '/model-catalog': '逻辑模型',
             '/api-keys': '访问密钥', '/employee-keys': '员工密钥', '/usage': '用量记录', '/team-usage': '员工用量', '/invocation-settings': '成本趋势', '/budget-settings': '预算配置',

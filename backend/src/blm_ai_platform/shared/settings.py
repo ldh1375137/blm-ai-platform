@@ -88,6 +88,8 @@ class ServiceSettings(BaseSettings):
     agent_definitions_enabled: bool = False
     agent_sandbox_enabled: bool = False
     agent_runtime_enabled: bool = False
+    rag_url: str = ""
+    rag_token: SecretStr | None = Field(default=None, repr=False)
     agent_default_limits: dict[str, int | str] = Field(default_factory=dict)
     internal_timeout_seconds: float = Field(default=3.0, gt=0, le=30)
     internal_token_ttl_seconds: int = Field(default=60, ge=1, le=300)

@@ -1,5 +1,6 @@
 """M1 草稿与候选版本 API；不提供发布、执行或业务写工具入口。"""
 
+from datetime import datetime, UTC
 import hashlib
 import json
 from typing import Annotated
@@ -68,17 +69,27 @@ def summary(row):
 
 @router.get("", summary="按对象查看授权过滤后分页列出Agent")
 async def listing(actor: Employee, db: Database, request: Request, page: Page = 1, page_size: PageSize = 10,
+    mode: str = Query("", pattern="^(single|team|flow|graph)?$"),
     name: Annotated[str, Query(max_length=100)] = "", status: Annotated[int | None, Query(ge=0, le=2)] = None):
     require_capability(actor, "agent:read")
     conditions = [common_filter(agent), sa.true() if actor.admin or capable(actor, "agent:edit") else agent.c.id.in_(visible_ids(actor))]
     if name.strip():
         conditions.append(agent.c.name.startswith(name.strip(), autoescape=True))
+    if mode:
+        conditions.append(sa.func.coalesce(agent.c.draft["coordination"]["mode"].as_string(), "single") == mode)
     if status is not None:
         conditions.append(agent.c.status == status)
     total = await db.scalar(sa.select(sa.func.count()).select_from(agent).where(*conditions))
-    rows = (await db.execute(sa.select(agent).where(*conditions).order_by(agent.c.id.desc())
+    published = sa.select(agent_version.c.version_no).where(common_filter(agent_version),
+        agent_version.c.id == agent.c.published_version_id, agent_version.c.agent_id == agent.c.id).scalar_subquery()
+    rows = (await db.execute(sa.select(agent, published.label("version_no")).where(*conditions).order_by(agent.c.id.desc())
         .offset((page - 1) * page_size).limit(page_size))).mappings().all()
-    return dict(items=[summary(row) for row in rows], total=total, page=page, page_size=page_size,
+    model_ids = {str((row["draft"] or {}).get("model_product_id", "0")) for row in rows} - {"0"}
+    allowed = model_ids.intersection(map(str, await reference_model_ids(db, actor))) if model_ids else set()
+    names = {str(ident): name for ident, name in (await db.execute(sa.select(model_product.c.id, model_product.c.name)
+        .where(common_filter(model_product), model_product.c.status == 1, model_product.c.id.in_(list(map(int, allowed))))))} if allowed else {}
+    return dict(items=[dict(**summary(row), model_name=names.get(str((row["draft"] or {}).get("model_product_id"))), mode=((row["draft"] or {}).get("coordination") or {}).get("mode", "single"),
+        version_no=row["version_no"]) for row in rows], total=total, page=page, page_size=page_size,
         sandbox_enabled=request.app.state.settings.agent_sandbox_enabled)
 
 
@@ -176,6 +187,58 @@ async def create(body: AgentCreate, actor: Employee, db: Database, request: Requ
         dict(code=body.code, lock_version=0, draft_hash=canonical_hash(draft)))
     await db.commit()
     return dict(id=str(ident), lock_version=0)
+
+
+@router.get("/chat-options", summary="仅列出本人可查看并运行的已发布 Agent")
+async def chat_options(actor: Employee, db: Database, request: Request, page: Page = 1,
+                       name: str = Query("", max_length=100)):
+    require_capability(actor, "agent:read")
+    require_capability(actor, "agent:run")
+    if not request.app.state.settings.agent_runtime_enabled:
+        return dict(items=[], total=0)
+    a, v = agent.c, agent_version.c
+    source = agent.join(agent_version, sa.and_(a.published_version_id == v.id, v.agent_id == a.id))
+    # 使用字符串匹配快照内的雪花 ID，避免 JSON 数值比较损失精度。
+    source = source.join(model_product, sa.and_(
+        sa.cast(model_product.c.id, sa.String(20)) == v.artifact["model"]["product_id"].as_string(),
+        sa.cast(model_product.c.published_route_id, sa.String(20)) == v.artifact["model"]["route_id"].as_string()))
+    conditions = [common_filter(agent), common_filter(agent_version), a.status == 1,
+                  common_filter(model_product), model_product.c.status == 1]
+    if not actor.admin:
+        runnable = [int(scope["resource_id"]) for scope in actor.resource_access if scope["resource_type"] == "agent"
+                    and scope["action"] == "run" and scope["environment"] == actor.environment]
+        conditions.extend([a.id.in_(visible_ids(actor)), a.id.in_(runnable)])
+    if name.strip():
+        conditions.append(sa.or_(a.name.contains(name.strip(), autoescape=True), a.code.contains(name.strip(), autoescape=True)))
+    total = await db.scalar(sa.select(sa.func.count()).select_from(source).where(*conditions))
+    rows = (await db.execute(sa.select(a.id, a.code, a.name, v.version_no, v.artifact["description"].as_string(),
+        v.artifact["coordination"]["mode"].as_string()).select_from(source).where(*conditions)
+        .order_by(a.name, a.id).offset((page-1)*10).limit(10)))
+    return dict(items=[dict(id=str(ident), code=code, name=title, version_no=number, description=description or "",
+                            mode=mode or "single") for ident, code, title, number, description, mode in rows], total=total)
+
+
+@router.get("/catalog", summary="按对象授权分页查询版本和评测记录")
+async def catalog(actor: Employee, db: Database, page: Page = 1, reports: bool = False,
+    agent_id: int | None = Query(None, gt=0, le=2**63-1), name: str = Query("", max_length=100),
+    version_id: int | None = Query(None, gt=0, le=2**63-1), version_no: int | None = Query(None, gt=0, le=2147483647),
+    report_id: int | None = Query(None, gt=0, le=2**63-1), status: int | None = Query(None, ge=0, le=4),
+    release: int | None = Query(None, ge=0, le=2)):
+    from blm_ai_platform.platform_gateway.agent_releases import catalog_page
+    require_capability(actor, "agent:read")
+    return await catalog_page(actor, db, page, reports, agent_id, name, version_id, version_no, report_id, status, release)
+
+
+@router.get("/tasks", summary="跨 Agent 查询本人正式任务")
+async def task_list(actor: Employee, db: Database, page: Page = 1, name: str = Query("", max_length=100),
+    run_id: int | None = Query(None, gt=0, le=2**63-1), status: int | None = Query(None, ge=1, le=8),
+    start: datetime | None = None, end: datetime | None = None, agent_id: int | None = Query(None, gt=0, le=2**63-1)):
+    from blm_ai_platform.platform_gateway.agent_tasks import task_page
+    require_capability(actor, "agent:read")
+    if any(t and not t.tzinfo for t in (start, end)) or (start and end and start > end):
+        raise AppError(422, "invalid_task_period", "请检查任务创建时间范围和时区")
+    return await task_page(db, actor, page, name.strip(), run_id, status,
+        start and start.astimezone(UTC).replace(tzinfo=None), end and end.astimezone(UTC).replace(tzinfo=None), agent_id)
 
 
 @router.get("/{agent_id}", summary="读取获准Agent草稿，不授予运行权限")

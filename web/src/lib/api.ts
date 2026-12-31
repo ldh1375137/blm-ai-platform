@@ -166,6 +166,7 @@ export interface ApplicationUsage {
     app_id: string; attempts: number; settled: string; reserved: string; pending_attempts: number;
 }
 export interface UsageAttempt {
+    usage_kind?: 'routing'|'chat'|'agent'|'skill'|'knowledge';
     user_name: string; product_name: string;
     id: string; user_id: string; department_id: string; product_id: string; route_id: string; request_key: string;
     status: 'pending_reconciliation' | 'settled' | 'reconciled'; currency: ModelCurrency;
@@ -205,10 +206,18 @@ export interface KeyTestResult {
 export interface ChatModel {
     code: string; name: string; actual_model: string; max_tokens: number; currency: string;
 }
+export type ChatMode = 'auto' | 'chat' | 'skill' | 'agent' | 'knowledge';
+export interface ChatConfig {
+    request_mode: ChatMode; execution_mode: ChatMode; model?:string; skill_id?:string;
+    knowledge_base_id?:string; agent_id?:string; agent_name?:string; version_no?:number;
+    run_id?:string; parent_run_id?:string; sources?:string[];
+}
 export interface ChatConversation {
+    chat_config?:ChatConfig;
     id: string; title: string; version: number; active_run_id: string | null; updated_at: string;
 }
 export interface ChatMessage {
+    chat_config?:ChatConfig;
     id: string; sequence: number; role: 'user' | 'assistant'; content: string; run_id: string;
     in_context: boolean; model: string; actual_model: string; status: string;
     fallback?: boolean;
@@ -253,7 +262,7 @@ export interface SkillAudit {
     details: Record<string, unknown> & { changes?: Record<string, { before: unknown; after: unknown }> };
 }
 export interface SkillOptions { tools: { name: string; title: string }[]; roles: { id: string; name: string }[] }
-export interface ChatRunInput { request_key: string; model: string; content: string; max_tokens: number; regenerate: boolean; skill_id?: string }
+export interface ChatRunInput { request_mode?: ChatMode; parent_run_id?:string; knowledge_base_id?:string; routing_attempt?:string; request_key: string; model: string; content: string; max_tokens: number; regenerate: boolean; skill_id?: string }
 
 export class ApiError extends Error {
     status: number;
@@ -348,7 +357,11 @@ export const api = {
 
     skillVersions: (id: string, page: number, signal?: AbortSignal) => request<Paged<SkillVersion>>(`/api/v1/skills/${encodeURIComponent(id)}/versions?page=${page}`, { signal }),
     skillAudits: (page: number, filters: Record<string, string>, signal?: AbortSignal) => request<Paged<SkillAudit>>(`/api/v1/skills/audits?${new URLSearchParams({ page: String(page), ...filters })}`, { signal }),
-    chatConversations: (page: number, signal?: AbortSignal) => request<Paged<ChatConversation>>(`/api/v1/chat/conversations?page=${page}`, { signal }),
+    chatRoute: (content:string, model:string, key:string, signal?:AbortSignal) =>
+        request<{mode:ChatMode|'clarify'; id?:string; name?:string; version_no?:number; routing_attempt?:string; cost?:string; currency?:string}>(
+            '/api/v1/chat/route',{method:'POST',headers:{'Idempotency-Key':key},body:JSON.stringify({content,model}),signal,timeoutMs:60000}),
+    knowledgeBases: (signal?:AbortSignal) => request<{configured:boolean;items:{id:string;name:string}[]}>('/api/v1/chat/knowledge-bases',{signal}),
+    chatConversations: (page: number, signal?: AbortSignal, query='', mode='') => request<Paged<ChatConversation>>(`/api/v1/chat/conversations?${new URLSearchParams({page:String(page),query,mode})}`, { signal }),
     createChat: (title: string) => request<{ id: string }>('/api/v1/chat/conversations', { method: 'POST', body: JSON.stringify({ title }) }),
     chatDetail: (id: string, signal?: AbortSignal, before = 0) => request<ChatDetail>(`/api/v1/chat/conversations/${encodeURIComponent(id)}?before=${before}`, { signal }),
     renameChat: (id: string, title: string, version: number) => request<void>(`/api/v1/chat/conversations/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ title, version }) }),

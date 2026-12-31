@@ -21,6 +21,8 @@ import { OverviewPage } from './pages/overview';
 import { SecurityPage } from './pages/security';
 import { ResourcesPage, GovernedResourcesPage } from './pages/permissions';
 import { SkillsPage, SkillAuditsPage } from './pages/skills';
+import { AgentTasksPage } from './pages/agent-tasks';
+import { AgentCatalog } from './pages/agent-catalog';
 import { AgentsPage } from './pages/agents';
 import { DictionariesPage, MenusPage, RolesPage } from './pages/system';
 
@@ -31,19 +33,20 @@ export const router = createRouter({
         { path: '/', component: SessionGate, children: [
             { path: '', component: Layout, children: [
                 { path: '', component: OverviewPage },
-                { path: 'chat', component: ChatPage },
                 { path:'resources',component:ResourcesPage },
                 { path:'connections',component:GovernedResourcesPage,props:{connections:true} },
                 { path:'client-applications',component:GovernedResourcesPage },
                 { path:'client-applications/:appId(\\d+)/keys',component:ApplicationKeysPage,meta:{menuPath:'/client-applications'} },
                 { path: 'skills', component: SkillsPage },
                 { path: 'agents', component: AgentsPage },
-                { path: 'agents/tasks', component: AgentsPage, props: { section: 'tasks' } },
-                { path: 'agents/releases', component: AgentsPage, props: { section: 'release' } },
+                { path: 'agents/versions', component: AgentCatalog },
+                { path: 'agents/evaluations', component: AgentCatalog },
+                { path: 'agents/tasks', component: AgentTasksPage },
+                { path: 'agents/releases', redirect: '/agents' },
                 { path: 'skills/releases', redirect: '/skills' },
                 { path: 'skills/audits', component: SkillAuditsPage },
                 { path: 'skills/manage', redirect: '/skills' },
-                { path: 'chat/:conversationId(\\d+)', component: ChatPage, meta: { menuPath: '/chat' } },
+                { path: 'chat/:conversationId(\\d+)?', component: ChatPage, meta: { menuPath: '/chat' } },
                 { path: 'models', component: ModelsPage },
                 { path: 'api-keys', component: ApiKeysPage },
                 { path: 'employee-keys', component: EmployeeKeysPage },

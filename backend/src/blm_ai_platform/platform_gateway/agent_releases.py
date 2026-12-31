@@ -3,18 +3,19 @@
 from datetime import timedelta
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import Field, model_validator
 import sqlalchemy as sa
 
 from blm_ai_platform.platform_gateway.access import Database, Employee, Page, PathId, author, common_filter, iso_date, modification
 from blm_ai_platform.platform_gateway.agent_delivery_models import eval_suite, evaluation, operation
-from blm_ai_platform.platform_gateway.agent_models import agent, agent_version
+from blm_ai_platform.platform_gateway.invocation_models import usage_attempt
+from blm_ai_platform.platform_gateway.agent_models import agent, agent_audit, agent_version
 from blm_ai_platform.platform_gateway.agent_policy import verify_readonly_snapshot
 from blm_ai_platform.platform_gateway.agent_runtime_models import agent_run
 from blm_ai_platform.platform_gateway.agent_schemas import AgentSchema
-from blm_ai_platform.platform_gateway.agents import canonical_hash, definition, enabled, record_audit
-from blm_ai_platform.shared.authorization import require_capability, require_resource
+from blm_ai_platform.platform_gateway.agents import visible_ids, canonical_hash, definition, enabled, record_audit
+from blm_ai_platform.shared.authorization import capable, require_capability, require_resource
 from blm_ai_platform.shared.browser_auth import protect_browser_request
 from blm_ai_platform.shared.errors import AppError
 from blm_ai_platform.workers.agent_store import RunStore, clock, identifier
@@ -76,7 +77,6 @@ def authorize(actor, agent_id, *, publish=False):
 
 
 def read_evidence(actor, agent_id):
-    from blm_ai_platform.shared.authorization import capable
     if capable(actor, "agent:edit"):
         authorize(actor, agent_id)
     else:
@@ -141,14 +141,98 @@ async def evaluate(agent_id: PathId, body: EvaluationInput, actor: Employee, db:
 
 
 @router.get("/evaluations", summary="按Agent对象权限读取评测结果，不返回其他人的模型上下文")
-async def evaluations(agent_id: PathId, actor: Employee, db: Database, page: Page = 1):
+async def evaluations(agent_id: PathId, actor: Employee, db: Database, page: Page = 1,
+    version_id: int | None = Query(None, gt=0, le=2**63-1)):
     read_evidence(actor, agent_id)
-    rows = (await db.execute(sa.select(evaluation).where(common_filter(evaluation), evaluation.c.agent_id == agent_id)
+    conditions = [common_filter(evaluation), evaluation.c.agent_id == agent_id]
+    if version_id:
+        conditions.append(evaluation.c.version_id == version_id)
+    rows = (await db.execute(sa.select(evaluation).where(*conditions)
         .order_by(evaluation.c.create_date.desc(), evaluation.c.id.desc()).offset((page - 1) * 10).limit(10))).mappings().all()
-    total = await db.scalar(sa.select(sa.func.count()).select_from(evaluation).where(common_filter(evaluation), evaluation.c.agent_id == agent_id))
+    total = await db.scalar(sa.select(sa.func.count()).select_from(evaluation).where(*conditions))
     return dict(items=[dict(id=str(row["id"]), version_id=str(row["version_id"]), status=row["status"],
         artifact_hash=row["artifact_hash"], suite_hash=row["suite_hash"], results=row["results"],
         valid_until=iso_date(row["valid_until"])) for row in rows], total=total)
+
+
+async def catalog_page(actor, db, page, reports, agent_id, name, version_id, version_no, report_id, status, release):
+    evidence = capable(actor, "agent:edit") or capable(actor, "agent:publish")
+    if reports and not evidence:
+        require_capability(actor, "agent:edit")
+    a, v, e = agent.c, agent_version.c, evaluation.c
+    conditions = [common_filter(agent), common_filter(agent_version)]
+    if not actor.admin and not capable(actor, "agent:edit"):
+        conditions.append(a.id.in_(visible_ids(actor)))
+    if name.strip():
+        conditions.append(a.name.contains(name.strip(), autoescape=True))
+    for field, value in ((a.id, agent_id), (v.id, version_id), (v.version_no, version_no)):
+        if value is not None:
+            conditions.append(field == value)
+    source = agent.join(agent_version, v.agent_id == a.id)
+    history = sa.exists(sa.select(1).where(common_filter(agent_audit), agent_audit.c.agent_id == a.id,
+        agent_audit.c.version_id == v.id, agent_audit.c.action == "agent:publish"))
+    published = sa.case((v.id == a.published_version_id, 1), (history, 2), else_=0)
+    if release is not None:
+        conditions.append(published == release)
+    columns = [a.id.label("agent_id"), a.name, a.status, a.published_version_id, v.id, v.version_no,
+        v.create_date, published.label("release")]
+    if evidence:
+        now = await clock(db)
+        match = sa.and_(common_filter(evaluation), e.agent_id == a.id, e.version_id == v.id)
+        if reports:
+            source = source.join(evaluation, match)
+            if report_id:
+                conditions.append(e.id == report_id)
+            columns.extend([e.results, e.executor_user_id, e.create_date.label("evaluated_at"), e.modify_date.label("finished_at")])
+            if report_id:
+                columns.append(eval_suite.c.cases)
+        else:
+            latest = sa.select(e.id).where(match).order_by(e.create_date.desc(), e.id.desc()).limit(1)
+            source = source.outerjoin(evaluation, e.id == latest.correlate(agent, agent_version).scalar_subquery())
+        source = source.outerjoin(eval_suite, sa.and_(common_filter(eval_suite), eval_suite.c.agent_id == a.id,
+            eval_suite.c.id == e.suite_id))
+        valid = sa.and_(e.valid_until > now, e.suite_id == a.eval_suite_id, e.suite_hash == eval_suite.c.suite_hash,
+            e.policy_version == POLICY_VERSION, e.environment == actor.environment, e.artifact_hash == v.artifact_hash)
+        state = sa.case((e.id.is_(None), 0), (valid, e.status), else_=4)
+        columns.extend([state.label("evaluation_status"), e.id.label("report_id"), e.valid_until])
+        if status is not None:
+            conditions.append(state == status)
+    query = sa.select(*columns).select_from(source).where(*conditions)
+    total = await db.scalar(sa.select(sa.func.count()).select_from(source).where(*conditions))
+    order = (e.create_date.desc(), e.id.desc()) if reports else (v.create_date.desc(), v.version_no.desc(), v.id.desc())
+    rows = (await db.execute(query.order_by(*order).offset((page - 1) * 10).limit(10))).mappings()
+    items = []
+    for row in rows:
+        item = dict(id=str(row["id"]), agent_id=str(row["agent_id"]), name=row["name"], version_no=row["version_no"],
+            published_version_id=str(row["published_version_id"]), release=row["release"], status=row["status"],
+            created_at=iso_date(row["create_date"]), evaluation_status=row.get("evaluation_status"))
+        if row.get("report_id"):
+            item.update(report_id=str(row["report_id"]), valid_until=iso_date(row["valid_until"]))
+        if reports:
+            item.update(results=row["results"], evaluated_at=iso_date(row["evaluated_at"]))
+            if report_id:
+                item["cases"] = row["cases"] or []
+                if row["executor_user_id"] == int(actor.id):
+                    item["costs"] = await report_costs(db, actor, row)
+                if row["evaluation_status"] in (2, 3):
+                    item["duration_seconds"] = max(0, int((row["finished_at"] - row["evaluated_at"]).total_seconds()))
+        items.append(item)
+    return dict(items=items, total=total)
+
+
+async def report_costs(db, actor, row):
+    # 只返回发起人本人的评测用量，不返回模型上下文。
+    run_ids = [int(case["run_id"]) for case in row["results"]["cases"] if case.get("run_id", "0") != "0"]
+    if not run_ids:
+        return []
+    runs, ops, usage = agent_run.c, operation.c, usage_attempt.c
+    amounts = await db.execute(sa.select(runs.id, usage.currency, usage.cost_amount, usage.status)
+        .select_from(agent_run.join(operation, ops.run_id == runs.id).join(usage_attempt, usage.id == ops.attempt_id))
+        .where(common_filter(agent_run), common_filter(operation), common_filter(usage_attempt),
+            runs.run_mode == 3, runs.initiator_user_id == int(actor.id), runs.agent_id == row["agent_id"],
+            runs.agent_version_id == row["id"], runs.id.in_(run_ids)).order_by(runs.id, usage.id))
+    return [dict(run_id=str(run_id), currency=currency, amount=str(amount or 0), pending=status == 1)
+        for run_id, currency, amount, status in amounts]
 
 
 def require_gate(proof, *, artifact_hash, suite_id, suite_hash, environment, now):

@@ -49,7 +49,7 @@ const icons = {
     log: { component: ScrollText, label: '操作日志' },
     agentConfig: { component: Settings2, label: '智能体配置' },
     tasks: { component: ListChecks, label: '任务管理' },
-    release: { component: Rocket, label: '评测与发布' },
+    release: { component: Rocket, label: '版本管理' },
     menu: { component: Menu, label: '通用菜单' },
     boxes: { component: Boxes, label: '模块' },
     activity: { component: Activity, label: '活动' },

@@ -22,12 +22,15 @@ interface VersionCosts {
 }
 interface Version {id:string;version_no:number}
 interface Page<T> {items:T[];total:number}
-const states:Record<string,string> = {queued:'排队中',running:'执行中',succeeded:'已完成',failed:'失败',cancelled:'已取消',waiting_approval:'等待审批',waiting_external:'等待执行',reconciling:'结果核验中'};
+export const states:Record<string,string> = {queued:'排队中',running:'执行中',succeeded:'已完成',failed:'失败',cancelled:'已取消',waiting_approval:'等待审批',waiting_external:'等待执行',reconciling:'结果核验中'};
 const eventNames:Record<string,string> = {'run.created':'任务创建','run.started':'开始或接管执行',
     'checkpoint.saved':'状态已保存','step.completed':'步骤完成','run.completed':'任务完成',
     'run.failed':'任务失败','run.cancel_requested':'已请求取消','run.cancelled':'任务已取消'};
 
-export const AgentRuns = defineComponent((props:{agentId:string;onBusy:(busy:boolean)=>void;formal?:boolean;debug?:boolean;conversationId?:string;initialRunId?:string}) => {
+import { ProcessSteps,DetailTabs,DetailPageHeader,ExecutionTimeline } from '../components/agent-process';
+
+export const AgentRuns = defineComponent((props:{onSubmitted?:(id:string)=>void;guided?:boolean;agentId:string;onBusy:(busy:boolean)=>void;formal?:boolean;debug?:boolean;conversationId?:string;initialRunId?:string}) => {
+    const tab=ref(0),confirming=ref(false);
     const auth=useAuth(), mode=ref<'list'|'submit'|'detail'|'cancel'|'reconcile'>('list');
     const page=ref(1), total=ref(0), status=ref(''), items=ref<Run[]>([]), loading=ref(false), busy=ref(false);
     const error=shallowRef<unknown>(null), detail=ref<Snapshot|null>(null);
@@ -109,12 +112,13 @@ export const AgentRuns = defineComponent((props:{agentId:string;onBusy:(busy:boo
     }
     async function submit(event:SubmitEvent) {
         event.preventDefault();if(busy.value)return;
+        if(props.guided&&!confirming.value){confirming.value=true;return;}
         attempted.value=true;busy.value=true;props.onBusy(true);error.value=null;
         const current=new AbortController();mutation=current;
         try{
             const result=await agentSave<{id:string}>(base,{...(props.formal?{conversation_id:props.conversationId||'0'}:{version_id:versionId.value}),request:input.value,
                 request_key:submissionKey.value},'POST',current.signal);
-            if(alive){notifySuccess('任务已提交');await show(result.id);}
+            if(alive){notifySuccess('任务已提交');if(props.onSubmitted)props.onSubmitted(result.id);else await show(result.id);}
         }catch(failure){if(alive)error.value=failure;}
         finally{if(alive){busy.value=false;props.onBusy(false);}}
     }
@@ -138,7 +142,7 @@ export const AgentRuns = defineComponent((props:{agentId:string;onBusy:(busy:boo
     }
     onMounted(()=>void (props.initialRunId?show(props.initialRunId):props.debug&&runnable()?create():list()));
     return ()=><div class="space-y-4 text-sm">
-        <p class="text-muted">{props.formal?'正式任务固定当前发布版本，模型用量计入本人预算，业务工具只读。':'沙箱仅验证任务执行与恢复，不调用模型或业务工具。'}关闭弹窗不会取消任务。</p>
+        <p class="text-muted">{props.formal?'正式任务固定当前发布版本，模型用量计入本人预算，业务工具只读。':'沙箱仅验证任务执行与恢复，不调用模型或业务工具。'}离开页面不会取消任务。</p>
         <ErrorNotice error={error.value}/>
         {mode.value==='list'?<>
             {runnable()&&<div class="page-actions flex"><Button disabled={loading.value} onClick={()=>void create()}>新增</Button></div>}
@@ -155,7 +159,8 @@ export const AgentRuns = defineComponent((props:{agentId:string;onBusy:(busy:boo
             <AccessPagination page={page.value} total={total.value} loading={loading.value} onPage={value=>{page.value=value;void list();}}/>
         </>:mode.value==='submit'?<form class="space-y-4" onSubmit={submit}>
             <Button type="button" variant="secondary" disabled={busy.value} onClick={()=>void list()}>返回任务列表</Button>
-            <fieldset class="space-y-4" disabled={busy.value||attempted.value}>
+            {props.guided&&<ProcessSteps labels={['选择 Agent','填写任务','确认提交','执行任务']} current={confirming.value?2:1} actions={[undefined,()=>confirming.value=false]}/>}
+            <fieldset class="space-y-4" disabled={busy.value||attempted.value||confirming.value}>
                 {!props.formal&&<><label class="block">候选版本<select class="ui-select mt-1" required value={versionId.value} onChange={event=>versionId.value=(event.currentTarget as HTMLSelectElement).value}>
                     <option value="">请选择版本</option>{versions.value.map(version=><option key={version.id} value={version.id}>候选 v{version.version_no}</option>)}
                 </select></label>
@@ -163,7 +168,7 @@ export const AgentRuns = defineComponent((props:{agentId:string;onBusy:(busy:boo
                 <label class="block">{props.formal?'任务要求':'沙箱输入'}<textarea class="ui-textarea mt-1" required rows={4} maxlength={8000} value={input.value} onInput={event=>input.value=(event.currentTarget as HTMLTextAreaElement).value}/></label>
             </fieldset>
             {attempted.value&&<p>提交已尝试；重试沿用相同版本、输入和请求号，避免重复创建。修改内容请返回列表后重新创建。</p>}
-            <Button type="submit" busy={busy.value} disabled={loading.value||!versionId.value||!input.value.trim()}>{attempted.value?'重试提交':props.formal?'提交Agent任务':'提交沙箱任务'}</Button>
+            <Button type="submit" busy={busy.value} disabled={loading.value||!versionId.value||!input.value.trim()}>{attempted.value?'重试提交':props.guided&&!confirming.value?'下一步':props.formal?'提交Agent任务':'提交沙箱任务'}</Button>
         </form>:mode.value==='cancel'?<>
             <p>确认请求取消此任务？Worker 将停止提交后续结果；已经发生的调用与费用保留。</p>
             <Button busy={busy.value} onClick={()=>void cancel()}>确认取消</Button>
@@ -173,7 +178,16 @@ export const AgentRuns = defineComponent((props:{agentId:string;onBusy:(busy:boo
             <Button busy={busy.value} onClick={()=>void reconcile()}>确认关闭未知任务</Button>
             <Button variant="secondary" disabled={busy.value} onClick={()=>mode.value='detail'}>返回详情</Button>
         </>:<>
-            <div class="flex flex-wrap gap-2"><Button variant="secondary" onClick={()=>void list()}>返回任务列表</Button>
+            {props.formal&&detail.value&&<>
+                <DetailPageHeader code={detail.value.id} status={states[detail.value.status]}/>
+                <ProcessSteps labels={['创建任务','等待调度','执行分析',...(detail.value.steps.some(s=>s.node==='summary')?['汇总结果']:[]),
+                    detail.value.status==='cancelled'?'已取消':detail.value.status==='failed'?'执行失败':'执行完成']}
+                    current={detail.value.status==='queued'?1:active(detail.value)||detail.value.status==='reconciling'?2:detail.value.status==='succeeded'?5:detail.value.steps.some(s=>s.node==='summary')?4:3}
+                    issue={detail.value.status==='failed'?'failed':detail.value.status==='running'?'running':detail.value.status==='reconciling'?'expired':undefined}
+                    actions={[()=>tab.value=0,()=>tab.value=4,()=>tab.value=1,...(detail.value.steps.some(s=>s.node==='summary')?[()=>tab.value=1]:[]),()=>tab.value=0]}/>
+                <DetailTabs labels={['任务详情','执行过程','工具调用','费用明细','运行日志']} active={tab.value} select={i=>tab.value=i}/>
+            </>}
+            <div class="flex flex-wrap gap-2">{!props.initialRunId&&<Button variant="secondary" onClick={()=>void list()}>返回任务列表</Button>}
                 {detail.value&&<Button variant="secondary" disabled={loading.value} onClick={()=>void show(detail.value!.id)}>刷新任务</Button>}
                 {detail.value&&['queued','running','waiting_approval','waiting_external'].includes(detail.value.status)&&!detail.value.cancel_requested&&runnable()&&<Button variant="secondary" onClick={()=>mode.value='cancel'}>取消任务</Button>}
                 {props.formal&&detail.value?.status==='reconciling'&&runnable()&&<Button variant="secondary" onClick={()=>mode.value='reconcile'}>关闭未知结果任务</Button>}
@@ -193,10 +207,13 @@ export const AgentRuns = defineComponent((props:{agentId:string;onBusy:(busy:boo
                 <p role="status">状态：{detail.value.cancel_requested&&active(detail.value)?'取消处理中':states[detail.value.status]} · 截止：{shanghaiTime(detail.value.deadline_at)}</p>
                 {detail.value.cancel_requested&&active(detail.value)&&<p>已请求取消，等待 Worker 收尾；Worker 停止时将在恢复运行后处理。</p>}
                 {detail.value.error_code&&<p>结果代码：{detail.value.error_code}</p>}
+                <div hidden={tab.value!==0}>
                 {detail.value.answer&&<section><h3>任务结果</h3><p class="whitespace-pre-wrap break-words">{detail.value.answer}</p></section>}
+                </div><div hidden={tab.value!==3}>
                 {detail.value.costs?.length? <section><h3>模型用量与成本</h3>{detail.value.costs.map(cost=><p key={cost.attempt_id}>尝试 {cost.attempt_id} · {cost.tokens} tokens · {cost.currency===1?'CNY':'USD'} {cost.cost}{cost.status===1?`（待核验，保留预占 ${cost.reserved}）`:''}</p>)}</section>:null}
-                <details><summary>任务输入</summary><pre class="whitespace-pre-wrap break-words">{detail.value.input.request}</pre></details>
-                {!!detail.value.workflow_trace?.length&&<section class="space-y-2"><h3>工作流执行路径</h3>
+                </div><div hidden={tab.value!==0}><details open><summary>任务输入</summary><pre class="whitespace-pre-wrap break-words">{detail.value.input.request}</pre></details></div>
+                <div hidden={tab.value!==1&&tab.value!==2}>
+                {tab.value===1&&!!detail.value.workflow_trace?.length&&<section class="space-y-2"><h3>工作流执行路径</h3>
                     {[...new Set(detail.value.workflow_trace.map(step=>step.layer))].map(layer=><div key={layer} class="flex flex-wrap items-center gap-2">
                         <strong>第 {layer} 层</strong>{detail.value?.workflow_trace?.filter(step=>step.layer===layer).map(step=>
                             <span key={step.id} class={['rounded border border-line px-3 py-2',step.active?'text-brand':'text-muted']}>
@@ -204,16 +221,17 @@ export const AgentRuns = defineComponent((props:{agentId:string;onBusy:(busy:boo
                             </span>)}
                     </div>)}
                 </section>}
-                <h3>执行步骤</h3>
-                {!!detail.value.skipped?.length&&<p>未满足条件，已跳过：{detail.value.skipped.join('、')}</p>}
-                {!detail.value.steps.length&&<p>暂无已完成步骤</p>}
-                {detail.value.steps.map((item,index)=><div key={item.step_id||item.node} class="border-l-2 border-line py-2 pl-3">
+                <h3>{tab.value===2?'工具调用':'执行步骤'}</h3>
+                {tab.value===2&&!detail.value.steps.some(item=>item.node==='tool')&&<p>暂无工具调用</p>}
+                {tab.value===1&&!!detail.value.skipped?.length&&<p>未满足条件，已跳过：{detail.value.skipped.join('、')}</p>}
+                {tab.value===1&&!detail.value.steps.length&&<p>暂无已完成步骤</p>}
+                {detail.value.steps.filter(item=>tab.value!==2||item.node==='tool').map((item,index)=><div key={item.step_id||item.node} class="border-l-2 border-line py-2 pl-3">
                     <p class="text-brand">第 {index+1} 步 {item.stage}</p>
                     {detail.value?.costs?.filter(c=>c.attempt_id===item.attempt_id).map(c=><p key={c.attempt_id}>{c.tokens} tokens · {c.currency===1?'CNY':'USD'} {c.status===1?'预占 '+c.reserved:c.cost}</p>)}
                     <p>{{facts:'输入处理',summary:'结果汇总',model:'模型调用',tool:'工具查询'}[item.node]||item.node} · {shanghaiTime(item.completed_at)}{item.status?` · ${item.status===2?'已完成':'待确认'} · ${item.duration_ms}ms`:''}</p>{item.output!==null&&<pre class="whitespace-pre-wrap break-all">{JSON.stringify(item.output,null,2)}</pre>}</div>)}
-                <h3>执行事件（最近100条）</h3>
-                {detail.value.events.map(item=><p key={item.sequence}>{item.sequence}. {eventNames[item.type]??item.type}{item.payload.resumed?'（中断后接管）':''} · {shanghaiTime(item.created_at)}</p>)}
+                </div><div hidden={tab.value!==4}><h3>执行事件（最近100条）</h3>
+                <ExecutionTimeline entries={detail.value.events.map(item=>shanghaiTime(item.created_at)+' · '+(eventNames[item.type]??item.type)+(item.payload.resumed?'（中断后接管）':''))}/></div>
             </>}
         </>}
     </div>;
-}, {name:'AgentRuns',props:['agentId','onBusy','formal','debug','conversationId','initialRunId']});
+}, {name:'AgentRuns',props:['onSubmitted','guided','agentId','onBusy','formal','debug','conversationId','initialRunId']});

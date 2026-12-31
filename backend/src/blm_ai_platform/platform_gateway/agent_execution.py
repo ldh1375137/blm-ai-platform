@@ -172,6 +172,11 @@ async def cycle(body: AgentCycleInput, claims: Worker, request: Request):
         raise AppError(403, "service_scope_denied", "仅独立worker可执行任务")
     store, lease, run, actor, artifact = await execution_context(request, body)
     require_capability(actor, "model:invoke")
+    if run["input"].get("parent_run_id") or run["input"].get("context_sequence"):
+        from .chat_modes import agent_question
+        async with store.sessions() as db:
+            question = await agent_question(db, actor, run)
+        run = {**run, "input": {**run["input"], "request": question}}
     limits = artifact["limits"]
     if artifact.get("coordination", {}).get("mode") == "graph":
         from blm_ai_platform.platform_gateway.agent_workflow import execute_layer

@@ -12,7 +12,9 @@ ROUTES = {
     "/mcp/tools": "", "/mcp/servers": "", "/mcp/audits": "", "/mcp/calls": "",
     "/skills": "", "/skills/manage": "model:manage",
     "/agents": "agent:read",
-    "/agents/tasks": "agent:read", "/agents/releases": "agent:read",
+    "/agents/versions": "agent:read",
+    "/agents/evaluations": "agent:read",
+    "/agents/tasks": "agent:read",
     "/skills/audits": "skill:read",
 }
 ICONS = [
@@ -56,8 +58,9 @@ DEFAULT_MENUS = [
     (106, 90, "Skill配置", "/skills", "skillConfig", 2, 10),
     (902, 90, "操作日志", "/skills/audits", "log", 2, 30),
     (107, 100, "Agent配置", "/agents", "agentConfig", 2, 10),
-    (1001, 100, "任务管理", "/agents/tasks", "tasks", 2, 20),
-    (1002, 100, "评测与发布", "/agents/releases", "release", 2, 30),
+    (1003, 100, "版本管理", "/agents/versions", "release", 2, 20),
+    (1004, 100, "评测管理", "/agents/evaluations", "review", 2, 30),
+    (1001, 100, "任务管理", "/agents/tasks", "tasks", 2, 40),
     (80, 0, "集成管理", "", "integration", 1, 32),
     (313, 30, "资源管理", "/resources", "resources", 2, 45),
     (311, 80, "业务连接", "/connections", "link", 2, 10),

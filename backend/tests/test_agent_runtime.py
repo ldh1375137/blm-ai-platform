@@ -278,6 +278,16 @@ class AgentRuntimeMySQLTests(InvocationMySQLTests):
         self.assertEqual(result["costs"][0]["status"], 2)
         self.assertEqual(self.vendor_count, 1)
 
+        listing = self.accept(await self.request("GET", f"/agents/tasks?run_id={ident}&status=3", 201))
+        self.assertEqual(listing["total"], 1)
+        self.assertEqual(listing["items"][0]["id"], ident)
+        self.assertTrue(listing["items"][0]["agent_name"])
+        self.assertEqual(len(listing["items"][0]["costs"]), 1)
+        self.assertEqual(self.accept(await self.request("GET", "/agents/tasks?status=1", 201))["total"], 0)
+        self.accept(await self.request("GET", "/agents/tasks?start=2026-01-01T12:00:00", 201), 422)
+        self.identity.people[201].resource_access = []
+        self.assertEqual(self.accept(await self.request("GET", "/agents/tasks", 201))["total"], 0)
+
     async def test_agent_chat_cards_follow_private_conversation_owner_and_current_scope(self):
         from blm_ai_platform.platform_gateway.chat_models import conversation
         self.app.include_router(agent_tasks.chat_router)
@@ -286,13 +296,22 @@ class AgentRuntimeMySQLTests(InvocationMySQLTests):
             await db.execute(conversation.insert().values(id=99001,owner_user_id=201,title="合成任务会话"))
         result=self.accept(await self.request("POST",self.base,201,
             dict(request_key="chat-card",request="合成问题",conversation_id="99001")),201)
+        self.accept(await self.request("POST",self.base,201,
+            dict(request_key="invalid-parent",request="追问",conversation_id="99001",parent_run_id=result["id"])),409)
+        self.accept(await self.request("POST",self.base,202,
+            dict(request_key="private-parent",request="追问",conversation_id="99001",parent_run_id=result["id"])),403)
+        options=self.accept(await self.request("GET","/agents/chat-options?name=runtime-fixture",201))
+        self.assertEqual([item["id"] for item in options["items"]],[self.ident])
         path="/chat/conversations/99001/agent-runs"
         cards=self.accept(await self.request("GET",path,201))
         self.assertEqual(cards["total"],1)
         self.assertEqual(cards["items"][0]["id"],result["id"])
+        self.assertEqual(cards["items"][0]["agent_name"],"合成运行Agent")
+        self.assertEqual(cards["items"][0]["input"]["request"],"合成问题")
         self.accept(await self.request("GET",path,202),404)
         self.identity.people[201].resource_access=[]
         self.assertEqual(self.accept(await self.request("GET",path,201))["total"],0)
+        self.assertEqual(self.accept(await self.request("GET","/agents/chat-options",201))["total"],0)
         self.assertEqual(self.vendor_count,0)
 
     async def test_agent_process_exit_and_new_worker_restore_without_vendor_replay(self):
@@ -509,6 +528,14 @@ class AgentRuntimeMySQLTests(InvocationMySQLTests):
             if results["items"][0]["status"] != 1:
                 break
         result = results["items"][0]
+        for query in ("", f"&reports=true&report_id={proof['id']}"):
+            data = self.accept(await self.request("GET", f"/agents/catalog?agent_id={self.ident}{query}", 201))
+            self.assertEqual(data["items"][0]["id"], self.version)
+            self.assertEqual(data["items"][0]["evaluation_status"], 2)
+            self.assertEqual(data["items"][0]["report_id"], result["id"])
+            if query:
+                self.assertEqual(data["items"][0]["cases"], cases)
+                self.assertIn("costs", data["items"][0])
         self.assertEqual(result["status"], 2, result)
         self.assertEqual(len(result["results"]["cases"]), len(cases))
         current = self.accept(await self.request("GET", f"/agents/{self.ident}", 201))

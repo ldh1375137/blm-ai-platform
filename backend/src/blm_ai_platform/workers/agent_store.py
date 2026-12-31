@@ -44,7 +44,7 @@ class RunStore:
         self.run_mode = run_mode
 
     async def submit_sandbox(self, *, agent_id, version_id, initiator_user_id, request_key, request,
-        department_id=0, _formal=False, _evaluation=False, trace_id="", request_id="", conversation_id=0):
+        department_id=0, _formal=False, _evaluation=False, trace_id="", request_id="", conversation_id=0, chat_input=None):
         """入口负责主体与对象授权；固定沙箱不调用模型或业务工具"""
         if (any(type(value) is not int or not 0 < value < 2**63 for value in (agent_id, version_id, initiator_user_id))
             or not isinstance(request_key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", request_key)
@@ -75,7 +75,7 @@ class RunStore:
                 artifact_hash=version["artifact_hash"], initiator_user_id=initiator_user_id,
                 department_id=department_id, source="evaluation" if _evaluation else "chat" if conversation_id else "web" if _formal else "sandbox",
                 run_mode=3 if _evaluation else 1 if _formal else 2,
-                request_key=request_key, input=dict(request=request),
+                request_key=request_key, input=chat_input or dict(request=request),
                 status=1, deadline_at=now + timedelta(seconds=limits.run_timeout_seconds),
                 create_user_id=initiator_user_id, create_user_name="sandbox")
             if _formal or _evaluation:
@@ -88,6 +88,20 @@ class RunStore:
                 .with_for_update())).mappings().one()
             if any(row[key] != values[key] for key in ("agent_id", "agent_version_id", "artifact_hash", "input", "run_mode")):
                 raise AppError(409, "agent_request_key_conflict", "幂等键对应的任务参数已变化")
+            if row["id"] == ident and conversation_id and _formal:
+                from blm_ai_platform.platform_gateway.chat_models import conversation
+                chat = (await db.execute(sa.select(conversation).where(conversation.c.id == conversation_id,
+                    conversation.c.tenant_id == 0, conversation.c.is_deleted == 0,
+                    conversation.c.owner_user_id == initiator_user_id).with_for_update())).mappings().one_or_none()
+                if not chat or chat["active_run_id"]:
+                    raise AppError(409, "chat_unavailable", "会话不可用或仍在生成")
+                config = dict(request_mode=row["input"].get("request_mode", "agent"), execution_mode="agent",
+                              agent_id=str(agent_id), agent_name=artifact["name"], version_no=version["version_no"],
+                              run_id=str(ident), model=(chat["chat_config"] or {}).get("model", ""))
+                changes = dict(chat_config=config, modify_date=now, lock_version=chat["lock_version"] + 1)
+                if chat["title"] == "新对话":
+                    changes["title"] = request.strip().replace("\n", " ")[:40]
+                await db.execute(conversation.update().where(conversation.c.id == conversation_id).values(**changes))
             if row["id"] == ident:
                 event_id = await self._event(db, row, "run.created", {})
                 await db.execute(agent_outbox.insert().values(id=identifier(), run_id=ident,
