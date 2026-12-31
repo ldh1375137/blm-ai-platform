@@ -1,3 +1,5 @@
+import { useEditorRoute } from '../components/editor-page';
+import { notifySuccess } from '../components/tips';
 import { dictionaryLabel, dictionaryOptions } from '../lib/dictionaries';
 import { computed, defineComponent, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { RouterLink } from 'vue-router';
@@ -26,7 +28,7 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
     const page = ref(1), total = ref(0), name = ref(''), query = ref('');
     const items = ref<SkillSummary[]>([]), available = ref<SkillVersion[]>([]);
     const loading = ref(false), busy = ref(false), dialogLoading = ref(false);
-    const error = shallowRef<unknown>(null), modalError = shallowRef<unknown>(null), notice = ref('');
+    const error = shallowRef<unknown>(null), modalError = shallowRef<unknown>(null);
     const dialog = ref<'edit' | 'detail' | 'versions' | 'publish' | 'disable' | 'delete' | null>(null);
     const selected = ref<SkillDetail | null>(null), draft = ref<SkillContent>(emptyDraft());
     const options = ref<SkillOptions>({ tools: [], roles: [] });
@@ -108,27 +110,30 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
         detailPage.value = 1; detailTotal.value = 0; versions.value = [];
         dialogLoading.value = true;
         try {
-            if (!props.manage && id) {
-                const result = await api.availableSkill(id, current.signal);
-                if (!current.signal.aborted) published.value = result;
-            } else {
-                const record=id ? await api.skillDetail(id,current.signal) : null;
-                if (current.signal.aborted) return;
-                selected.value = record;
-                if (record) {
-                    draft.value = { code: record.code, name: record.name, description: record.description,
-                        instructions: record.instructions, tools: [...record.tools], example: record.example };
-                    limitTools.value = record.tools.length > 0;
+            const record = !id ? null : props.manage
+                ? await api.skillDetail(id, current.signal, mode === 'detail')
+                : await api.availableSkill(id, current.signal, true);
+            if (current.signal.aborted) return;
+            if (record) {
+                if ('version_id' in record) published.value = record;
+                else selected.value = record;
+                draft.value = { code: record.code, name: record.name, description: record.description,
+                    instructions: record.instructions, tools: [...record.tools], example: record.example };
+                limitTools.value = record.tools.length > 0;
+                if (mode === 'detail') {
+                    options.value.tools = record.linked_tools ?? [];
+                    toolsReady.value = record.linked_tools != null;
+                    if (!toolsReady.value && limitTools.value && can(auth.user, 'skill:edit')) void loadTools();
                 }
-                formReady.value = true;
-                if (mode === 'edit' && limitTools.value) void loadTools();
-                if (mode === 'versions') await history();
             }
+            formReady.value = true;
+            if (mode === 'edit' && limitTools.value) void loadTools();
+            if (mode === 'versions') await history();
         } catch (failure) { if (!current.signal.aborted) modalError.value = failure; }
         finally { if (alive && dialog.value === mode && dialogController === current) dialogLoading.value = false; }
     }
     async function submit(event?: SubmitEvent) {
-        event?.preventDefault(); if (busy.value || dialogLoading.value) return;
+        event?.preventDefault(); if (dialog.value === 'detail' || busy.value || dialogLoading.value) return;
         busy.value = true; modalError.value = null;
         try {
             const item = selected.value, mode = dialog.value;
@@ -140,7 +145,7 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
                 else await api.createSkill(body, publish);
             } else if (item && (mode === 'publish' || mode === 'disable' || mode === 'delete')) await api.skillAction(item.id, mode, item.version);
             else return;
-            if (alive) { close(); notice.value = '操作已完成。'; await load(); }
+            if (alive) { close(); notifySuccess('操作已完成。'); await load(); }
         } catch (failure) { if (alive) modalError.value = failure; }
         finally { if (alive) busy.value = false; }
     }
@@ -149,12 +154,28 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
         <p>工具范围：{item.tools.length ? item.tools.join('、') : '继承用户可用工具'}</p><pre class="whitespace-pre-wrap break-words">{item.instructions}</pre>
     </div>;
 
+    const editPage = useEditorRoute({
+        ready: () => !loading.value,
+        active: () => dialog.value === 'edit' || dialog.value === 'detail',
+        detail(id) {
+            if (!(props.manage ? items.value : available.value).some(row => row.id === id)) return false;
+            void open('detail', id);
+            return true;
+        },
+        busy: () => busy.value, close,
+        open(id) {
+            if (!can(auth.user,'skill:edit') || !can(auth.user,'skill:read')) return false;
+            void open('edit', id || undefined);
+            return true;
+        },
+    });
+
     return () => {
         if (props.manage && !can(auth.user,'skill:read')) return <ErrorNotice error="没有Skill查看能力。" />;
         return <>
             <PageHeader eyebrow="SKILLS" title="Skill配置" action={can(auth.user,'skill:edit')
-                ? <Button onClick={() => void open('edit')}><Plus size={14} />新增</Button> : undefined} />
-            <ErrorNotice error={error.value} />{notice.value && <p role="status" class="mb-3 text-sm text-brand">{notice.value}</p>}
+                ? <Button onClick={() => editPage()}><Plus size={14} />新增</Button> : undefined} />
+            <ErrorNotice error={error.value} />
             <Panel><form class="system-filter-bar" onSubmit={search}>
                 <label>Skill名称<input class="ui-input" value={name.value} maxlength={100} placeholder="请输入（支持模糊查询）"
                     onInput={event => name.value = (event.target as HTMLInputElement).value} /></label>
@@ -165,12 +186,12 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
                 <thead><tr>{['序号', 'Skill名称', '编码', '用途', '发布版本', ...(props.manage ? ['状态'] : []), '操作'].map(title =>
                     <th key={title} class={title === '操作' || title === '状态' ? 'table-action' : undefined}>{title}</th>)}</tr></thead>
                 <tbody>{props.manage ? items.value.map((item, index) => <tr key={item.id}>
-                    <td class="table-index">{(page.value - 1) * PAGE_SIZE + index + 1}</td><td><DetailLink onClick={() => void open('detail',item.id)}>{item.name}</DetailLink></td><td>{item.code}</td><td>{item.description}</td>
+                    <td class="table-index">{(page.value - 1) * PAGE_SIZE + index + 1}</td><td><DetailLink to={editPage.detailTo(item.id)}>{item.name}</DetailLink></td><td>{item.code}</td><td>{item.description}</td>
                     <td>{item.published_version ? <DetailLink onClick={() => void open('versions', item.id)}>v{item.published_version}</DetailLink> : '未发布'}</td>
                     <td class="table-action"><Badge tone={item.pending ? 'warning' : item.status === 1 ? 'success' : 'neutral'}>
                         {dictionaryLabel('skill_status', item.pending ? 'pending' : item.status)}</Badge></td>
                     <td class="table-action"><div class="skill-row-actions">
-                        {can(auth.user,'skill:edit') && <Button variant="ghost" onClick={() => void open('edit', item.id)}>编辑</Button>}
+                        {can(auth.user,'skill:edit') && <Button variant="ghost" onClick={() => editPage(item.id)}>编辑</Button>}
                         {can(auth.user,'skill:publish') && (item.status !== 1 || item.pending) &&
                             <Button variant="ghost" onClick={() => void open('publish', item.id)}>发布</Button>}
                         {can(auth.user,'skill:publish') && item.status === 1 &&
@@ -178,7 +199,7 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
                         {can(auth.user,'skill:delete') && <Button variant="ghost" onClick={() => void open('delete', item.id)}>删除</Button>}
                     </div></td>
                 </tr>) : available.value.map((item, index) => <tr key={item.id}>
-                    <td class="table-index">{(page.value - 1) * PAGE_SIZE + index + 1}</td><td><DetailLink onClick={() => void open('detail', item.id)}>{item.name}</DetailLink></td><td>{item.code}</td><td>{item.description}</td><td>v{item.version}</td>
+                    <td class="table-index">{(page.value - 1) * PAGE_SIZE + index + 1}</td><td><DetailLink to={editPage.detailTo(item.id)}>{item.name}</DetailLink></td><td>{item.code}</td><td>{item.description}</td><td>v{item.version}</td>
                     <td class="table-action">
                         <RouterLink class="ui-button ui-button--ghost" to={{ path: '/', query: { skill: item.id } }}>前往工作台使用</RouterLink></td>
                 </tr>)}</tbody>
@@ -186,12 +207,12 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
                 {loading.value ? '正在读取Skill…' : error.value ? '读取失败，请重试' : props.manage ? '暂无匹配Skill，可创建或调整查询条件' : '暂无可用Skill，请联系管理员发布并授权'}</p>}
                 <AccessPagination page={page.value} total={total.value} loading={loading.value} onPage={value => page.value = value} />
             </Panel>
-            {dialog.value && <Modal title={{ edit: selected.value ? '编辑Skill' : '新增', detail: 'Skill详情',
+            {dialog.value && <Modal page={dialog.value === 'edit' || dialog.value === 'detail'} title={{ edit: selected.value ? '编辑 Skill' : '新增 Skill', detail: 'Skill详情',
                 publish: '发布确认', disable: '停用确认', delete:'删除确认', versions: '发布版本' }[dialog.value]}
                 class={['skill-modal', (dialog.value === 'publish' || dialog.value === 'disable' || dialog.value === 'delete') && 'skill-modal--compact']}
                 busy={busy.value} error={modalError.value} onClose={close} v-slots={{ footer: () => <>
-                    <Button type="button" variant="secondary" disabled={busy.value} onClick={close}>
-                        {['publish', 'disable', 'delete'].includes(dialog.value || '') ? '取消' : '关闭'}</Button>
+                    {dialog.value !== 'edit' && <Button type="button" variant="secondary" disabled={busy.value} onClick={close}>
+                        {['publish', 'disable', 'delete'].includes(dialog.value || '') ? '取消' : '关闭'}</Button>}
                     {dialog.value === 'edit' && can(auth.user, 'skill:edit') && <>
                         <Button type="submit" form="skill-form" variant="secondary" busy={busy.value} disabled={!canSave.value}>保存草稿</Button>
                         {can(auth.user, 'skill:publish') && canPublishDraft.value &&
@@ -201,14 +222,14 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
                         disabled={!formReady.value || !selected.value} onClick={() => void submit()}>确认{dialog.value === 'publish' ? '发布' : dialog.value === 'delete' ? '删除' : '停用'}</Button>}
                 </> }}>
                 {dialogLoading.value ? <p role="status">正在读取…</p> : modalError.value && !selected.value && !published.value && dialog.value !== 'edit' ? null
-                : dialog.value === 'edit' ? <form id="skill-form" onSubmit={event => void submit(event)}><fieldset disabled={busy.value || !formReady.value} class="skill-form-grid">
+                : dialog.value === 'edit' || dialog.value === 'detail' ? <form id="skill-form" onSubmit={event => void submit(event)}><fieldset disabled={dialog.value === 'detail' || busy.value || !formReady.value} class="skill-form-grid">
                     <Field label="Skill名称" defaultValue={draft.value.name} required maxlength={100} onInput={event => draft.value.name = (event.target as HTMLInputElement).value} />
                     <Field label="编码" defaultValue={draft.value.code} required maxlength={64} pattern="[a-z][a-z0-9-]*" disabled={!!selected.value}
                         onInput={event => draft.value.code = (event.target as HTMLInputElement).value} />
                     <Field class="skill-full-row" label="用途说明" defaultValue={draft.value.description} required maxlength={1000} onInput={event => draft.value.description = (event.target as HTMLInputElement).value} />
                     <div class="skill-full-row"><label for="skill-instructions" class="ui-field-label">任务说明（Markdown）</label><textarea id="skill-instructions" class="ui-textarea" rows={7}
                         required maxlength={8000} value={draft.value.instructions} onInput={event => draft.value.instructions = (event.target as HTMLTextAreaElement).value} /></div>
-                    <details class="skill-full-row skill-advanced" open={!!selected.value?.tools.length}>
+                    <details class="skill-full-row skill-advanced" open={dialog.value === 'detail' || !!selected.value?.tools.length}>
                         <summary>更多设置</summary><div class="skill-advanced-content">
                         <Field label="使用示例" defaultValue={draft.value.example} maxlength={1000} onInput={event => draft.value.example = (event.target as HTMLInputElement).value} />
                         <div><label for="skill-tool-mode" class="ui-field-label">工具范围</label>
@@ -217,7 +238,18 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
                                 if (limitTools.value && !toolsReady.value && !toolLoading.value) void loadTools();
                             }}><option value="inherit">继承用户可用工具（默认）</option><option value="restricted">限定工具范围</option></select></div>
                         <p class="text-sm text-muted">模型自动调用工具，业务权限仍按当前用户校验。</p>
-                        {limitTools.value && <div class="skill-tool-picker"><ErrorNotice error={toolError.value} />
+                        {limitTools.value && dialog.value === 'detail' && <>
+                            <ErrorNotice error={toolError.value}/>
+                            {toolLoading.value ? <p role="status">正在读取工具名称…</p> :
+                                !toolsReady.value ? <p>暂未获取到工具名称</p> :
+                                <div class="skill-linked-tools" aria-label="已关联工具">
+                                    {draft.value.tools.map(name => {
+                                        const title = options.value.tools.find(tool => tool.name === name)?.title;
+                                        return <span key={name}>{title && title !== name ? title : '工具名称不可用'}</span>;
+                                    })}
+                                </div>}
+                        </>}
+                        {limitTools.value && dialog.value === 'edit' && <div class="skill-tool-picker"><ErrorNotice error={toolError.value} />
                         <div class="skill-tool-search"><label for="skill-tool-query" class="sr-only">搜索工具</label>
                             <input id="skill-tool-query" class="ui-input" value={toolQuery.value} maxlength={100} placeholder="搜索工具名称或编码"
                                 onKeydown={event => { if (event.key === 'Enter') event.preventDefault(); }}
@@ -233,9 +265,10 @@ const SkillSection = defineComponent((props: { manage: boolean }) => {
                         </label>)}</div>{!filteredTools.value.length && <p role="status">{toolLoading.value ? '正在读取工具…' : toolError.value ? '读取失败，请刷新重试' : '暂无匹配工具'}</p>}
                         <AccessPagination page={toolPage.value} total={filteredTools.value.length} loading={toolLoading.value} onPage={value => toolPage.value = value} />
                     </div>}</div></details>
-                    <p class="skill-full-row text-sm text-muted">保存草稿不会影响已发布的版本。</p>
-                </fieldset></form> : dialog.value === 'detail' ? selected.value ? contentView(selected.value) : published.value && <>{contentView(published.value)}<p class="mt-3 text-sm">当前发布：v{published.value.version}</p>
-                    <RouterLink class="ui-button ui-button--primary mt-4" to={{ path: '/', query: { skill: published.value.id } }}>前往工作台使用</RouterLink></>
+                    {dialog.value === 'edit' && <p class="skill-full-row text-sm text-muted">保存草稿不会影响已发布的版本。</p>}
+                    {published.value && <div class="skill-full-row"><p>当前发布：v{published.value.version}</p>
+                        <RouterLink class="ui-button ui-button--primary mt-4" to={{ path: '/', query: { skill: published.value.id } }}>前往工作台使用</RouterLink></div>}
+                </fieldset></form>
                 : dialog.value === 'publish' || dialog.value === 'disable' || dialog.value === 'delete' ? <div class="skill-dialog-content">
                     <p class="skill-dialog-name">{selected.value?.name}</p>
                     <p>{dialog.value === 'publish' ? `发布为 v${(selected.value?.published_version ?? 0) + 1}，供具有Skill读取能力的用户使用。` : dialog.value === 'delete' ? '删除后从管理目录移除，不再接受新运行。' : '停用后不再接受新运行。'}</p>
@@ -277,8 +310,16 @@ export const SkillAuditsPage = defineComponent(() => {
         } catch (failure) { if (!controller.signal.aborted) error.value = failure; }
         finally { if (!controller.signal.aborted) loading.value = false; }
     }, { immediate: true });
+    const auditPage = useEditorRoute({
+        ready: () => !loading.value, active: () => !!selected.value, busy: () => false,
+        close() { selected.value = null; },
+        detail(id) {
+            selected.value = rows.value.find(row => row.id === id) ?? null;
+            return !!selected.value;
+        },
+    });
     function detail(item: SkillAudit) {
-        return <Modal title="操作详情" class="skill-modal" onClose={() => selected.value = null}>
+        return <Modal page title="操作详情" class="skill-modal" onClose={() => selected.value = null}>
             <div class="grid gap-3 text-sm">
                 <p>{item.skill_name} · {dictionaryLabel('skill_action', item.action)} · {item.actor} · {shanghaiTime(item.created_at)}</p>
                 <p class="text-muted break-all">请求 ID：{item.request_id || '—'}</p>
@@ -314,7 +355,7 @@ export const SkillAuditsPage = defineComponent(() => {
             <div class="table-scroll"><table class="ui-table">
                 <thead><tr><th>请求 ID</th><th>Skill名称</th><th>动作</th><th>操作人</th><th>时间</th></tr></thead>
                 <tbody>{rows.value.map(item => <tr key={item.id}>
-                    <td><DetailLink onClick={() => selected.value = item}>{item.request_id || '查看详情'}</DetailLink></td>
+                    <td><DetailLink to={auditPage.detailTo(item.id)}>{item.request_id || '查看详情'}</DetailLink></td>
                     <td>{item.skill_name}</td><td>{dictionaryLabel('skill_action', item.action)}</td>
                     <td>{item.actor}</td><td>{shanghaiTime(item.created_at)}</td>
                 </tr>)}</tbody>

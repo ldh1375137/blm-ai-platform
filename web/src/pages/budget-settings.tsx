@@ -1,3 +1,4 @@
+import { notifySuccess } from '../components/tips';
 import { defineComponent, ref, toRefs, watch } from 'vue';
 
 import { useAuth } from '../auth';
@@ -14,7 +15,6 @@ export const BudgetSettingsPage = defineComponent(() => {
     const loading = ref(false);
     const busy = ref(false);
     const error = ref<unknown>(null);
-    const success = ref('');
     const revision = ref(0);
     watch(() => [can(user.value,'budget:manage'), revision.value], (_value, _previous, onCleanup) => {
         if (!can(user.value,'budget:manage')) return;
@@ -28,19 +28,19 @@ export const BudgetSettingsPage = defineComponent(() => {
     }, { immediate: true, flush: 'post' });
     async function saveBudget(event: SubmitEvent, currency: ModelCurrency, current?: CompanyModelBudget) {
         event.preventDefault(); const fields = new FormData(event.currentTarget as HTMLFormElement);
-        busy.value = true; error.value = null; success.value = '';
+        busy.value = true; error.value = null;
         try {
             await api.saveCompanyModelBudget(currency, { monthly_limit: String(fields.get('amount')),
                 status: Number(fields.get('status')), version: current?.version ?? 0,
                 reason: String(fields.get('reason')) });
-            budgetCurrency.value = null; success.value = `${currency} 公司预算规则已保存。`; revision.value++;
+            budgetCurrency.value = null; notifySuccess(`${currency} 公司预算规则已保存。`); revision.value++;
         } catch (failure) { error.value = failure; } finally { busy.value = false; }
     }
     return () => {
         if (!can(user.value,'budget:manage')) return <Panel class="p-8 text-center">仅平台管理员可配置预算。</Panel>;
         return <>
         <PageHeader eyebrow="BUDGET SETTINGS" title="预算配置" />
-        <ErrorNotice error={error.value} />{success.value && <p role="status" class="mb-3 text-sm text-brand">{success.value}</p>}
+        <ErrorNotice error={error.value} />
         {policy.value && <Panel class="mb-3 p-4"><h2 class="mb-2 text-sm font-medium">自动汇率</h2><p class="text-sm">{policy.value.rate_available ? `1 USD ≈ ${formatMoney(policy.value.usd_cny)} CNY` : '汇率暂不可用，稍后自动重试'}</p><p class="mt-2 text-xs text-muted">来源：{policy.value.source} · 每小时更新{policy.value.rate_date ? ` · 汇率日期：${policy.value.rate_date}` : ''}。两种币种共用额度，按 {policy.value.currency} 记账。</p></Panel>}
 
         <Panel class="mt-3 p-4"><h2 class="mb-2 text-sm font-medium">公司共享月度金额上限</h2><p class="mb-4 text-xs leading-6 text-muted">调用前预占预算，结束后按用量结算。公司预算未配置或停用时无法调用。</p>

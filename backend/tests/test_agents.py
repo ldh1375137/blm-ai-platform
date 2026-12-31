@@ -11,10 +11,8 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from test_model_access import AccessMySQLFixture, FixtureIdentityClient
-from blm_ai_platform.auth_service import governance
 from blm_ai_platform.auth_service.governance_models import delegation, resource, resource_access
 from blm_ai_platform.auth_service.models import platform_user, local_credential, auth_user_role
-from blm_ai_platform.auth_service.routes import Account
 from blm_ai_platform.auth_service.system_models import role_permission
 from blm_ai_platform.platform_gateway import agents
 from blm_ai_platform.platform_gateway.agent_models import agent, agent_audit, agent_version
@@ -28,11 +26,65 @@ from blm_ai_platform.shared.app_factory import create_service_app
 from blm_ai_platform.shared.browser_auth import BrowserPrincipal
 from blm_ai_platform.shared.db.connection import create_mysql_engine
 from blm_ai_platform.shared.db.schema import schema_revision_supported
-from blm_ai_platform.shared.errors import AppError
 from blm_ai_platform.shared.settings import ServiceSettings
 
 
 class AgentInputTests(TestCase):
+    def test_graph_rejects_cycles_orphans_unlinked_references_and_invalid_branches(self):
+        from blm_ai_platform.platform_gateway.agent_schemas import Workflow
+        a = dict(id="n1", kind="model", target="1", title="A", x=20, y=30)
+        b = dict(a, id="n2")
+        edge = dict(source="n1", target="n2")
+        for nodes, links in [([a, b], []), ([a,b], [edge, dict(source="n2",target="n1")]),
+                ([a,dict(b, mapping="{{n3}}")], [edge]), ([a,b], [dict(edge,branch="yes")]),
+                ([dict(a, kind="condition", match="test"), b], [dict(edge,branch="yes")]),
+                ([a, b], [edge,edge]), ([a,dict(b,kind="tool",mapping="[]")],[edge])]:
+            with self.subTest(nodes=nodes, links=links), self.assertRaises(ValidationError):
+                Workflow(nodes=nodes, edges=links)
+
+    def test_graph_mapping_preserves_native_values_and_does_not_expand_input(self):
+        from blm_ai_platform.platform_gateway.agent_workflow import render
+        from blm_ai_platform.shared.errors import AppError
+        ctx = dict(input="{{n1.name}}", n1='{"rows":[{"id":123}]}')
+        self.assertEqual(render(dict(id="{{n1.rows.0.id}}", text="任务 {{input}}"),ctx),
+            dict(id=123, text="任务 {{n1.name}}"))
+        with self.assertRaises(AppError):
+            render("{{n1.missing}}", ctx)
+
+    def test_coordination_cannot_nest_duplicate_or_start_with_condition(self):
+        node = dict(agent_id="1", goal="查询")
+        for config in [dict(mode="team", nodes=[node], delegatable=True),
+                dict(mode="team", nodes=[node, node]), dict(mode="flow", nodes=[]),
+                dict(mode="flow", nodes=[dict(node, when_contains="缺货")]),
+                dict(mode="single", delegatable=True),
+                dict(mode="flow", nodes=[dict(node, agent_id=str(i)) for i in range(1, 7)])]:
+            with self.subTest(config=config), self.assertRaises(ValidationError):
+                AgentDraft(coordination=config)
+
+    def test_planner_rejects_empty_duplicate_or_injected_fields(self):
+        from blm_ai_platform.platform_gateway.agent_coordination import planned_steps
+        from blm_ai_platform.shared.errors import AppError
+        for plan in ['[]', 'not json', '[{"agent_id":"1","goal":"查询","tools":["external"]}]',
+                '[{"agent_id":"1","goal":"A"},{"agent_id":"1","goal":"B"}]']:
+            with self.subTest(plan=plan), self.assertRaises(AppError):
+                planned_steps(plan, [dict(agent_id="1"), dict(agent_id="2")])
+
+    def test_flow_uses_last_executed_answer_and_reserves_summary(self):
+        from blm_ai_platform.platform_gateway.agent_coordination import initial_state, advance, stage_input
+        nodes = [dict(agent_id=str(i), name=f"成员{i}", when_contains=word, goal="测试")
+            for i, word in enumerate(["", "异常", "正常"], 1)]
+        config = dict(mode="flow", review=False, nodes=nodes)
+        state = initial_state(config)
+        self.assertTrue(advance(state, config, "正常"))
+        self.assertEqual(state["skipped"], ["成员2"])
+        members = {"3": dict(artifact=dict(name="成员3", tools=[dict(name="lookup")], limits=dict(max_model_calls=3)))}
+        _, tools, label, _, _ = stage_input(dict(coordination=config), members, state, "合成问题", 2)
+        self.assertEqual(label, "成员3")
+        self.assertEqual(tools, [])
+        self.assertTrue(advance(state, config, "完成"))
+        self.assertEqual(state["stage"], "summary")
+        self.assertFalse(advance(state, config, "最终结果"))
+
     def test_limits_and_identifiers_fail_closed(self):
         for changes in [dict(max_model_calls=9), dict(parallel_reads=3), dict(parallel_writes=2),
             dict(max_cost="0"), dict(max_tokens=True), dict(run_timeout_seconds=2, node_timeout_seconds=3)]:
@@ -97,7 +149,7 @@ class AgentMySQLFixture(AccessMySQLFixture):
         self.identity = FixtureIdentityClient()
         self.cookies = {201: "a" * 43, 202: "b" * 43}
         for uid, token in self.cookies.items():
-            person = BrowserPrincipal(id=str(uid), username=f"agent_{uid}", display_name="合成人员", admin=uid == 201,
+            person = BrowserPrincipal(id=str(uid), username=f"agent_{uid}", display_name="合成人员", admin=False,
                 permissions=["agent:*"], resource_access=[dict(resource_type="model", resource_id="1", action="invoke", environment=1)])
             self.identity.people[uid] = person
             self.identity.tokens[token] = person
@@ -125,18 +177,38 @@ class AgentMySQLFixture(AccessMySQLFixture):
         self.accept(await self.request("PUT", f"/agents/{ident}/draft", 201, self.draft_body()))
         return ident
 
-    async def registration(self, ident, uid=201):
-        actor = Account(id=uid, username=f"agent_{uid}", display_name="合成人员", status=1, admin=False,
-            credential_status=1, session_version=1, department_id=0, role_ids=[61], permissions=["agent:*"], managed_department_ids=[])
-        async with async_sessionmaker(self.root_engine)() as db:
-            return await governance.register_agent(governance.AgentRegistration(agent_id=ident), actor, db,
-                SimpleNamespace(app=self.app))
-
 
 class AgentMySQLTests(AgentMySQLFixture):
+    async def test_graph_debug_routes_samples_without_dispatch(self):
+        a = dict(id="n1", kind="condition", match="缺货", title="条件", x=20, y=30)
+        b = dict(id="n2", kind="model", target="1", title="模型", x=120, y=30)
+        c = dict(id="n3", kind="merge", title="结果", x=300, y=30)
+        graph = dict(nodes=[a,b,c],edges=[dict(source="n1",target="n2",branch="yes"),
+            dict(source="n1",target="n3",branch="no"),dict(source="n2",target="n3")])
+        for text, hit in [("缺货",True),("正常",False)]:
+            body=dict(workflow=graph, question=text, samples=dict(n2="查询记录"))
+            trace=self.accept(await self.request("POST", "/agents/workflow-debug", 201, body))["trace"]
+            self.assertEqual(trace[1]["active"],hit)
+            self.assertEqual(trace[2]["output"], {"n2":"查询记录"} if hit else {"n1":"正常"})
+        self.identity.people[202].permissions=["agent:read"]
+        self.accept(await self.request("POST", "/agents/workflow-debug", 202, body),403)
+
+    async def test_preview_checks_configuration_without_saving_or_running(self):
+        ident = await self.prepared()
+        data = self.draft_body()
+        del data["lock_version"]
+        body = dict(id=ident, **data)
+        result = self.accept(await self.request("POST", "/agents/preview", 201, body))
+        self.assertIn("模型推理", result["steps"])
+        body["draft"]["coordination"] = dict(mode="flow", nodes=[dict(agent_id=ident, goal="分析")])
+        self.accept(await self.request("POST", "/agents/preview", 201, body), 422)
+        self.assertEqual(self.accept(await self.request("GET", f"/agents/{ident}/versions", 201))["total"], 0)
+        self.assertEqual(self.accept(await self.request("GET", f"/agents/{ident}", 201))["lock_version"], 1)
+
     async def test_agent_delete_requires_current_edit_scope_and_preserves_history(self):
         ident = await self.prepared()
         self.accept(await self.request("POST", f"/agents/{ident}/versions", 201, dict(draft_lock_version=1)), 201)
+        self.identity.people[202].permissions = ["agent:read"]
         path = f"/agents/{ident}/delete"
         current = dict(lock_version=2)
         self.accept(await self.request("POST", path, 202, current), 403)
@@ -169,8 +241,9 @@ class AgentMySQLTests(AgentMySQLFixture):
         await self.modify(sa.text("UPDATE alembic_version SET version_num='20261225_0028'"))
         self.accept(await self.request("GET", "/agents", 201), 503)
 
-    async def test_administrator_and_capability_do_not_bypass_object_scope(self):
+    async def test_reader_needs_current_environment_object_scope(self):
         ident = await self.created()
+        self.identity.people[201].permissions = ["agent:read"]
         self.accept(await self.request("GET", f"/agents/{ident}", 201), 403)
         self.allow(ident, environment=3)
         self.accept(await self.request("GET", f"/agents/{ident}", 201), 403)
@@ -180,30 +253,21 @@ class AgentMySQLTests(AgentMySQLFixture):
         self.identity.people[201].permissions = []
         self.accept(await self.request("GET", f"/agents/{ident}", 201), 403)
 
-    async def test_recovery_lists_only_creator_metadata_and_registration_is_replay_safe(self):
+    async def test_recovery_lists_only_creator_metadata_without_individual_registration(self):
         ident = await self.created()
         result = self.accept(await self.request("GET", "/agents/registration-options", 201))
         self.assertEqual(set(result["items"][0]), {"id", "code", "name"})
         self.assertEqual(self.accept(await self.request("GET", "/agents/registration-options", 202))["total"], 0)
-        with self.assertRaises(AppError) as caught:
-            await self.registration(ident, 202)
-        self.assertEqual(caught.exception.status_code, 403)
-        self.assertFalse((await self.registration(ident))["replayed"])
-        await self.modify(resource_access.update().where(resource_access.c.resource_id == int(ident)).values(status=0))
-        self.assertTrue((await self.registration(ident))["replayed"])
         async with self.root_engine.connect() as db:
-            self.assertEqual(await db.scalar(sa.select(sa.func.count()).select_from(resource_access).where(resource_access.c.status == 1)), 0)
+            self.assertEqual(await db.scalar(sa.select(sa.func.count()).select_from(resource_access)), 0)
 
-    async def test_root_creator_registration_does_not_duplicate_object_grants(self):
+    async def test_admin_can_view_without_individual_grants(self):
         ident = await self.created()
-        await self.modify(delegation.insert().values(id=6102, admin_user_id=201, subjects=["*"], resources=[],
-            valid_until=datetime(2999, 1, 1), status=1))
-        await self.modify(delegation.insert().values(id=6103, admin_user_id=201, subjects=["*"], resources=[],
-            valid_until=datetime(2998, 1, 1), status=1))
-        self.assertFalse((await self.registration(ident))["replayed"])
+        self.identity.people[201].admin = True
+        self.identity.people[201].permissions = ["agent:read"]
+        self.accept(await self.request("GET", f"/agents/{ident}", 201))
         async with self.root_engine.connect() as db:
-            actions = list((await db.scalars(sa.select(resource_access.c.action))).all())
-        self.assertEqual(sorted(actions), ["edit", "manage_access", "publish", "view"])
+            self.assertEqual(await db.scalar(sa.select(sa.func.count()).select_from(resource_access)), 0)
 
     async def test_concurrent_edit_and_candidate_each_have_one_winner(self):
         ident = await self.created()
@@ -250,6 +314,7 @@ class AgentMySQLTests(AgentMySQLFixture):
     async def test_skill_and_tool_contracts_are_frozen_and_stale_skill_is_rejected(self):
         tool = api_tools(self.app.state.settings)[0]
         self.identity.people[201].permissions.extend(["skill:read", "tool:" + tool.name + ":call"])
+        self.identity.people[201].resource_access.append(dict(resource_type="skill", resource_id="42", action="use", environment=1))
         await self.modify(skill.insert().values(id=42, code="agent-skill", name="合成Skill", status=1, published_version_id=43))
         await self.modify(skill_version.insert().values(id=43, skill_id=42, version=1, snapshot=dict(instructions="原技能指令")))
         ident = await self.created()
@@ -270,12 +335,28 @@ class AgentMySQLTests(AgentMySQLFixture):
         self.accept(await self.request("POST", f"/agents/{ident}/versions", 201, dict(draft_lock_version=1)), 403)
         self.assertEqual(self.accept(await self.request("GET", f"/agents/{ident}/versions", 201))["total"], 0)
 
-    async def test_current_subscription_allows_reference_without_general_model_scope(self):
+    async def test_read_only_detail_respects_linked_model_access(self):
+        ident = await self.prepared()
+        actor = self.identity.people[201]
+        actor.permissions = ["agent:read"]
+        path = f"/agents/{ident}?references=true"
+        self.accept(await self.request("GET", "/agents/options", 201), 403)
+        refs = self.accept(await self.request("GET", path, 201))["references"]
+        self.assertEqual([model["id"] for model in refs["models"]], ["1"])
+        self.assertTrue(refs["models"][0]["name"])
+        self.assertEqual(refs["tools"], [])
+        actor.resource_access = [v for v in actor.resource_access if v["resource_type"] != "model"]
+        self.assertEqual(self.accept(await self.request("GET", path, 201))["references"]["models"], [])
+
+    async def test_role_model_access_is_required_even_with_historical_subscription(self):
         ident = await self.prepared()
         self.identity.people[201].resource_access = [v for v in self.identity.people[201].resource_access if v["resource_type"] != "model"]
         await self.modify(model_grant.insert().values(id=81, application_id=81, user_id=201, product_id=1,
             route_id=2, status=1, valid_until=datetime(2999, 1, 1)))
         await self.modify(grant_budget.insert().values(id=82, grant_id=81, currency=1, monthly_limit=1))
+        self.assertEqual(self.accept(await self.request("GET", "/agents/options", 201))["models"], [])
+        self.accept(await self.request("POST", f"/agents/{ident}/versions", 201, dict(draft_lock_version=1)), 403)
+        self.identity.people[201].resource_access.append(dict(resource_type="model", resource_id="1", action="invoke", environment=1))
         self.assertEqual([v["id"] for v in self.accept(await self.request("GET", "/agents/options", 201))["models"]], ["1"])
         result = self.accept(await self.request("POST", f"/agents/{ident}/versions", 201, dict(draft_lock_version=1)), 201)
         saved = self.accept(await self.request("GET", f"/agents/{ident}/versions/{result['id']}", 201))

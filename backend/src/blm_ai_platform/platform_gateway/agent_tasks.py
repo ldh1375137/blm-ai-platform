@@ -80,6 +80,15 @@ async def submit(agent_id: PathId, body: TaskInput, actor: Employee, db: Databas
         return dict(id=str(previous["id"]), replayed=True)
     if row["status"] != 1 or not row["published_version_id"]:
         raise AppError(409, "agent_not_published", "正式任务只能使用当前已发布版本")
+    from blm_ai_platform.platform_gateway.agent_coordination import resolve_members
+    from blm_ai_platform.platform_gateway.agent_models import agent_version
+    artifact = await db.scalar(sa.select(agent_version.c.artifact).where(common_filter(agent_version),
+        agent_version.c.id == row["published_version_id"], agent_version.c.agent_id == agent_id))
+    if artifact:
+        from blm_ai_platform.platform_gateway.agent_policy import workflow_models
+        for product_id in workflow_models(artifact):
+            require_resource(actor, "model", product_id, "invoke")
+        await resolve_members(db, actor, artifact.get("coordination", {}).get("nodes"))
     if body.conversation_id != "0":
         from blm_ai_platform.platform_gateway.chat import require_conversation
         await require_conversation(db, actor, int(body.conversation_id))
@@ -136,9 +145,21 @@ async def snapshot(db, actor, agent_id, run_id):
         {"model": 0, "tool": 1, "round": 2}[item["kind"]], int(item["operation_key"].split(":")[-1])))
     attempts = (await db.execute(sa.select(usage_attempt).join(operation, operation.c.attempt_id == usage_attempt.c.id)
         .where(common_filter(usage_attempt), operation.c.run_id == run_id, operation.c.tenant_id == 0))).mappings().all()
+    stages = {item["operation_key"].split(":")[1]: (item["output"] or {}).get("stage", "")
+        for item in operations if item["kind"] == "model"}
     completed = [item for item in operations if item["kind"] == "round" and item["status"] == 2 and not item["output"]["more"]]
-    return dict(**summary(row), input=row["input"], answer=completed[-1]["output"]["answer"] if completed else "",
-        steps=[dict(node=item["kind"], status=item["status"], step_id=str(item["id"]),
+    rounds = [item for item in operations if item["kind"] == "round" and item["status"] == 2]
+    state = (rounds[-1]["output"].get("state") or {}) if rounds else {}
+    labels = {node["id"]: node["title"] for node in state.get("trace", [])}
+
+    def step_stage(item):
+        parts = item["operation_key"].split(":")
+        if len(parts) >= 4:
+            return labels.get(parts[2], parts[2])
+        return stages.get(parts[1], "")
+
+    return dict(**summary(row), workflow_trace=state.get("trace", []), skipped=state.get("skipped", []), input=row["input"], answer=completed[-1]["output"]["answer"] if completed else "",
+        steps=[dict(node=item["kind"], stage=step_stage(item), status=item["status"], step_id=str(item["id"]),
             attempt_id=str(item["attempt_id"]), duration_ms=item["duration_ms"], output=None,
             completed_at=iso_date(item["modify_date"])) for item in operations if item["kind"] != "round"],
         events=[dict(sequence=item["sequence"], type=item["event_type"], payload=item["payload"],

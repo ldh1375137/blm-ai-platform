@@ -1,3 +1,4 @@
+import { notifySuccess } from '../components/tips';
 import { defineComponent, ref, toRefs, watch } from 'vue';
 
 import { formatMoney } from '../lib/money';
@@ -42,7 +43,7 @@ export const ModelUsagePage = defineComponent((props: { team?: boolean }) => {
     async function reconcile(event: SubmitEvent) {
         event.preventDefault(); if (!selected.value) return;
         const form = new FormData((event.currentTarget as HTMLFormElement)); busy.value = true; error.value = null;
-        try { await api.reconcileUsage(selected.value.id, { version: selected.value.version, cost_amount: String(form.get('cost')), reason: String(form.get('reason')) }); selected.value = null; revision.value = revision.value + 1; }
+        try { await api.reconcileUsage(selected.value.id, { version: selected.value.version, cost_amount: String(form.get('cost')), reason: String(form.get('reason')) }); notifySuccess('用量核对已保存'); selected.value = null; revision.value = revision.value + 1; }
         catch (failure) { error.value = failure; } finally { busy.value = false; }
     }
     return () => {

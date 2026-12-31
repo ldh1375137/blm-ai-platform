@@ -1,8 +1,9 @@
+import { notifySuccess } from './tips';
 import { formatMoney } from '../lib/money';
 import { computed, defineComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import { api, type KeyTestContext, type KeyTestResult, type ModelProduct } from '../lib/api';
 import { requestKey } from '../lib/request-key';
-import { Badge, Button, ErrorNotice, Modal } from './ui';
+import { Button, ErrorNotice, Modal } from './ui';
 
 export const KeyTestModal = defineComponent((props: { onClose: () => void }) => {
     const grants = shallowRef<ModelProduct[]>([]);
@@ -58,7 +59,7 @@ export const KeyTestModal = defineComponent((props: { onClose: () => void }) => 
         try {
             invocationKey.value = requestKey();
             const response = await api.testVirtualKey(secret.value, selectedCode.value, context.value.max_tokens, invocationKey.value, controller.signal);
-            if (!controller.signal.aborted) result.value = response;
+            if (!controller.signal.aborted) { result.value = response; notifySuccess('调用成功'); }
         } catch (failure) { if (!controller.signal.aborted) error.value = failure; }
         finally {
             secret.value = null; confirmed.value = false;
@@ -105,7 +106,7 @@ export const KeyTestModal = defineComponent((props: { onClose: () => void }) => 
             {running.value && <p role="status">正在调用模型，请勿离开页面或重复发送…</p>}
             {invocationKey.value && <div class="space-y-2 text-sm"><p>调用编号：<code>{invocationKey.value}</code>；耗时：{running.value ? '进行中' : `${elapsed.value} ms`}。</p><p>失败也可能产生费用，请先核对用量。每次新调用需重新提供Key。</p><a href="/usage" class="ui-button ui-button--secondary" aria-disabled={running.value} onClick={event => { if (running.value) event.preventDefault(); }}>查看用量记录</a></div>}
             {result.value && <section class="space-y-3 border border-line p-3" aria-label="测试调用结果">
-                <Badge tone="success">调用成功</Badge><p class="whitespace-pre-wrap break-words text-sm">{result.value.choices[0]?.message.content}</p>
+                <p class="whitespace-pre-wrap break-words text-sm">{result.value.choices[0]?.message.content}</p>
                 <p class="text-sm">输入 / 输出 / 总 Token：{result.value.usage.prompt_tokens} / {result.value.usage.completion_tokens} / {result.value.usage.total_tokens}</p>
                 <p class="text-sm">估算费用：{result.value.estimated_cost && result.value.currency ? `${result.value.estimated_cost} ${result.value.currency}` : '请在用量记录查看'}；结束原因：{result.value.choices[0]?.finish_reason}</p>
                 <p class="text-xs text-muted">调用编号：{result.value.id}</p>

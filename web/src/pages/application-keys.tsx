@@ -1,3 +1,4 @@
+import { notifySuccess } from '../components/tips';
 import { defineComponent, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { RouterLink, useRoute } from 'vue-router';
 import { useAuth } from '../auth';
@@ -14,7 +15,7 @@ interface AppKey {
 export const ApplicationKeysPage = defineComponent(() => {
     const route=useRoute(),auth=useAuth(),page=ref(1),total=ref(0),items=ref<AppKey[]>([]);
     const loading=ref(false),busy=ref(false),error=shallowRef<unknown>(null),modalError=shallowRef<unknown>(null);
-    const modal=ref<'issue'|'revoke'|null>(null),selected=ref<AppKey|null>(null),secret=ref<string|null>(null),notice=ref('');
+    const modal=ref<'issue'|'revoke'|null>(null),selected=ref<AppKey|null>(null),secret=ref<string|null>(null);
     const command=shallowRef<object|null>(null);
     let controller:AbortController|undefined;
     async function load() {
@@ -44,14 +45,14 @@ export const ApplicationKeysPage = defineComponent(() => {
             const result=await applicationKeySave<{secret?:string|null;replayed?:boolean}>(
                 modal.value==='revoke'?`/${selected.value!.id}/revoke`:'',command.value);
             modal.value=null;command.value=null;
-            notice.value=result.replayed?'操作已完成；明文不重复返回，遗失请轮换。':'操作已保存。';
+            notifySuccess(result.replayed?'操作已完成；明文不重复返回，遗失请轮换。':'操作已保存。');
             await load();secret.value=result.secret??null;
         }catch(failure){modalError.value=failure;}finally{busy.value=false;}
     }
     return ()=><>
         <PageHeader eyebrow="ACCESS" title="应用Key" description="每个应用可签发多个Key；仍实时检查持有人的模型授权、应用状态与预算。"
             action={<div class="flex gap-2"><RouterLink to="/client-applications" class="ui-button ui-button--secondary">返回应用</RouterLink><Button onClick={()=>open('issue')}>签发Key</Button></div>}/>
-        <ErrorNotice error={error.value}/>{notice.value&&<p role="status" class="mb-3 text-sm">{notice.value}</p>}
+        <ErrorNotice error={error.value}/>
         <Panel><div class="table-scroll"><table class="ui-table min-w-[800px]"><thead><tr>{['序号','公开标识','持有人','允许模型 / 访问组','有效期','状态','操作'].map(v=><th key={v}>{v}</th>)}</tr></thead><tbody>
             {items.value.map((v,i)=><tr key={v.id}><td>{(page.value-1)*PAGE_SIZE+i+1}</td><td class="font-mono">{v.public_id}</td><td>{v.user_id}</td><td>{v.allowed_models.join('、')||'继承持有人模型范围'}<br/>访问组：{v.access_group_id==='0'?'未绑定':v.access_group_id}</td><td>{shanghaiTime(v.valid_until)}</td><td>{{active:'有效',expired:'已过期',revoked:'已撤销'}[v.status]}</td><td class="table-action">{v.user_id===auth.user?.id&&<Button variant="ghost" onClick={()=>open('issue',v)}>轮换</Button>}{v.status==='active'&&<Button variant="ghost" onClick={()=>open('revoke',v)}>撤销</Button>}</td></tr>)}
         </tbody></table></div>{!items.value.length&&<p class="p-4 text-muted">{loading.value?'读取中…':'暂无可查看的应用Key'}</p>}

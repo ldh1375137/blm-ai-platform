@@ -1,4 +1,5 @@
 import { AccessPagination, PAGE_SIZE, useLocalPagination } from './model-access';
+import { notifySuccess } from './tips';
 import { computed, defineComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { api, type ModelCurrency, type UsageTrend } from '../lib/api';
 import { Button, ErrorNotice, Panel, SelectValue } from './ui';
@@ -56,9 +57,17 @@ export const UsageTrends = defineComponent((props: {
     const retry = ref(0);
     watch(() => [props.scope, props.days, props.currency, props.revision, retry.value], (_value, _previous, onCleanup) => {
         const controller = new AbortController();
+        const retrying = !!error.value;
         data.value = null; error.value = null; loading.value = true;
         Promise.all([api.usageTrend(props.scope, props.days, props.currency, controller.signal), api.budgetCurrency(controller.signal)])
-            .then(([value, policy]) => { if (!controller.signal.aborted) { if (props.currency !== policy.currency) props.onChange(props.days, policy.currency); else data.value = value; } })
+            .then(([value, policy]) => {
+                if (controller.signal.aborted) return;
+                if (props.currency !== policy.currency) props.onChange(props.days, policy.currency);
+                else {
+                    data.value = value;
+                    if (retrying) notifySuccess('趋势数据已刷新');
+                }
+            })
             .catch(failure => { if (!controller.signal.aborted) error.value = failure; })
             .finally(() => { if (!controller.signal.aborted) loading.value = false; });
         onCleanup(() => controller.abort());

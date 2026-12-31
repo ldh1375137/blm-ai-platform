@@ -1,3 +1,5 @@
+import { useEditorRoute } from '../components/editor-page';
+import { notifySuccess, notifyError } from '../components/tips';
 import { dictionaryLabel, dictionaryOptions } from '../lib/dictionaries';
 import { computed, defineComponent, onBeforeUnmount, ref, shallowRef, toRefs, watch } from 'vue';
 
@@ -20,7 +22,7 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
     const toolList = useLocalPagination(computed(() => tools.value));
     const calls = ref<McpCall[]>([]), audits = ref<McpAudit[]>([]);
     const page = ref(1), total = ref(0), loading = ref(false), pending = ref(false);
-    const error = shallowRef<unknown>(null), modalError = shallowRef<unknown>(null), notice = ref('');
+    const error = shallowRef<unknown>(null), modalError = shallowRef<unknown>(null);
     const dialog = ref<'callDetail' | 'serverDetail' | 'serverEdit' | 'register' | 'publish' | 'call' | 'detail' | 'action' | null>(null);
     const selected = shallowRef<McpTool | null>(null);
     const action = shallowRef<{ title: string; description: string; execute: () => Promise<unknown>;
@@ -122,7 +124,7 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
             ['环境', item.environment === 1 ? '测试' : '生产'], ['状态', serverStatus(item)],
             ['固定 MCP 地址', item.endpoint], ['凭据引用', item.credential_ref || '—'],
         ];
-        return <form class="grid gap-4" onSubmit={event => void submit(event)}>
+        return <form class="grid gap-4" onSubmit={event => edit ? void submit(event) : event.preventDefault()}>
             <div class="grid gap-4 sm:grid-cols-2">
                 <Field label="服务名称" required={edit} readonly={!edit} maxlength={100} defaultValue={item.name}
                     onInput={event => draft.value.name = (event.target as HTMLInputElement).value} />
@@ -155,7 +157,7 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
     }
     async function mutate(work: () => Promise<unknown>) {
         pending.value = true; modalError.value = null;
-        try { await work(); if (alive) { dialog.value = null; notice.value = '操作已完成。'; await load(); } }
+        try { await work(); if (alive) { dialog.value = null; notifySuccess('操作已完成。'); await load(); } }
         catch (failure) { if (alive) modalError.value = failure; }
         finally { if (alive) pending.value = false; }
     }
@@ -179,16 +181,54 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
             const alreadySent = !!sentArguments.value;
             sentArguments.value = argumentsText.value;
             const data = alreadySent ? await api.mcpCallState(item.id, commandKey.value) : await api.mcpCall(item.id, commandKey.value, args);
-            if (alive) { submitted.value = data.status !== 1; result.value = data; }
+            if (alive) { submitted.value = data.status !== 1; result.value = data;
+                const status = dictionaryLabel('mcp_call_status', data.status);
+                if (data.status === 2) notifySuccess('工具调用成功');
+                else if (data.status === 1) notifySuccess('调用已提交');
+                else notifyError('工具调用未成功，' + status); }
         } catch (failure) { if (alive) modalError.value = failure instanceof SyntaxError ? new Error('JSON格式无效。') : failure; }
         finally { if (alive) pending.value = false; }
     }
     const json = (value: unknown) => JSON.stringify(value, null, 2);
 
+    const registerPage = useEditorRoute({
+        ready: () => !loading.value,
+        active: () => ['register','detail','serverDetail','callDetail'].includes(dialog.value ?? ''),
+        detail(id) {
+            if (tab.value === 'servers') {
+                const row = servers.value.find(item => item.id === id);
+                if (!row) return false;
+                openServer(row);
+            } else if (tab.value === 'tools') {
+                const row = tools.value.find(item => item.id === id);
+                if (!row) return false;
+                open('detail', row);
+            } else if (tab.value === 'calls') {
+                const row = calls.value.find(item => item.source + ':' + item.id === id);
+                if (!row) return false;
+                currentCall.value = row;
+                open('callDetail');
+            } else {
+                const row = audits.value.find(item => item.id === id);
+                if (!row) return false;
+                open('detail');
+                detail.value = row;
+            }
+            return true;
+        },
+        busy: () => pending.value,
+        close() { dialog.value = null; },
+        open(id) {
+            if (id || tab.value !== 'servers' || !can(user.value,'mcp:edit')) return false;
+            open('register');
+            return true;
+        },
+    });
+
     return () => <>
         <PageHeader eyebrow="MCP 管理" title={{ tools: 'MCP 工具', servers: 'MCP 服务', audits: '管理审计', calls: '调用记录' }[tab.value]}
             action={tab.value === 'servers' && can(user.value,'mcp:edit')
-                ? <Button onClick={() => open('register')}><Plus size={14} />新增</Button> : undefined} />
+                ? <Button onClick={() => registerPage()}><Plus size={14} />新增</Button> : undefined} />
         <Panel>
             {['tools', 'servers'].includes(tab.value) && <form class="system-filter-bar" onSubmit={search}>
                 <label>{tab.value === 'tools' ? '工具名称' : '服务名称'}<input class="ui-input" placeholder="请输入（支持模糊查询）" maxlength={100} value={name.value} onInput={event => name.value = (event.target as HTMLInputElement).value} /></label>
@@ -209,10 +249,10 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
                 <FilterActions disabled={loading.value || pending.value} />
             </form>}
             {error.value && <ErrorNotice error={error.value} />}
-            {notice.value && <p role="status" class="p-3 text-sm">{notice.value}</p>}
+
             <div class="table-scroll"><table class="ui-table">
                 {tab.value === 'servers' ? <><thead><tr><th>序号</th><th>服务名称</th><th>业务系统</th><th>工具数</th><th>负责人</th><th>环境</th><th>固定地址</th><th class="text-center">状态</th><th class="text-center">操作</th></tr></thead>
-                    <tbody>{serverList.visible.value.map((item, index) => <tr key={item.id}><td>{serverList.offset.value + index + 1}</td><td><DetailLink onClick={() => openServer(item)}>{item.name}</DetailLink></td><td>{item.business_system || '—'}</td><td>{item.tool_count ?? '—'}</td><td>{item.owner}</td><td>{item.environment === 1 ? '测试' : '生产'}</td><td class="break-all">{item.endpoint}</td><td class="text-center">{serverStatus(item)}</td><td class="text-center">
+                    <tbody>{serverList.visible.value.map((item, index) => <tr key={item.id}><td>{serverList.offset.value + index + 1}</td><td><DetailLink to={registerPage.detailTo(item.id)}>{item.name}</DetailLink></td><td>{item.business_system || '—'}</td><td>{item.tool_count ?? '—'}</td><td>{item.owner}</td><td>{item.environment === 1 ? '测试' : '生产'}</td><td class="break-all">{item.endpoint}</td><td class="text-center">{serverStatus(item)}</td><td class="text-center">
                         {can(user.value, 'mcp:edit') && (item.builtin ? user.value?.admin : canResource(user.value, 'mcp_server', item.id, 'edit')) &&
                             <Button variant="ghost" disabled={pending.value || (item.builtin && !item.editable)}
                                 title={item.builtin && !item.editable ? '编辑内置服务需先完成 0038 迁移' : undefined}
@@ -227,7 +267,7 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
                             <Button variant="ghost" disabled={pending.value || !item.deletable} title={!item.deletable ? '需先完成本地 0034 迁移' : undefined}
                                 onClick={() => void confirmServerDelete(item)}>删除</Button>}
                     </td></tr>)}</tbody></> : tab.value === 'tools' ? <><thead><tr><th>序号</th><th>工具</th><th>服务</th><th>版本ID</th><th class="text-center">状态</th><th class="text-center">操作</th></tr></thead>
-                    <tbody>{toolList.visible.value.map((item, index) => <tr key={item.id}><td>{toolList.offset.value + index + 1}</td><td><DetailLink onClick={() => open('detail', item)}>{item.name}</DetailLink></td><td>{item.server_name}</td><td title={item.digest}>{item.builtin ? '内置配置' : item.id}</td><td class="text-center">{item.builtin ? '按个人业务权限查询' : <>{['待审核', '已发布', '停用'][item.status]}{!item.server_status ? ' / 服务停用' : ''}</>}</td><td class="text-center">
+                    <tbody>{toolList.visible.value.map((item, index) => <tr key={item.id}><td>{toolList.offset.value + index + 1}</td><td><DetailLink to={registerPage.detailTo(item.id)}>{item.name}</DetailLink></td><td>{item.server_name}</td><td title={item.digest}>{item.builtin ? '内置配置' : item.id}</td><td class="text-center">{item.builtin ? '按个人业务权限查询' : <>{['待审核', '已发布', '停用'][item.status]}{!item.server_status ? ' / 服务停用' : ''}</>}</td><td class="text-center">
                         {can(user.value,'mcp:publish') && canResource(user.value,'mcp_server',item.server_id,'publish') && !item.builtin && <><Button variant="ghost" onClick={() => open('publish', item)}>发布版本</Button><Button variant="ghost" disabled={item.status !== 1} onClick={() => confirm('停用工具', `确认停用“${item.name}”的当前版本？历史快照和调用记录保留。`, () => api.mcpDisable(item.id, item.version))}>停用</Button></>}
                         {!item.builtin && <Button variant="ghost" disabled={!item.available} onClick={() => open('call', item)}>调用</Button>}
                         {!item.builtin && can(user.value,'mcp:publish') && canResource(user.value,'mcp_server',item.server_id,'publish') &&
@@ -239,12 +279,12 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
                     </td></tr>)}</tbody></> : tab.value === 'calls' ? <>
                     <thead><tr><th>请求 ID</th><th>调用人</th><th>调用来源</th><th>业务系统</th><th>工具名称</th><th>耗时</th><th class="text-center">状态</th><th>调用时间</th></tr></thead>
                     <tbody>{calls.value.map(item => <tr key={item.source + ':' + item.id}>
-                        <td><DetailLink onClick={() => { currentCall.value = item; open('callDetail'); }}>{item.request_id || item.id}</DetailLink></td>
+                        <td><DetailLink to={registerPage.detailTo(item.source + ':' + item.id)}>{item.request_id || item.id}</DetailLink></td>
                         <td>{item.user_name || item.user_id}</td><td>{dictionaryLabel('mcp_call_source', item.source)}</td><td>{item.business_system || '—'}</td>
                         <td>{item.tool_name || item.tool_id}</td><td>{duration(item)}</td>
                         <td class="text-center whitespace-nowrap">{callStatus(item.status)}</td><td>{shanghaiTime(item.created_at)}</td>
                     </tr>)}</tbody></> : <><thead><tr><th>请求 ID</th><th>序号</th><th>动作</th><th>目标</th><th>时间</th></tr></thead>
-                    <tbody>{audits.value.map((item, index) => <tr key={item.id}><td><DetailLink onClick={() => { open('detail'); detail.value = item; }}>{item.request_id || item.id}</DetailLink></td><td>{(page.value - 1) * PAGE_SIZE + index + 1}</td><td>{item.action}</td><td>{item.target_id}</td><td>{shanghaiTime(item.created_at)}</td></tr>)}</tbody></>}
+                    <tbody>{audits.value.map((item, index) => <tr key={item.id}><td><DetailLink to={registerPage.detailTo(item.id)}>{item.request_id || item.id}</DetailLink></td><td>{(page.value - 1) * PAGE_SIZE + index + 1}</td><td>{item.action}</td><td>{item.target_id}</td><td>{shanghaiTime(item.created_at)}</td></tr>)}</tbody></>}
             </table></div>
             {!loading.value && !(tab.value === 'tools' ? tools.value.length : tab.value === 'servers' ? servers.value.length : tab.value === 'calls' ? calls.value.length : audits.value.length) && <p class="p-6 text-center text-sm text-muted">暂无可查看的记录。</p>}
             {tab.value === 'servers' && <AccessPagination page={serverList.page.value} total={servers.value.length}
@@ -253,7 +293,9 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
                 loading={loading.value || pending.value} onPage={value => toolList.page.value = value}/>}
             {['calls', 'audits'].includes(tab.value) && <AccessPagination page={page.value} total={total.value} loading={loading.value} onPage={value => page.value = value} />}
         </Panel>
-        {dialog.value && <Modal title={dialog.value === 'action' ? action.value?.title || '确认操作' : { callDetail: '调用详情', serverEdit: '编辑 MCP 服务', serverDetail: 'MCP 服务详情', register: '新增', publish: '审核发布与授权', call: '手动调用只读工具', detail: '详情' }[dialog.value]} busy={pending.value} error={modalError.value} onClose={() => { dialog.value = null; result.value = null; }}>
+        {dialog.value && <Modal page={['register','detail','serverDetail','callDetail'].includes(dialog.value)} title={dialog.value === 'action' ? action.value?.title || '确认操作' : { callDetail: '调用详情', serverEdit: '编辑 MCP 服务', serverDetail: 'MCP 服务详情', register: '新增 MCP 服务', publish: '审核发布与授权', call: '手动调用只读工具', detail: '详情' }[dialog.value]} busy={pending.value} error={modalError.value} onClose={() => { dialog.value = null; result.value = null; }}
+            v-slots={dialog.value === 'register' ? { footer: () =>
+                <Button type="submit" form="mcp-register" busy={pending.value}>保存</Button> } : {}}>
             {dialog.value === 'callDetail' && currentCall.value ? callDetail(currentCall.value)
                 : (dialog.value === 'serverDetail' || dialog.value === 'serverEdit') && currentServer.value
                 ? serverForm(currentServer.value, dialog.value === 'serverEdit') : dialog.value === 'detail' ? <pre class="whitespace-pre-wrap break-all text-sm">{json(detail.value)}</pre> : dialog.value === 'action' ? <><p class="mb-4 text-sm">{action.value?.description}</p>
@@ -261,7 +303,7 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
                     <p>{action.value.affectedTools.length ? `将一并删除以下 ${action.value.affectedTools.length} 个工具版本：` : '该服务下没有关联工具。'}</p>
                     <ul class="mt-2 max-h-60 list-disc overflow-auto pl-5">{action.value.affectedTools.map(item => <li key={item.id}>{item.name}（版本 {item.id}）</li>)}</ul>
                 </div>}
-                <Button busy={pending.value} onClick={() => { const work = action.value?.execute; if (work) void mutate(work); }}>确认</Button></> : <form class="grid gap-4" onSubmit={event => void submit(event)}>
+                <Button busy={pending.value} onClick={() => { const work = action.value?.execute; if (work) void mutate(work); }}>确认</Button></> : <form id={dialog.value === 'register' ? 'mcp-register' : undefined} class="grid gap-4" onSubmit={event => void submit(event)}>
                 {dialog.value === 'register' ? <>
                     <Field label="名称" required maxlength={100} onInput={event => draft.value.name = (event.target as HTMLInputElement).value} />
                     <Field label="负责人" required maxlength={100} onInput={event => draft.value.owner = (event.target as HTMLInputElement).value} />
@@ -279,7 +321,7 @@ const McpSection = defineComponent((props: { section: 'tools' | 'servers' | 'aud
                     <p class="text-sm text-muted">调用键：{commandKey.value}。结果未确认时请到调用记录核对，勿重复执行。</p>
                     {result.value && <pre class="whitespace-pre-wrap break-all text-sm">{json(result.value)}</pre>}
                 </>}
-                <Button type="submit" busy={pending.value} disabled={dialog.value === 'call' && submitted.value}>{dialog.value === 'register' ? '保存' : dialog.value === 'publish' ? '确认发布版本' : sentArguments.value ? '查询本次提交状态' : '确认调用'}</Button>
+                {dialog.value !== 'register' && <Button type="submit" busy={pending.value} disabled={dialog.value === 'call' && submitted.value}>{dialog.value === 'publish' ? '确认发布版本' : sentArguments.value ? '查询本次提交状态' : '确认调用'}</Button>}
             </form>}
         </Modal>}
     </>;

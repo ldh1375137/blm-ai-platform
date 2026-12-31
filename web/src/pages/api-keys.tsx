@@ -1,3 +1,4 @@
+import { notifySuccess } from '../components/tips';
 import { defineComponent, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import { api, type VirtualKeyInfo } from '../lib/api';
 import { requestKey } from '../lib/request-key';
@@ -11,7 +12,6 @@ export const ApiKeysPage = defineComponent(() => {
     const testOpen = ref(false);
     const busy = ref(false);
     const error = ref<unknown>(null);
-    const message = ref('');
     const operation = ref<'issue' | 'revoke' | null>(null);
     const command = shallowRef<{ action: 'issue' | 'rotate'; version: number; valid_until: string; request_key: string;allowed_models:string[];monthly_limit?:string;access_group_id:string } | null>(null);
     const controller = new AbortController();
@@ -25,11 +25,11 @@ export const ApiKeysPage = defineComponent(() => {
         const form=new FormData(event.currentTarget as HTMLFormElement);
         const date = String(form.get('valid_until'));
         command.value ??= { action: info.value.key ? 'rotate' : 'issue', version: info.value.version, valid_until: endOfDay(date), request_key: requestKey(),allowed_models:String(form.get('models') ?? '').split(/[,，\s]+/).filter(Boolean),monthly_limit:String(form.get('limit') || '') || undefined,access_group_id:String(form.get('access_group_id') || '0') };
-        busy.value = true; error.value = null; message.value = ''; secret.value = null;
+        busy.value = true; error.value = null; secret.value = null;
         try {
             const result = await api.issueVirtualKey(command.value);
             operation.value = null; secret.value = result.secret;
-            message.value = result.replayed ? '操作已完成，明文不重复返回；遗失请轮换。' : '请立即保存 Key；明文仅显示一次。';
+            notifySuccess(result.replayed ? '操作已完成，明文不重复返回；遗失请轮换。' : '请立即保存 Key；明文仅显示一次。');
             command.value = null;
             info.value = await api.virtualKey();
         } catch (failure) { error.value = failure; } finally { busy.value = false; }
@@ -37,7 +37,7 @@ export const ApiKeysPage = defineComponent(() => {
     async function revoke() {
         if (!info.value) return;
         busy.value = true; error.value = null; secret.value = null;
-        try { await api.revokeVirtualKey(info.value.version); info.value = await api.virtualKey(); message.value = '当前 Key 已撤销。浏览器登录与模型授权不受此操作影响。'; operation.value = null; }
+        try { await api.revokeVirtualKey(info.value.version); info.value = await api.virtualKey(); notifySuccess('当前 Key 已撤销。浏览器登录与模型授权不受此操作影响。'); operation.value = null; }
         catch (failure) { error.value = failure; } finally { busy.value = false; }
     }
     return () => {
@@ -63,10 +63,10 @@ export const ApiKeysPage = defineComponent(() => {
             <Field label="访问组ID（可选）" name="access_group_id" hint="只会进一步收窄允许模型。" />
             <label class="flex items-center gap-2 text-sm"><input type="checkbox" required />我已了解轮换会立即替换旧 Key；新 Key 仅本次展示，请妥善保存。</label>
             <div class="flex flex-wrap gap-2"><Button type="submit" busy={busy.value}>{info.value?.key ? '立即轮换' : '领取个人 Key'}</Button>
-                <Button type="button" variant="secondary" onClick={() => { command.value = null; secret.value = null; message.value = ''; error.value = null; void api.virtualKey().then((value => { info.value = value; })).catch((value => { error.value = value; })); }}>重新读取 / 开始新操作</Button></div>
+                <Button type="button" variant="secondary" onClick={() => { command.value = null; secret.value = null; error.value = null; void api.virtualKey().then((value => { info.value = value; })).catch((value => { error.value = value; })); }}>重新读取 / 开始新操作</Button></div>
         </fieldset></form></Modal>}
         {operation.value === 'revoke' && <Modal title="撤销当前 Key" busy={busy.value} error={error.value} onClose={() => operation.value = null}><p class="mb-4 text-sm">撤销后当前 Key 立即失效。</p><Button disabled={busy.value} busy={busy.value} onClick={() => void revoke()}>确认撤销</Button></Modal>}
-        {message.value && <p role="status" class="mb-3 border border-line bg-white p-3 text-sm">{message.value}</p>}
+
         {secret.value && <Modal title="个人 Key" onClose={() => secret.value = null}><label for="one-time-key" class="ui-field-label">当前个人 Key（请妥善保存）</label><textarea id="one-time-key" readonly value={secret.value} class="ui-textarea font-mono" rows={3} spellcheck={false} /><Button type="button" variant="secondary" onClick={() => secret.value = null}>我已保存，隐藏明文</Button></Modal>}
         <Panel class="space-y-2 p-4 text-sm leading-6"><h2 class="font-semibold">调用方式</h2><p>网关 Base URL：<code>{window.location.origin}/v1</code>。模型填写“模型目录”中的逻辑模型编码。</p><p>请求头：Authorization: Bearer 个人Key；每次新调用使用唯一 Idempotency-Key（UUID）。</p></Panel>
     </>;

@@ -61,6 +61,9 @@ class SkillMySQLTests(AccessMySQLFixture):
         identifier = await self.create_skill()
         self.assertEqual(self.accept(await self.request("GET", "/skills/available"))["total"], 0)
         await self.action(identifier, "publish")
+        self.accept(await self.request("GET", f"/skills/available/{identifier}"), 403)
+        self.identity.people[201].resource_access.append(dict(resource_type="skill", resource_id=identifier,
+            action="use", environment=1))
         first = self.accept(await self.request("GET", f"/skills/available/{identifier}"))
         self.assertEqual(first["version"], 1)
         self.assertEqual(self.accept(await self.request("GET", "/skills/available"))["total"], 1)
@@ -116,6 +119,9 @@ class SkillMySQLTests(AccessMySQLFixture):
     async def test_module_read_revocation_and_regrant_preserve_published_version(self):
         identifier = await self.create_skill()
         await self.action(identifier, "publish")
+        self.accept(await self.request("GET", f"/skills/available/{identifier}"), 403)
+        self.identity.people[201].resource_access.append(dict(resource_type="skill", resource_id=identifier,
+            action="use", environment=1))
         first = self.accept(await self.request("GET", f"/skills/available/{identifier}"))
         self.identity.people[201].permissions = []
         self.accept(await self.request("GET", f"/skills/available/{identifier}"), 403)
@@ -123,7 +129,16 @@ class SkillMySQLTests(AccessMySQLFixture):
         self.identity.people[201].permissions = ["skill:read"]
         self.assertEqual(self.accept(await self.request("GET", f"/skills/available/{identifier}")), first)
         self.accept(await self.request("PUT", f"/skills/{identifier}/roles", 101,
-            dict(version=1, role_ids=["1"])), 410)
+            dict(version=1, role_ids=["1"])), 404)
+
+    async def test_detail_returns_only_linked_tool_titles_on_request(self):
+        body = dict(self.content(), tools=["list_owners"])
+        ident = self.accept(await self.request("POST", "/skills?publish_now=true", 101, body), 201)["id"]
+        self.assertNotIn("linked_tools", await self.info(ident))
+        for path in (f"/skills/{ident}", f"/skills/available/{ident}"):
+            tools = self.accept(await self.request("GET", path + "?references=true", 101))["linked_tools"]
+            self.assertEqual([tool["name"] for tool in tools], ["list_owners"])
+            self.assertNotEqual(tools[0]["title"], "list_owners")
 
     async def test_unavailable_database_tools_rejected(self):
         body = self.content()
@@ -149,7 +164,9 @@ class SkillMySQLTests(AccessMySQLFixture):
             self.accept(await self.request("POST", "/skills", 101, body), 201)
         first = self.accept(await self.request("GET", "/skills?query=分页&page=1", 101))
         second = self.accept(await self.request("GET", "/skills?query=分页&page=2", 101))
-        self.assertEqual((first["total"], len(first["items"]), len(second["items"])), (21, 20, 1))
+        third = self.accept(await self.request("GET", "/skills?query=分页&page=3", 101))
+        self.assertEqual((first["total"], len(first["items"]), len(second["items"]), len(third["items"])), (21, 10, 10, 1))
+        self.assertEqual(len({item["id"] for page in (first, second, third) for item in page["items"]}), 21)
         self.assertFalse({item["id"] for item in first["items"]} & {item["id"] for item in second["items"]})
         identifier = second["items"][0]["id"]
         await self.modify(skill.update().where(skill.c.id == int(identifier)).values(tenant_id=99))

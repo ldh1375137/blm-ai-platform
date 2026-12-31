@@ -1,3 +1,4 @@
+import { notifySuccess } from '../components/tips';
 import { defineComponent, ref, watch } from 'vue';
 import { Building2, Fingerprint } from '@lucide/vue';
 import { useAuth } from '../auth';
@@ -14,7 +15,6 @@ export const SecurityPage = defineComponent(() => {
     const changingPassword = ref(false);
     const savingPassword = ref(false);
     const passwordError = ref<unknown>(null);
-    const passwordSuccess = ref('');
     async function changePassword(event: SubmitEvent) {
         event.preventDefault();
         const form = event.currentTarget as HTMLFormElement;
@@ -28,7 +28,7 @@ export const SecurityPage = defineComponent(() => {
         try {
             await api.changePassword(String(data.get('current_password')), password);
             form.reset(); changingPassword.value = false;
-            passwordSuccess.value = '密码已修改，其他旧登录会话已失效。';
+            notifySuccess('密码已修改，其他旧登录会话已失效。');
             revision.value += 1;
         } catch (failure) { passwordError.value = failure; }
         finally { savingPassword.value = false; }
@@ -47,7 +47,7 @@ export const SecurityPage = defineComponent(() => {
     return () => <>
         <PageHeader eyebrow="MY PROFILE" title="个人资料" />
         <ErrorNotice error={error.value} />
-        {passwordSuccess.value && <p role="status" class="mb-3 text-sm text-brand">{passwordSuccess.value}</p>}
+
         {loading.value && <Panel class="p-4"><p role="status">正在加载个人资料…</p></Panel>}
         {profile.value && <div class="grid items-start gap-4 xl:grid-cols-2">
             <Panel class="p-4">
@@ -59,7 +59,7 @@ export const SecurityPage = defineComponent(() => {
                     <div class="flex justify-between gap-4"><dt class="shrink-0 text-muted">员工标识</dt><dd class="break-all font-mono">{profile.value.id}</dd></div>
                     <div class="flex justify-between gap-4"><dt class="shrink-0 text-muted">登录方式</dt><dd>{profile.value.login_methods.join(' / ') || '暂无可用登录方式'}</dd></div>
                 </dl>
-                {profile.value.login_methods.includes('账号密码') && <div class="mt-5 border-t border-line pt-4"><Button type="button" onClick={() => { passwordError.value = null; passwordSuccess.value = ''; changingPassword.value = true; }}>修改密码</Button><p class="mt-3 text-xs text-muted">初始密码与中台账号相同，请及时修改。</p></div>}
+                {profile.value.login_methods.includes('账号密码') && <div class="mt-5 border-t border-line pt-4"><Button type="button" onClick={() => { passwordError.value = null; changingPassword.value = true; }}>修改密码</Button><p class="mt-3 text-xs text-muted">初始密码与中台账号相同，请及时修改。</p></div>}
             </Panel>
             <Panel class="p-4">
                 <h2 class="mb-4 flex items-center gap-2 text-sm font-semibold"><Building2 size={18} class="text-brand" aria-hidden="true" />部门与角色</h2>

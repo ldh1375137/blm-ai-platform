@@ -16,7 +16,7 @@ body {
 body { background-color: var(--color-canvas); line-height: 1.5715; }
 h1, h2, h3, h4, p, figure { margin: 0; }
 button, input, select, textarea { font-family: inherit; }
-.ui-button { gap: 6px; text-decoration: none; }
+.ui-button { width: fit-content; max-width: 100%; gap: 6px; text-decoration: none; }
 .ui-button:disabled { cursor: not-allowed; }
 .ui-button[aria-busy="true"]::before { display: none; }
 .ui-input, .ui-select { min-width: 0; height: 32px; outline: none; }
@@ -39,7 +39,6 @@ button, input, select, textarea { font-family: inherit; }
 .ui-tag--warning { background-color: rgb(var(--orange-1)); color: rgb(var(--orange-6)); }
 .ui-tag--info { background-color: var(--color-primary-light-1); color: rgb(var(--primary-6)); }
 .ui-tag--danger { background-color: var(--color-danger-light-1); color: rgb(var(--danger-6)); }
-.ui-error { border-color: rgb(var(--danger-3)); background: var(--color-danger-light-1); color: rgb(var(--danger-6)); }
 
 /* Native select keeps its form submission, validation and keyboard behavior.
    Chromium base-select also allows the popup to use the copied WMS option styles. */
@@ -122,8 +121,8 @@ body:has(.ui-modal[open]) { overflow: hidden; }
 .system-toolbar-refresh { margin-left: auto; }
 .system-expand-button.ui-button { background: var(--color-warning-light-1); color: rgb(var(--orange-6)); border-color: transparent; }
 .system-management > .ui-panel { border: 0; border-radius: 0; }
-.system-management > .ui-panel > .table-scroll { padding: 16px 0; }
-.system-management:not(.system-dictionary-content) > .ui-panel > .table-scroll { max-height: calc(100dvh - 280px); overflow-y: auto; }
+.system-management > .ui-panel > .table-scroll { padding: 0; margin-block: 16px; }
+.system-management:not(.system-dictionary-content) > .ui-panel > .table-scroll { max-height: max(200px, calc(100dvh - 280px)); overflow-y: auto; }
 .system-management .ui-table th, .system-management .ui-table td { padding: 10px 16px; }
 .system-management .ui-table th { position: sticky; top: 0; z-index: 1; background: var(--color-fill-2); }
 .system-management .ui-table th:last-child, .system-management .ui-table td:last-child { position: sticky; right: 0; background: var(--color-bg-1); }
@@ -198,7 +197,7 @@ label:has(> :is(input, select, textarea)[required]) > .ui-field-label::before,
 .skill-tool-search > .ui-input { flex: 1 1 180px; width: auto; }
 .skill-tool-search > span { white-space: nowrap; color: var(--color-muted); font-size: 13px; }
 .skill-choice-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; }
-.skill-modal .skill-choice { display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: start; gap: 8px; cursor: pointer; line-height: 22px; }
+:is(.skill-modal, .editor-body) .skill-choice { display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: start; gap: 8px; cursor: pointer; line-height: 22px; }
 .skill-choice > span { min-width: 0; overflow-wrap: anywhere; }
 .skill-choice small { display: block; color: var(--color-muted); font-size: 13px; line-height: 20px; }
 .skill-tool-picker .table-pagination { flex-wrap: wrap; gap: 8px; padding: 12px 0 0; }

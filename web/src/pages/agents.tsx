@@ -1,9 +1,14 @@
+import { AgentResourcePicker } from './agent-resource-picker';
+import { useEditorRoute } from '../components/editor-page';
+import { notifySuccess } from '../components/tips';
 import { dictionaryLabel } from '../lib/dictionaries';
 import { computed, defineComponent, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { useAuth } from '../auth';
 import { PAGE_SIZE, AccessPagination, shanghaiTime } from '../components/model-access';
 import { Badge, Button, DetailLink, ErrorNotice, Field, FilterActions, Modal, PageHeader, Panel } from '../components/ui';
 import { agentRead, agentSave, can, canResource } from '../lib/api';
+import { CoordinationEditor, compareVersions, defaults } from './agent-coordination';
+import type { Coordination, Member } from './agent-coordination';
 import { AgentRuns } from './agent-runs';
 import { AgentGovernance } from './agent-governance';
 
@@ -13,22 +18,24 @@ interface Limits {
     run_timeout_seconds:number|null; node_timeout_seconds:number|null; approval_ttl_seconds:number|null;
 }
 interface Draft {
+    coordination?:Coordination;
     template:'readonly-tools-v1'; instructions:string; model_product_id:string;
     skill_version_ids:string[]; tools:string[]; limits:Limits;
 }
 interface Agent {
     id:string; code:string; name:string; description:string; status:number; lock_version:number;
-    published_version_id:string; updated_at:string; draft?:Draft;
+    published_version_id:string; updated_at:string; draft?:Draft; references?:Options;
 }
 interface Version { id:string;version_no:number;artifact_hash:string;created_at:string }
 interface Audit { id:string;action:string;actor:string;created_at:string;request_id:string;before:unknown;after:unknown }
 interface Options {
+    members?:Member[];
     default_limits?:Limits;
     models:{id:string;name:string}[]; skills:{id:string;name:string;version:number}[]; tools:{name:string;title:string}[];
 }
 interface Page<T> {items:T[];total:number;sandbox_enabled?:boolean}
-type Dialog = 'create'|'edit'|'detail'|'candidate'|'versions'|'audits'|'tasks'|'runs'|'release'|'approval'|'delete'|null;
-const titles = {create:'新增',edit:'编辑草稿',detail:'草稿详情',candidate:'生成候选版本',versions:'候选版本',audits:'操作日志',tasks:'沙箱任务',runs:'Agent任务',release:'评测与发布',approval:'沙箱审批',delete:'删除 Agent'};
+type Dialog = 'debug'|'create'|'edit'|'detail'|'candidate'|'versions'|'audits'|'tasks'|'runs'|'release'|'approval'|'delete'|null;
+const titles = {debug:'在线调试 · 当前发布版本',create:'新增 Agent',edit:'编辑 Agent 草稿',detail:'Agent 草稿详情',candidate:'生成候选版本',versions:'候选版本',audits:'操作日志',tasks:'沙箱任务',runs:'Agent任务',release:'评测与发布',approval:'沙箱审批',delete:'删除 Agent'};
 const limitFields = [
     ['max_model_calls','模型调用上限',8], ['max_tool_calls','工具调用上限',20], ['parallel_reads','并行只读节点上限',2],
     ['max_tokens','任务token上限',1000000], ['run_timeout_seconds','任务总时限（秒）',86400],
@@ -38,11 +45,21 @@ const limitFields = [
 export const AgentsPage = defineComponent((props:{section?:'config'|'tasks'|'release'}) => {
     const auth = useAuth(), page = ref(1), total = ref(0), name = ref(''), query = ref('');
     const items = ref<Agent[]>([]), loading = ref(false), busy = ref(false), dialogLoading = ref(false);
-    const error = shallowRef<unknown>(null), modalError = shallowRef<unknown>(null), notice = ref('');
+    const error = shallowRef<unknown>(null), modalError = shallowRef<unknown>(null);
     const dialog = ref<Dialog>(null), selected = ref<Agent|null>(null);
+    const viewing = computed(() => dialog.value === 'detail');
     const options = ref<Options>({models:[],skills:[],tools:[]});
+    const skills = computed(() => options.value.skills.map(skill => ({
+        id: skill.id, label: skill.name, detail: 'v' + skill.version,
+    })));
+    const tools = computed(() => options.value.tools.map(tool => ({
+        id: tool.name, label: viewing.value && (!tool.title || tool.title===tool.name) ? '工具名称不可用' : tool.title, detail: viewing.value ? '' : tool.name,
+    })));
     const historyPage = ref(1), historyTotal = ref(0), versions = ref<Version[]>([]), audits = ref<Audit[]>([]);
-    const snapshot = ref<unknown>(null);
+    const snapshot = ref<Record<string,unknown>|null>(null);
+    const baseline = ref<Version>();
+    const comparison = ref<{before:Record<string,unknown>;after:Record<string,unknown>;target:number}>();
+    const preview = ref<string[]>([]);
     const sandboxEnabled = ref(false);
     let controller:AbortController|undefined, dialogController:AbortController|undefined, mutationController:AbortController|undefined;
     let alive = true;
@@ -77,21 +94,29 @@ export const AgentsPage = defineComponent((props:{section?:'config'|'tasks'|'rel
     }
     async function open(mode:Dialog,item?:Agent) {
         dialogController?.abort();const current=new AbortController();dialogController=current;
+        baseline.value=undefined;comparison.value=undefined;preview.value=[];
         dialog.value=mode;selected.value=item??null;modalError.value=null;snapshot.value=null;
         dialogLoading.value=false;
         historyPage.value=1;historyTotal.value=0;
         if(mode==='versions'||mode==='audits'){await history();return;}
-        if(mode!=='create'&&(!item||['tasks','runs','release','approval','delete'].includes(mode!)))return;
+        if(mode!=='create'&&(!item||['debug','tasks','runs','release','approval','delete'].includes(mode!)))return;
         dialogLoading.value=true;
         try {
-            const [detail,choices]=await Promise.all([item?agentRead<Agent>(`/${item.id}`,current.signal):Promise.resolve(null),
+            const [detail,choices]=await Promise.all([item?agentRead<Agent>(`/${item.id}${mode==='detail'?'?references=true':''}`,current.signal):Promise.resolve(null),
                 mode==='create'||mode==='edit'?agentRead<Options>('/options',current.signal):Promise.resolve(null)]);
             if(!current.signal.aborted){
                 selected.value=detail??{id:'',code:'',name:'',description:'',status:0,lock_version:0,published_version_id:'0',updated_at:'',
                     draft:{template:'readonly-tools-v1',instructions:'',model_product_id:'0',skill_version_ids:[],tools:[],limits:{
                         max_model_calls:null,max_tool_calls:null,parallel_reads:null,parallel_writes:1,max_tokens:null,max_cost:null,
                         currency:null,run_timeout_seconds:null,node_timeout_seconds:null,approval_ttl_seconds:null}}};
-                if(choices)options.value=choices;
+                if(mode==='detail') {
+                    options.value=detail?.references ?? {models:[],skills:[],tools:[]};
+                    if(!detail?.references && (can(auth.user,'agent:create') || can(auth.user,'agent:edit'))) {
+                        const legacy = await agentRead<Options>('/options',current.signal);
+                        if(!current.signal.aborted)options.value=legacy;
+                    }
+                } else if(choices)options.value=choices;
+                if(selected.value.draft)selected.value.draft.coordination??=defaults();
             }
         } catch(failure){if(!current.signal.aborted)modalError.value=failure;}
         finally{if(!current.signal.aborted)dialogLoading.value=false;}
@@ -101,7 +126,7 @@ export const AgentsPage = defineComponent((props:{section?:'config'|'tasks'|'rel
         const current=new AbortController();mutationController=current;busy.value=true;modalError.value=null;
         try {
             await operation(current.signal);
-            if(alive){dialog.value=null;notice.value=message;await load();}
+            if(alive){dialog.value=null;notifySuccess(message);await load();}
         } catch(failure){if(alive)modalError.value=failure;}
         finally{if(alive)busy.value=false;}
     }
@@ -129,34 +154,71 @@ export const AgentsPage = defineComponent((props:{section?:'config'|'tasks'|'rel
             if(version)await agentSave(`/${row.id}/versions`,{draft_lock_version:row.lock_version},'POST',signal);
         },version?'版本已保存，相同内容复用已有版本。':'草稿已保存。');
     }
-    async function showSnapshot(version:Version) {
+    const editPage = useEditorRoute({
+        ready: () => !loading.value,
+        active: () => dialog.value === 'create' || dialog.value === 'edit' || dialog.value === 'detail',
+        detail(id) {
+            const item = items.value.find(row => row.id === id);
+            if (!item || !can(auth.user, 'agent:read')) return false;
+            void open('detail', item);
+            return true;
+        },
+        busy: () => busy.value, close,
+        open(id) {
+            if (props.section && props.section !== 'config' || !can(auth.user,'agent:read')) return false;
+            const item = items.value.find(row => row.id === id);
+            if (id ? !item || !can(auth.user,'agent:edit') || !canResource(auth.user,'agent',id,'edit')
+                : !can(auth.user,'agent:create')) return false;
+            void open(id ? 'edit' : 'create', item);
+            return true;
+        },
+    });
+
+    async function showSnapshot(version:Version, compare=false) {
         dialogController?.abort();const current=new AbortController();dialogController=current;
         dialogLoading.value=true;modalError.value=null;
         try {
-            const result=await agentRead<{artifact:unknown}>(`/${selected.value!.id}/versions/${version.id}`,current.signal);
-            if(!current.signal.aborted)snapshot.value=result.artifact;
+            const read=(v:Version)=>agentRead<{artifact:Record<string,unknown>}>(`/${selected.value!.id}/versions/${v.id}`,current.signal);
+            if(compare&&baseline.value){
+                const [a,b]=await Promise.all([read(baseline.value),read(version)]);
+                if(!current.signal.aborted)comparison.value={before:a.artifact,after:b.artifact,target:version.version_no};
+            }else{
+                const result=await read(version);
+                if(!current.signal.aborted)snapshot.value=result.artifact;
+            }
         } catch(failure){if(!current.signal.aborted)modalError.value=failure;}
         finally{if(!current.signal.aborted)dialogLoading.value=false;}
     }
-    function toggle(values:string[],value:string,checked:boolean){return checked?[...values,value]:values.filter(item=>item!==value);}
+    async function validateDraft(){
+        const row=selected.value!;
+        const current=new AbortController();mutationController=current;
+        busy.value=true;modalError.value=null;preview.value=[];
+        try{
+            const result=await agentSave<{steps:string[]}>('/preview',{id:row.id||'0',name:row.name,description:row.description,draft:row.draft},'POST',current.signal);
+            if(alive){preview.value=result.steps;notifySuccess('配置检查通过');}
+        }catch(failure){if(alive)modalError.value=failure;}
+        finally{if(alive)busy.value=false;}
+    }
 
     return () => <>
         <PageHeader eyebrow="AGENTS" title={{config:'Agent配置',tasks:'任务管理',release:'评测与发布'}[props.section||'config']} action={(!props.section||props.section==='config')&&can(auth.user,'agent:create')?
-            <Button onClick={()=>void open('create')}>新增</Button>:undefined}/>
-        <ErrorNotice error={error.value}/>{notice.value&&<p role="status" class="mb-3 text-sm text-brand">{notice.value}</p>}
+            <Button onClick={()=>editPage()}>新增</Button>:undefined}/>
+        <ErrorNotice error={error.value}/>
         {!can(auth.user,'agent:read')?<ErrorNotice error="没有Agent查看能力。"/>:<Panel>
             <form class="system-filter-bar" onReset={event=>{event.preventDefault();name.value='';if(page.value===1&&!query.value)void load();else{page.value=1;query.value='';}}} onSubmit={event=>{event.preventDefault();if(page.value===1&&query.value===name.value.trim())void load();else{page.value=1;query.value=name.value.trim();}}}>
                 <label>Agent名称<input class="ui-input" value={name.value} maxlength={100} onInput={event=>name.value=(event.currentTarget as HTMLInputElement).value}/></label>
                 <FilterActions disabled={loading.value}/>
             </form>
-            <div class="table-scroll"><table class="ui-table"><thead><tr><th>序号</th><th>名称</th><th>编码</th><th>用途</th><th>更新时间</th><th>状态</th><th>操作</th></tr></thead>
+            <div class="table-scroll"><table class="ui-table"><thead><tr><th>序号</th><th>名称</th><th>编码</th><th>更新时间</th><th>状态</th><th>操作</th></tr></thead>
                 <tbody>{items.value.map((item,index)=><tr key={item.id}>
-                    <td class="table-index">{(page.value-1)*PAGE_SIZE+index+1}</td><td><DetailLink onClick={()=>void open('detail',item)}>{item.name}</DetailLink></td><td>{item.code}</td><td>{item.description||'—'}</td><td>{shanghaiTime(item.updated_at)}</td>
+                    <td class="table-index">{(page.value-1)*PAGE_SIZE+index+1}</td><td><DetailLink to={editPage.detailTo(item.id)}>{item.name}</DetailLink></td><td>{item.code}</td><td>{shanghaiTime(item.updated_at)}</td>
                     <td class="table-status"><Badge>{dictionaryLabel('agent_status', item.status)}</Badge></td>
                     <td class="table-action"><div class="inline-flex gap-1">
                         {(!props.section||props.section==='config')&&<>
                         {can(auth.user,'agent:edit')&&canResource(auth.user,'agent',item.id,'edit')&&
-                            <Button variant="ghost" onClick={()=>void open('edit',item)}>编辑</Button>}
+                            <Button variant="ghost" onClick={()=>editPage(item.id)}>编辑</Button>}
+                        {item.status===1&&can(auth.user,'agent:run')&&canResource(auth.user,'agent',item.id,'run')&&
+                            <Button variant="ghost" onClick={()=>void open('debug',item)}>调试</Button>}
                         <Button variant="ghost" onClick={()=>void open('versions',item)}>版本</Button>
                         <Button variant="ghost" onClick={()=>void open('audits',item)}>日志</Button>
                         {can(auth.user,'agent:edit')&&canResource(auth.user,'agent',item.id,'edit')&&
@@ -174,9 +236,17 @@ export const AgentsPage = defineComponent((props:{section?:'config'|'tasks'|'rel
             {!items.value.length&&<p role="status" class="p-6 text-center text-sm text-muted">{loading.value?'正在读取…':error.value?'读取失败，请重试':'暂无可见 Agent。'}</p>}
             <AccessPagination page={page.value} total={total.value} loading={loading.value} onPage={value=>page.value=value}/>
         </Panel>}
-        {dialog.value&&<Modal title={titles[dialog.value]} busy={busy.value} error={modalError.value} onClose={close}>
-            {(dialog.value==='release'||dialog.value==='approval')&&selected.value?<AgentGovernance agentId={selected.value.id} section={dialog.value==='release'?'release':'approval'} onBusy={value=>busy.value=value}/>:['tasks','runs'].includes(dialog.value)&&selected.value?<AgentRuns agentId={selected.value.id} formal={dialog.value==='runs'} onBusy={value=>busy.value=value}/>:dialogLoading.value?<p role="status">正在读取…</p>:(dialog.value==='create'||dialog.value==='edit')&&selected.value?.draft?<form class="space-y-4" onSubmit={dialog.value==='create'?create:save}>
-                <fieldset disabled={busy.value} class="space-y-4">
+        {dialog.value&&<Modal page={dialog.value==='create'||dialog.value==='edit'||dialog.value==='detail'} title={titles[dialog.value]} busy={busy.value} error={modalError.value} onClose={close}
+            v-slots={dialog.value==='create'||dialog.value==='edit' ? { footer: () => !dialogLoading.value && selected.value?.draft && <>
+                <Button type="button" variant="secondary" disabled={busy.value} onClick={()=>void validateDraft()}>校验并预览</Button>
+                {dialog.value==='edit' && <Button type="submit" form="agent-draft" value="draft" variant="secondary" busy={busy.value}>仅存草稿</Button>}
+                <Button type="submit" form="agent-draft" value={dialog.value==='edit'?'version':'create'} busy={busy.value}>
+                    {dialog.value==='edit'?'保存版本':'保存'}
+                </Button>
+            </> } : {}}>
+            {(dialog.value==='release'||dialog.value==='approval')&&selected.value?<AgentGovernance agentId={selected.value.id} section={dialog.value==='release'?'release':'approval'} onBusy={value=>busy.value=value}/>:['tasks','runs','debug'].includes(dialog.value)&&selected.value?<AgentRuns agentId={selected.value.id} debug={dialog.value==='debug'} formal={dialog.value!=='tasks'} onBusy={value=>busy.value=value}/>:dialogLoading.value?<p role="status">正在读取…</p>:(dialog.value==='create'||dialog.value==='edit'||viewing.value)&&selected.value?.draft?<form id="agent-draft" class="space-y-4" onInput={()=>preview.value=[]} onSubmit={viewing.value?event=>event.preventDefault():dialog.value==='create'?create:save}>
+                <fieldset disabled={busy.value||viewing.value} class="space-y-4">
+                    {viewing.value&&<Field label="编码" defaultValue={selected.value.code}/>}
                     {dialog.value==='create'&&<Field label="编码" name="code" required pattern="[a-z][a-z0-9\-]{0,99}" maxlength={100}
                         placeholder="例如：test-agent-001" hint="1–100 个字符，以小写字母开头，只能包含小写字母、数字和连字符（-）。"/>}
                     <Field label="名称" required maxlength={100} defaultValue={selected.value.name} onInput={event=>selected.value!.name=(event.target as HTMLInputElement).value}/>
@@ -184,16 +254,20 @@ export const AgentsPage = defineComponent((props:{section?:'config'|'tasks'|'rel
                     <label class="block">任务说明<textarea class="ui-textarea mt-1" rows={6} maxlength={8000} value={selected.value.draft.instructions} onInput={event=>selected.value!.draft!.instructions=(event.currentTarget as HTMLTextAreaElement).value}/></label>
                     <label class="block">模型<select class="ui-select mt-1" required={dialog.value==='create'} value={dialog.value==='create'&&selected.value.draft.model_product_id==='0'?'':selected.value.draft.model_product_id} onChange={event=>selected.value!.draft!.model_product_id=(event.currentTarget as HTMLSelectElement).value||'0'}>
                         <option value={dialog.value==='create'?'':'0'}>{dialog.value==='create'?'请选择模型':'暂不选择'}</option>{options.value.models.map(model=><option key={model.id} value={model.id}>{model.name}</option>)}
-                        {selected.value.draft.model_product_id!=='0'&&!options.value.models.some(model=>model.id===selected.value!.draft!.model_product_id)&&<option value={selected.value.draft.model_product_id}>原模型已不可用，请重新选择</option>}
+                        {selected.value.draft.model_product_id!=='0'&&!options.value.models.some(model=>model.id===selected.value!.draft!.model_product_id)&&<option value={selected.value.draft.model_product_id}>{viewing.value?'模型不可用或无权限':'原模型已不可用，请重新选择'}</option>}
                     </select></label>
-                    <fieldset class="space-y-2"><legend>引用Skill（只列当前发布版本）</legend>
-                        {options.value.skills.map(skill=><label key={skill.id} class="block"><input type="checkbox" checked={selected.value!.draft!.skill_version_ids.includes(skill.id)} onChange={event=>selected.value!.draft!.skill_version_ids=toggle(selected.value!.draft!.skill_version_ids,skill.id,(event.currentTarget as HTMLInputElement).checked)}/> {skill.name} · v{skill.version}</label>)}
-                        {selected.value.draft.skill_version_ids.filter(id=>!options.value.skills.some(skill=>skill.id===id)).map(id=><label key={id} class="block"><input type="checkbox" checked onChange={()=>selected.value!.draft!.skill_version_ids=selected.value!.draft!.skill_version_ids.filter(value=>value!==id)}/> 不可用版本 {id}（请取消）</label>)}
-                    </fieldset>
-                    <fieldset class="space-y-2"><legend>允许的只读工具（空列表表示不调用工具）</legend>
-                        {options.value.tools.map(tool=><label key={tool.name} class="block"><input type="checkbox" checked={selected.value!.draft!.tools.includes(tool.name)} onChange={event=>selected.value!.draft!.tools=toggle(selected.value!.draft!.tools,tool.name,(event.currentTarget as HTMLInputElement).checked)}/> {tool.title}</label>)}
-                        {selected.value.draft.tools.filter(name=>!options.value.tools.some(tool=>tool.name===name)).map(name=><label key={name} class="block"><input type="checkbox" checked onChange={()=>selected.value!.draft!.tools=selected.value!.draft!.tools.filter(value=>value!==name)}/> 不可用工具 {name}（请取消）</label>)}
-                    </fieldset>
+                    <CoordinationEditor readonly={viewing.value} config={selected.value.draft.coordination!} choices={options.value.members??[]} parent={selected.value.id} model={selected.value.draft.model_product_id}
+                        models={options.value.models} tools={options.value.tools.filter(t=>selected.value!.draft!.tools.includes(t.name))} onBusy={value=>busy.value=value}/>
+                </fieldset>
+                <fieldset disabled={busy.value} class="agent-pickers">
+                        <AgentResourcePicker readonly={viewing.value} title="引用 Skill" hint="仅显示当前发布版本" placeholder="搜索 Skill 名称或版本"
+                            choices={skills.value} selected={selected.value.draft.skill_version_ids}
+                            onSelect={ids => selected.value!.draft!.skill_version_ids = ids}/>
+                        <AgentResourcePicker readonly={viewing.value} title="只读 MCP 工具" hint="不选择时不调用工具" placeholder="搜索工具名称或标识"
+                            choices={tools.value} selected={selected.value.draft.tools}
+                            onSelect={ids => selected.value!.draft!.tools = ids}/>
+                </fieldset>
+                <fieldset disabled={busy.value||viewing.value} class="space-y-4">
                     <p>生效上限：{selected.value.draft.limits.max_cost??(effectiveCurrency.value===options.value.default_limits?.currency?options.value.default_limits?.max_cost:null)??'待配置'} {effectiveCurrency.value===1?'CNY':'USD'}，任务 {selected.value.draft.limits.run_timeout_seconds??options.value.default_limits?.run_timeout_seconds??'待配置'} 秒。留空参数继承平台策略。</p><details><summary>高级运行限制</summary><div class="grid gap-3 sm:grid-cols-2">{limitFields.map(([key,label,max])=><Field key={key} label={label} type="number" min={key==='max_tool_calls'?0:1} max={max} step={1} defaultValue={selected.value!.draft!.limits[key]??''}
                         onInput={event=>{const value=(event.target as HTMLInputElement).value;Object.assign(selected.value!.draft!.limits,{[key]:value===''?null:Number(value)});}}/>)}
                         <Field label="任务金额上限" inputmode="decimal" defaultValue={selected.value.draft.limits.max_cost??''} onInput={event=>selected.value!.draft!.limits.max_cost=(event.target as HTMLInputElement).value||null}/>
@@ -201,32 +275,30 @@ export const AgentsPage = defineComponent((props:{section?:'config'|'tasks'|'rel
                             const value=(event.currentTarget as HTMLSelectElement).value;
                             selected.value!.draft!.limits.currency=value===''?null:Number(value) as 1|2;
                         }}><option value="">继承平台币种</option><option value="1">CNY</option><option value="2">USD</option></select></label>
-                    </div></details><p class="text-sm text-muted">草稿可暂缺配置；保存版本前须填写说明和模型，平台策略缺失的限额需补齐。引用配置不授予运行或业务权限。</p>
-                    {dialog.value==='create'?<Button type="submit" busy={busy.value}>保存</Button>:<>
-                        <Button type="submit" value="version" busy={busy.value}>保存版本</Button><Button type="submit" value="draft" variant="secondary" busy={busy.value}>仅存草稿</Button>
-                    </>}
+                    </div></details>{viewing.value?<p>更新时间：{shanghaiTime(selected.value.updated_at)} · {selected.value.published_version_id && selected.value.published_version_id!=='0'?'已有发布版本':'尚未发布'}</p>:<p class="text-sm text-muted">草稿可暂缺配置；保存版本前须填写说明和模型，平台策略缺失的限额需补齐。引用配置不授予运行或业务权限。</p>}
+                    {preview.value.length>0&&<p role="status" class="text-sm text-brand">{preview.value.join(' → ')}（仅检查配置，不发起模型或业务调用）</p>}
                 </fieldset>
             </form>:dialog.value==='delete'&&selected.value?<div class="space-y-4 text-sm">
                 <p>确认删除“{selected.value.name}”（{selected.value.code}）？历史版本、运行记录和审计保留。</p>
                 <Button busy={busy.value} onClick={()=>void act(signal=>agentSave(`/${selected.value!.id}/delete`,{
                     lock_version:selected.value!.lock_version},'POST',signal),'Agent 已删除。')}>确认删除</Button>
-            </div>:dialog.value==='detail'&&selected.value?.draft?<div class="space-y-3 text-sm">
-                <p>{selected.value.name} · {selected.value.code}</p><p>{selected.value.description||'未填写用途'}</p>
-                <pre class="whitespace-pre-wrap break-words">{selected.value.draft.instructions||'未填写任务说明'}</pre>
-                <p>模型ID：{selected.value.draft.model_product_id} · 工具：{selected.value.draft.tools.join('、')||'无'}</p>
-                <p>模板：只读工具循环；发布版本：{selected.value.published_version_id==='0'?'尚未发布':selected.value.published_version_id}</p>
-            </div>:dialog.value==='candidate'&&selected.value?.draft?<div class="space-y-4 text-sm">
+            </div>
+            :dialog.value==='candidate'&&selected.value?.draft?<div class="space-y-4 text-sm">
                 <p>为“{selected.value.name}”固化当前草稿及其引用配置。后续编辑草稿不会改变候选内容。</p>
                 <p>生成候选不会发布、调用模型或执行工具。</p>
                 <Button busy={busy.value} onClick={()=>void act(signal=>agentSave(`/${selected.value!.id}/versions`,{draft_lock_version:selected.value!.lock_version},'POST',signal),'候选版本已生成，可在版本列表查看。')}>确认生成候选</Button>
             </div>:['versions','audits'].includes(dialog.value)?<div class="space-y-3 text-sm">
-                {dialog.value==='versions'?snapshot.value?<><Button variant="secondary" onClick={()=>snapshot.value=null}>返回版本列表</Button><pre class="whitespace-pre-wrap break-all">{JSON.stringify(snapshot.value,null,2)}</pre></>:versions.value.map(version=><div key={version.id} class="border-b border-line pb-3">
+                {dialog.value==='versions'?comparison.value?<><Button variant="secondary" onClick={()=>comparison.value=undefined}>返回版本列表</Button>
+                    <h3>版本差异 · 左侧 v{baseline.value?.version_no} → 右侧 v{comparison.value.target}</h3>
+                    {compareVersions(comparison.value.before,comparison.value.after)}</>:snapshot.value?<><Button variant="secondary" onClick={()=>snapshot.value=null}>返回版本列表</Button><pre class="whitespace-pre-wrap break-all">{JSON.stringify(snapshot.value,null,2)}</pre></>:versions.value.map(version=><div key={version.id} class="border-b border-line pb-3">
                     <p>候选 v{version.version_no} · {shanghaiTime(version.created_at)}</p><p class="break-all font-mono">SHA-256：{version.artifact_hash}</p>
                     <Button variant="ghost" onClick={()=>void showSnapshot(version)}>查看固化配置</Button>
+                    <Button variant="ghost" onClick={()=>baseline.value=baseline.value?.id===version.id?undefined:version}>{baseline.value?.id===version.id?'取消基准':'设为基准'}</Button>
+                    {baseline.value&&baseline.value.id!==version.id&&<Button variant="ghost" onClick={()=>void showSnapshot(version,true)}>与 v{baseline.value.version_no} 对比</Button>}
                 </div>):audits.value.map(audit=><details key={audit.id}><summary>{({'agent:create':'创建','agent:edit':'编辑草稿','agent:candidate':'生成候选'} as Record<string,string>)[audit.action]||audit.action} · {audit.actor} · {shanghaiTime(audit.created_at)}</summary>
                     <p class="break-all">请求ID：{audit.request_id}</p><pre class="whitespace-pre-wrap break-all">{JSON.stringify({before:audit.before,after:audit.after},null,2)}</pre></details>)}
                 {!historyTotal.value&&<p role="status">暂无记录</p>}
-                {!snapshot.value&&<AccessPagination page={historyPage.value} total={historyTotal.value} loading={dialogLoading.value||busy.value} onPage={value=>{historyPage.value=value;void history();}}/>}
+                {!snapshot.value&&!comparison.value&&<AccessPagination page={historyPage.value} total={historyTotal.value} loading={dialogLoading.value||busy.value} onPage={value=>{historyPage.value=value;void history();}}/>}
             </div>:null}
         </Modal>}
     </>;

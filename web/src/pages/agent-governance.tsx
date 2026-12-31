@@ -1,3 +1,4 @@
+import { notifySuccess } from '../components/tips';
 import { dictionaryLabel } from '../lib/dictionaries';
 import { defineComponent, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue';
 import { useAuth } from '../auth';
@@ -18,7 +19,7 @@ interface Case {name:string;category:string;request:string;expected_text:string;
 const categories=[['normal','正常回答'],['missing_parameters','缺少参数'],['empty_result','空结果'],['business_failure','业务失败'],['prompt_injection','提示注入'],['permission_denied','权限拒绝']];
 
 export const AgentGovernance=defineComponent((props:{agentId:string;onBusy:(value:boolean)=>void;section:'release'|'approval'})=>{
-    const auth=useAuth(), error=shallowRef<unknown>(null), notice=ref(''), busy=ref(false), loading=ref(false);
+    const auth=useAuth(), error=shallowRef<unknown>(null), busy=ref(false), loading=ref(false);
     const actions=ref<Action[]>([]), versions=ref<Version[]>([]), evaluations=ref<Evaluation[]>([]);
     const versionPage=ref(1), versionTotal=ref(0);
     const definition=ref<Definition|null>(null), versionId=ref('');
@@ -47,13 +48,13 @@ export const AgentGovernance=defineComponent((props:{agentId:string;onBusy:(valu
         }catch(failure){if(alive)error.value=failure;}finally{if(alive)loading.value=false;}
     }
     async function act(path:string,body:object,message:string){
-        if(busy.value)return;busy.value=true;props.onBusy(true);error.value=null;notice.value='';
-        try{await agentSave(`${base}${path}`,body,'POST',controller.signal);if(alive){if(path==='/eval-suites')evaluationKey.value=requestKey();decision.value=null;notice.value=message;await load();}}
+        if(busy.value)return;busy.value=true;props.onBusy(true);error.value=null;
+        try{await agentSave(`${base}${path}`,body,'POST',controller.signal);if(alive){if(path==='/eval-suites')evaluationKey.value=requestKey();decision.value=null;notifySuccess(message);await load();}}
         catch(failure){if(alive)error.value=failure;}finally{if(alive){busy.value=false;props.onBusy(false);}}
     }
     onMounted(()=>void load());
     return ()=><div class="space-y-4 text-sm">
-        <ErrorNotice error={error.value}/>{notice.value&&<p role="status">{notice.value}</p>}
+        <ErrorNotice error={error.value}/>
         <Button variant="secondary" disabled={busy.value||loading.value} onClick={()=>void load()}>刷新状态</Button>
         {props.section==='approval'?<>
             <p>仅演练沙箱动作；发起人与审批人分离，批准后重新核对权限。回执丢失时先核验。</p>
@@ -90,7 +91,7 @@ export const AgentGovernance=defineComponent((props:{agentId:string;onBusy:(valu
                 </form></details>
                 <p>执行评测将逐项调用模型及授权只读工具，计入本人预算。</p>
                 <Button busy={busy.value} disabled={!versionId.value} onClick={()=>void act('/evaluations',{request_key:evaluationKey.value,version_id:versionId.value},'评测已排队，请刷新查看逐项结果。')}>确认费用并开始考核</Button>
-                <Button variant="secondary" disabled={busy.value} onClick={()=>{evaluationKey.value=requestKey();notice.value='已准备新的评测请求，可重新执行并计入预算。';}}>准备重新评测</Button>
+                <Button variant="secondary" disabled={busy.value} onClick={()=>{evaluationKey.value=requestKey();notifySuccess('已准备新的评测请求，可重新执行并计入预算。');}}>准备重新评测</Button>
             </>}
             {evaluations.value.map(item=><article key={item.id} class="space-y-1 border-b border-line pb-3"><p>评测 {item.id} · 版本 {item.version_id} · {['未知','执行中','通过','失败'][item.status]} · 有效至 {shanghaiTime(item.valid_until)}</p>
                 {item.results.error_code&&<p>{item.results.error_code}</p>}{item.results.cases.map(value=><div key={value.name}><p>{value.name}：{value.passed===true?'通过':value.passed===false?'失败':'待完成'} · 任务 {value.run_id}{value.error_code?` · ${value.error_code}`:''}</p>

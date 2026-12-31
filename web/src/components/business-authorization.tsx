@@ -1,3 +1,4 @@
+import { notifySuccess } from './tips';
 import { ChevronDown, Check } from '@lucide/vue';
 import { computed, defineComponent, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { useAuth } from '../auth';
@@ -124,7 +125,7 @@ export const BusinessAuthorization = defineComponent(() => {
         busy.value = true; formError.value = null;
         try {
             await api.authorizeBusiness(passwordInput.value, new FormData(form).has("autoRenew"));
-            opened.value = false; revision.value += 1;
+            opened.value = false; revision.value += 1; notifySuccess('业务授权成功');
         } catch (failure) { formError.value = failure; passwordInput.value = ''; }
         finally { busy.value = false; }
     }
@@ -133,6 +134,7 @@ export const BusinessAuthorization = defineComponent(() => {
         try {
             if (disableOnly) await api.disableBusinessRenewal();
             else await api.revokeBusinessAuthorization();
+            notifySuccess(disableOnly ? '已关闭自动续期' : '已解除授权');
             revision.value += 1;
         }
         catch (failure) { error.value = failure; }
@@ -140,7 +142,7 @@ export const BusinessAuthorization = defineComponent(() => {
     }
     async function selectOwner(owner: string | null) {
         busy.value = true; error.value = null;
-        try { await api.selectOms(owner); revision.value += 1; }
+        try { await api.selectOms(owner); notifySuccess('货主设置已更新'); revision.value += 1; }
         catch (failure) { error.value = failure; }
         finally { busy.value = false; }
     }

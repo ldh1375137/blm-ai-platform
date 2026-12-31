@@ -1,3 +1,4 @@
+import { notifySuccess } from '../components/tips';
 import { computed, defineComponent, ref, toRefs } from 'vue';
 import { LockKeyhole } from '@lucide/vue';
 import { useRoute } from 'vue-router';
@@ -35,7 +36,7 @@ export const LoginPage = defineComponent(() => {
         pending.value = true;
         error.value = null;
         try {
-            await localSignIn.value(username.value, password.value);
+            await localSignIn.value(username.value, password.value); notifySuccess('登录成功');
         } catch (failure) { error.value = failure; }
         finally { password.value = ''; pending.value = false; }
     }

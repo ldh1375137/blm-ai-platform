@@ -56,6 +56,10 @@ class AgentRuntimeMySQLTests(InvocationMySQLTests):
         finally:
             await engine.dispose()
 
+    async def prepare_invocation_access(self):
+        self.identity.people[201].resource_access.append(dict(resource_type="model", resource_id=str(self.product["id"]),
+            action="invoke", environment=1))
+
     async def asyncSetUp(self):
         await super().asyncSetUp()
         self.bootstrap_done = True
@@ -91,6 +95,8 @@ class AgentRuntimeMySQLTests(InvocationMySQLTests):
                 raise httpx.ReadTimeout("合成超时", request=request)
             values = [dict(choices=[dict(index=0, delta=dict(content="合成回答"), finish_reason="stop")]),
                 dict(choices=[], usage=dict(prompt_tokens=100, completion_tokens=10, total_tokens=110))]
+            if getattr(self, "plan", None) and self.vendor_count == 1:
+                values[0]["choices"][0]["delta"]["content"] = self.plan
             if self.vendor_tools and self.vendor_count == 1:
                 values[0] = dict(choices=[dict(index=0, delta=dict(tool_calls=[dict(index=0, id="call_fixture",
                     type="function", function=dict(name=self.tool.name, arguments="{}"))]), finish_reason="tool_calls")])
@@ -107,6 +113,155 @@ class AgentRuntimeMySQLTests(InvocationMySQLTests):
 
     async def task(self, key="formal-runtime"):
         return self.accept(await self.request("POST", self.base, 201, dict(request_key=key, request="合成问题")), 201)["id"]
+
+    async def publish_graph(self, nodes, links, tools=None, publish=True):
+        row = self.accept(await self.request("GET", f"/agents/{self.ident}", 201))
+        draft = row["draft"]
+        draft["tools"] = tools or []
+        draft["coordination"] = dict(mode="graph", workflow=dict(
+            nodes=[dict(id=f"n{i}", title=f"节点{i}", x=i*40, y=100, **node) for i, node in enumerate(nodes, 1)],
+            edges=[dict(source=f"n{a}", target=f"n{b}", branch=branch) for a, b, branch in links]))
+        preview = self.accept(await self.request("POST", "/agents/preview", 201,
+            dict(id=self.ident, name=row["name"], draft=draft)))
+        self.assertIn("输入", preview["steps"])
+        edited = self.accept(await self.request("PUT", f"/agents/{self.ident}/draft", 201,
+            dict(name=row["name"], lock_version=row["lock_version"], draft=draft)))
+        version = self.accept(await self.request("POST", f"/agents/{self.ident}/versions", 201,
+            dict(draft_lock_version=edited["lock_version"])), 201)["id"]
+        if publish:
+            await self.modify(agent.update().where(agent.c.id == int(self.ident)).values(published_version_id=int(version)))
+        return version
+
+    async def test_agent_graph_evaluation_publish_and_rollback(self):
+        self.version = await self.publish_graph([dict(kind="model", target=self.product["id"]),
+            dict(kind="merge", mapping="{{n1}}")], [(1,2,"always")], publish=False)
+        await self.check_release()
+
+    async def test_agent_graph_parallel_tools_and_branch_checkpoint(self):
+        from blm_ai_platform.mcp_gateway.business_api import api_tools
+        name = api_tools(self.app.state.settings)[0].name
+        self.identity.people[201].permissions.append("tool:" + name + ":call")
+        node = dict(kind="tool", target=name, mapping='{"keyword":"{{input}}"}')
+        await self.publish_graph([node, node, dict(kind="condition", mapping="{{n1.label}}", match="命中"),
+            dict(kind="model", target=self.product["id"]), node, dict(kind="merge")],
+            [(1,3,"always"), (3,4,"yes"), (3,5,"no"), (2,6,"always"), (4,6,"always"), (5,6,"always")], [name])
+        barrier = asyncio.Barrier(2)
+        calls = []
+        async def fake_tool(body):
+            calls.append(body["arguments"])
+            await asyncio.wait_for(barrier.wait(), 5)
+            return dict(label="命中")
+        self.identity.agent_tool = fake_tool
+        ident = await self.task()
+        lease = await self.store.claim("worker")
+        await invoke(self.store, lease, self.worker)
+        await invoke(self.store, lease, self.worker)
+        await self.store.finish(lease)
+        result = self.accept(await self.request("GET", f"{self.base}/{ident}", 201))
+        self.assertEqual(result["skipped"], ["节点5"])
+        self.assertEqual(len(result["workflow_trace"]), 6)
+        self.assertEqual({s["stage"] for s in result["steps"] if s["node"] == "tool"}, {"节点1", "节点2"})
+        self.assertEqual(json.loads(result["answer"]), {"n2":{"label":"命中"}, "n4":"合成回答"})
+        self.assertEqual(calls, [dict(keyword="合成问题")]*2)
+        self.assertEqual(self.vendor_count, 1)
+
+    async def test_agent_graph_cross_model_member_and_authorization(self):
+        second = self.accept(await self.request("POST", "/admin/model-products/publish", 101, dict(
+            code="fixture-other", name="第二模型", resource_id="111", data_policy="仅测试合成数据", version=0)))
+        self.accept(await self.request("PUT", f"/admin/invocation-prices/{second['route_id']}", 101, dict(
+            currency="CNY", input_per_million="2", output_per_million="4", reserve_per_call="1",
+            max_output_tokens=16, status=1, source="synthetic rate fixture", version=0)))
+        actor = self.identity.people[201]
+        actor.resource_access.append(dict(resource_type="model", resource_id=second["id"], action="invoke", environment=1))
+        child = self.accept(await self.request("POST", "/agents", 201,
+            dict(code="child-other", name="跨模型成员", draft=dict(instructions="分析", model_product_id=second["id"],
+                coordination=dict(delegatable=True, specialty="差异分析"), limits=dict(max_tokens=100000,
+                    max_cost="1", run_timeout_seconds=60, node_timeout_seconds=10, approval_ttl_seconds=60)))), 201)["id"]
+        actor.resource_access.extend(dict(resource_type="agent", resource_id=child, action=a, environment=1)
+            for a in ("view","run","edit"))
+        version = self.accept(await self.request("POST", f"/agents/{child}/versions", 201,
+            dict(draft_lock_version=0)), 201)["id"]
+        await self.modify(agent.update().where(agent.c.id == int(child)).values(status=1, published_version_id=int(version)))
+        await self.publish_graph([dict(kind="agent", target=child), dict(kind="model", target=self.product["id"],
+            mapping="请复核 {{n1}}")], [(1,2,"always")])
+        await self.task()
+        lease = await self.store.claim("worker")
+        await invoke(self.store, lease, self.worker)
+        await self.store.finish(lease)
+        self.assertEqual(self.vendor_count, 2)
+        self.assertEqual({str(r["route_id"]) for r in await self.rows(usage_attempt)}, {str(self.product["route_id"]),str(second["route_id"])})
+        actor.resource_access = [v for v in actor.resource_access if v["resource_id"] != second["id"]]
+        self.accept(await self.request("POST", self.base, 201, dict(request_key="second-denied", request="测试")), 403)
+
+    async def coordinated_task(self, mode="team"):
+        nodes = []
+        for index in range(2):
+            member = self.accept(await self.request("POST", "/agents", 201,
+                dict(code=f"member-{index}", name=f"专业成员{index}", draft=dict(instructions="分析证据",
+                    model_product_id=self.product["id"], coordination=dict(delegatable=True, specialty="库存分析"),
+                    limits=dict(max_tokens=100000, max_cost="1", run_timeout_seconds=60,
+                        node_timeout_seconds=10, approval_ttl_seconds=60)))), 201)["id"]
+            self.identity.people[201].resource_access += [dict(resource_type="agent", resource_id=member,
+                action=action, environment=1) for action in ("view", "run", "edit")]
+            version = self.accept(await self.request("POST", f"/agents/{member}/versions", 201,
+                dict(draft_lock_version=0)), 201)["id"]
+            await self.modify(agent.update().where(agent.c.id == int(member)).values(status=1, published_version_id=int(version)))
+            nodes.append(dict(agent_id=member, goal=f"分析{index}"))
+        self.members = [node["agent_id"] for node in nodes]
+        if mode == "flow":
+            nodes[1]["when_contains"] = "缺货"
+        else:
+            self.plan = json.dumps(list(reversed(nodes)))
+        body = self.accept(await self.request("GET", f"/agents/{self.ident}", 201))
+        body["draft"]["coordination"] = dict(mode=mode, nodes=nodes, review=True)
+        edited = self.accept(await self.request("PUT", f"/agents/{self.ident}/draft", 201,
+            dict(name=body["name"], lock_version=body["lock_version"], draft=body["draft"])))
+        version = self.accept(await self.request("POST", f"/agents/{self.ident}/versions", 201,
+            dict(draft_lock_version=edited["lock_version"])), 201)["id"]
+        await self.modify(agent.update().where(agent.c.id == int(self.ident)).values(published_version_id=int(version)))
+        return await self.task()
+
+    async def test_agent_team_plan_review_and_checkpoint(self):
+        ident = await self.coordinated_task()
+        lease = await self.store.claim("worker")
+        await invoke(self.store, lease, self.worker)
+        await invoke(self.store, lease, self.worker)
+        await self.store.finish(lease)
+        result = self.accept(await self.request("GET", f"{self.base}/{ident}", 201))
+        self.assertEqual([s["stage"] for s in result["steps"]], ["任务规划", "专业成员1", "专业成员0", "证据复核", "汇总回答"])
+        self.assertEqual(len(result["costs"]), 5)
+        self.assertEqual(self.vendor_count, 5)
+        self.assertEqual(result["answer"], "合成回答")
+
+    async def test_agent_flow_condition_skips_unmatched_member(self):
+        ident = await self.coordinated_task("flow")
+        await invoke(self.store, await self.store.claim("worker"), self.worker)
+        self.assertEqual(self.vendor_count, 3)
+        result = self.accept(await self.request("GET", f"{self.base}/{ident}", 201))
+        self.assertEqual(result["skipped"], ["专业成员1"])
+
+    async def test_agent_team_rejects_unlisted_member(self):
+        await self.coordinated_task()
+        self.plan = '[{"agent_id":"1","goal":"unknown"}]'
+        with self.assertRaises(AppError):
+            await invoke(self.store, await self.store.claim("worker"), self.worker)
+        self.assertEqual(self.vendor_count, 1)
+
+    async def test_agent_team_revoked_member_cannot_run_or_resubmit(self):
+        await self.coordinated_task()
+        actor = self.identity.people[201]
+        actor.resource_access = [entry for entry in actor.resource_access if entry["resource_id"] != self.members[0]]
+        self.accept(await self.request("POST", self.base, 201, dict(request_key="revoked", request="授权测试")), 403)
+        with self.assertRaises(AppError):
+            await invoke(self.store, await self.store.claim("worker"), self.worker)
+        self.assertEqual(self.vendor_count, 0)
+
+    async def test_agent_team_stopped_member_blocks_dispatch(self):
+        await self.coordinated_task()
+        await self.modify(agent.update().where(agent.c.id == int(self.members[0])).values(status=2))
+        with self.assertRaises(AppError):
+            await invoke(self.store, await self.store.claim("worker"), self.worker)
+        self.assertEqual(self.vendor_count, 0)
 
     async def test_agent_real_graph_gateway_budget_cost_and_recovery_use_one_attempt(self):
         ident = await self.task()
@@ -327,6 +482,9 @@ class AgentRuntimeMySQLTests(InvocationMySQLTests):
         self.assertEqual(self.vendor_count,1)
 
     async def test_agent_candidate_evaluation_publish_rollback_and_suite_invalidation(self):
+        await self.check_release()
+
+    async def check_release(self):
         factory = async_sessionmaker(self.root_engine, expire_on_commit=False)
         request = SimpleNamespace(app=self.app)
         current = self.accept(await self.request("GET", f"/agents/{self.ident}", 201))

@@ -89,7 +89,7 @@ test('Agent Chat cards restore results without dispatch and open the existing ta
         const loadedAt=await evaluate('performance.timeOrigin');await command('Page.reload');
         await waitFor(`performance.timeOrigin!==${loadedAt}&&document.querySelector('[aria-label=会话Agent任务]')?.innerText.includes('合成Agent卡片回答')`);
         await click('查看任务详情');
-        await waitFor("document.querySelector('dialog')?.innerText.includes('任务：9930')");
+        await waitFor("document.querySelector('.editor-page')?.innerText.includes('任务：9930')");
         assert.equal(agentRequests.filter(v=>v.method==='POST').length,0);
         user.permissions=[];await command('Page.reload');
         await waitFor("document.body.innerText.includes('合成任务会话')&&!document.querySelector('[aria-label=会话Agent任务]')");
@@ -237,6 +237,85 @@ test('Agent sandbox view permission does not expose task submission', async () =
     }
 });
 
+test('Agent canvas wires nodes, rejects cycles, simulates mappings and saves the graph', async () => {
+    const previous=[...user.permissions];
+    signedIn=true;
+    user.permissions.push('agent:read','agent:create');
+    menus.push({id:'9900',parent_id:'0',path:'/agents',name:'Agent管理',kind:2,icon:'menu',visible:1,status:1});
+    agentDraft=undefined;
+    agentRequests.length=0;
+    try {
+        await navigate('/agents','Agent管理');
+        await click('新增','document.querySelector(".page-actions")');
+        await waitFor("!!document.querySelector('.editor-page input[name=code]')");
+        await fill('.editor-page input[name=code]','workflow-canvas');
+        await fill('.editor-page input:not([name])','画布用例');
+        for(const [selector,value] of [['select[required]','42'],['select[aria-label=执行模式]','graph']]){
+            await evaluate(`(()=>{const el=document.querySelector('.editor-page ${selector}');el.value='${value}';el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+        }
+        await click('添加模型');
+        await click('添加结果汇聚');
+        const wire=async (a,b)=>{
+            await evaluate(`document.querySelector('[data-node=${a}] .wf-port').click()`);
+            await evaluate(`document.querySelector('[data-node=${b}] .wf-node-body').click()`);
+        };
+        await wire('n1','n2');
+        await wire('n2','n1');
+        await waitFor("document.body.innerText.includes('产生循环')");
+        await fill('.wf-inspector textarea','汇总 {{n1}}');
+        await click('节点调试');
+        await fill('input[aria-label=模拟任务]','检查合成数据');
+        await click('模拟运行');
+        await waitFor("document.querySelector('.wf-inspector').innerText.includes('合成输出')");
+        await click('保存','document.querySelector(".editor-page")');
+        await waitFor("!document.querySelector('.editor-page') && document.body.innerText.includes('画布用例')");
+        assert.deepEqual(agentDraft.draft.coordination.workflow.edges,[{source:'n1',target:'n2',branch:'always'}]);
+        assert.equal(agentDraft.draft.coordination.workflow.nodes[1].mapping,'汇总 {{n1}}');
+        assert.equal(agentRequests.some(v=>v.path.endsWith('/runs')),false);
+    } finally {
+        user.permissions=previous;
+        menus.splice(menus.findIndex(v=>v.id==='9900'),1);
+    }
+});
+
+test('Agent workflow preview, save and version comparison stay inside configuration', async () => {
+    const previous = [...user.permissions];
+    signedIn = true;
+    user.permissions.push('agent:read','agent:create');
+    menus.push({id:'9900',parent_id:'0',path:'/agents',name:'Agent管理',kind:2,icon:'menu',visible:1,status:1});
+    agentDraft=undefined;
+    agentRequests.length=0;
+    try {
+        await navigate('/agents','Agent管理');
+        await click('新增','document.querySelector(".page-actions")');
+        await waitFor("!!document.querySelector('.editor-page input[name=code]')");
+        await fill('.editor-page input[name=code]','workflow-agent');
+        await fill('.editor-page input:not([name])','合成工作流');
+        for(const [selector,value] of [['select[required]','42'],['select[aria-label=执行模式]','flow'],['select[aria-label=添加成员]','9950']]){
+            await evaluate(`(()=>{const el=document.querySelector('.editor-page ${selector}');el.value='${value}';el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+        }
+        await click('校验并预览');
+        await waitFor("document.querySelector('.editor-page').innerText.includes('输入 → 库存专员')");
+        await click('保存','document.querySelector(".editor-page")');
+        await waitFor("!document.querySelector('.editor-page') && document.body.innerText.includes('合成工作流')");
+        assert.equal(agentDraft.draft.coordination.nodes[0].goal,'检查库存');
+        await click('合成工作流','document.querySelector("tbody")');
+        await waitFor("document.querySelector('#agent-draft [aria-label=节点职责]:disabled')?.value==='检查库存'");
+        await returnFromDetail();
+        await click('版本','document.querySelector("tbody")');
+        await waitFor("document.querySelector('dialog').innerText.includes('设为基准')");
+        await click('设为基准');
+        await click('与 v1 对比');
+        await waitFor("document.querySelector('dialog').innerText.includes('新版说明')");
+        assert.equal(await evaluate("document.querySelector('dialog').innerText.includes('旧版说明')"),true);
+        assert.equal(agentRequests.some(v=>v.path.endsWith('/runs')),false);
+        await click('关闭','document.querySelector("dialog")');
+    } finally {
+        user.permissions=previous;
+        menus.splice(menus.findIndex(v=>v.id==='9900'),1);
+    }
+});
+
 test('Agent creation saves one draft without individual permission registration', async () => {
     const previous = [...user.permissions];
     signedIn = true;
@@ -246,18 +325,43 @@ test('Agent creation saves one draft without individual permission registration'
     try {
         await navigate('/agents', 'Agent管理');
         await click('新增', 'document.querySelector(".page-actions")');
-        await waitFor("!!document.querySelector('dialog input[name=code]')");
-        await fill('dialog input[name=code]', 'browser-agent');
-        await fill('dialog input:not([name])', '浏览器合成Agent');
-        await evaluate("const select = document.querySelector('dialog select[required]'); select.value = '42'; select.dispatchEvent(new Event('change', { bubbles: true }));");
-        await click('保存', 'document.querySelector("dialog")');
+        await waitFor("!!document.querySelector('.editor-page input[name=code]')");
+        await fill('.editor-page input[name=code]', 'browser-agent');
+        await fill('.editor-page input:not([name])', '浏览器合成Agent');
+        await evaluate("const select = document.querySelector('.editor-page select[required]'); select.value = '42'; select.dispatchEvent(new Event('change', { bubbles: true }));");
+        const skills = "document.querySelectorAll('.agent-picker')[0]";
+        const tools = "document.querySelectorAll('.agent-picker')[1]";
+        assert.equal(await evaluate(skills + ".querySelectorAll('.agent-choice').length"), 10);
+        await evaluate(skills + ".querySelector('input[type=checkbox]').click()");
+        await click('下一页', skills);
+        await evaluate(skills + ".querySelector('input[type=checkbox]').click()");
+        await click('只看已选', skills);
+        assert.equal(await evaluate(skills + ".querySelectorAll('input:checked').length"), 2);
+        await fill('.agent-picker:last-child input[type=search]', 'WAREHOUSE_TOOL_24');
+        assert.equal(await evaluate(tools + ".querySelectorAll('.agent-choice').length"), 1);
+        await evaluate(tools + ".querySelector('input[type=checkbox]').click()");
+        await fill('.agent-picker:last-child input[type=search]', '');
+        assert.equal(agentRequests.filter(v=>v.method==='POST').length, 0);
+        await click('保存', 'document.querySelector(".editor-page")');
 
         assert.equal(agentRequests.filter(v=>v.path==='/api/v1/agents'&&v.method==='POST').length, 1);
+        assert.deepEqual(agentDraft.draft.skill_version_ids, ['100','110']);
+        assert.deepEqual(agentDraft.draft.tools, ['warehouse_tool_24']);
         assert.equal(agentRequests.find(v=>v.path==='/api/v1/agents'&&v.method==='POST').body.draft.model_product_id, '42');
-        await waitFor("!document.querySelector('dialog') && document.body.innerText.includes('Agent已新增')");
+        await waitFor("!document.querySelector('.editor-page') && document.body.innerText.includes('Agent已新增')");
         assert.equal(agentRequests.filter(v=>v.path==='/api/v1/agents'&&v.method==='POST').length, 1);
         assert.equal(agentRequests.filter(v=>v.path==='/api/v1/permissions/resources/agent').length, 0);
         assert.equal(await evaluate("!!document.querySelector('tbody') && ![...document.querySelectorAll('tbody button')].some(v=>v.textContent.includes('编辑'))"), true);
+        agentDraft.references = {models:[{id:'42',name:'合成模型'}],
+            skills:[{id:'100',name:'技能0',version:1},{id:'110',name:'技能10',version:1}],
+            tools:[{name:'warehouse_tool_24',title:'仓库查询24'}]};
+        const beforeDetail = agentRequests.length;
+        await click('浏览器合成Agent','document.querySelector("tbody")');
+        await waitFor("document.querySelector('#agent-draft .agent-pickers')?.innerText.includes('仓库查询24')");
+        assert.equal(agentRequests.slice(beforeDetail).some(v=>v.path==='/api/v1/agents/options'), false);
+        assert.deepEqual(await evaluate("[...document.querySelectorAll('.agent-choice')].map(v=>v.textContent)"), ['技能0v1','技能10v1','仓库查询24']);
+        assert.equal(await evaluate("document.querySelector('#agent-draft select:disabled').selectedOptions[0].textContent"), '合成模型');
+        await returnFromDetail();
         assert.deepEqual(runtimeErrors, []);
     } finally {
         user.permissions = previous;
@@ -315,10 +419,22 @@ async function evaluate(expression) {
 async function waitFor(expression) {
     const deadline = Date.now() + 12000;
     while (Date.now() < deadline) {
-        if (await evaluate(expression)) return;
+        try {
+            if (await evaluate(expression)) return;
+        } catch (error) {
+            // Page.reload can replace the execution context during a read-only poll.
+            if (error.message !== 'Inspected target navigated or closed') throw error;
+        }
         await new Promise(resolve => setTimeout(resolve, 50));
     }
     throw new Error(`Browser condition timed out: ${expression}\n${await evaluate('document.body.innerText')}`);
+}
+
+async function returnFromDetail() {
+    assert.equal(await evaluate("new URLSearchParams(location.search).get('form')"), 'detail');
+    assert.equal(await evaluate("!!document.querySelector('.editor-actions,dialog[open],.editor-page button[type=submit]')"), false);
+    await evaluate("document.querySelector('.editor-back').click()");
+    await waitFor("!document.querySelector('.editor-page') && !new URLSearchParams(location.search).has('form')");
 }
 
 async function navigate(path, text) {
@@ -327,7 +443,7 @@ async function navigate(path, text) {
 }
 
 async function click(text, scope = 'document') {
-    await evaluate(`(() => { const button = [...${scope}.querySelectorAll('button')].find(el => el.textContent.trim() === ${JSON.stringify(text)}); if (!button || button.disabled) throw new Error('Button unavailable: ' + ${JSON.stringify(text)}); button.click(); })()`);
+    await evaluate(`(() => { const button = [...${scope}.querySelectorAll('button, a.detail-link')].find(el => el.textContent.trim() === ${JSON.stringify(text)}); if (!button || button.disabled) throw new Error('Button unavailable: ' + ${JSON.stringify(text)}); button.click(); })()`);
 }
 
 async function fill(selector, value) {
@@ -365,7 +481,11 @@ before(async () => {
                         status = 201; agentDraft = {id:'9901', ...body, status:0, lock_version:0, updated_at:'2026-12-28T06:00:00Z'};
                         data = {id:'9901', lock_version:0};
                     } else if (path === '/api/v1/agents') data = {items:agentDraft ? [agentDraft] : [], total:agentDraft ? 1 : 0,sandbox_enabled:agentSandboxEnabled};
-                    else if(path==='/api/v1/agents/options') data={models:[{id:'42',name:'合成模型'}],skills:[],tools:[]};
+                    else if(path==='/api/v1/agents/workflow-debug') data={trace:body.workflow.nodes.map(n=>({id:n.id,active:true,input:body.question,output:'合成输出'}))};
+                    else if(path==='/api/v1/agents/preview') data={steps:['输入','库存专员','汇总回答']};
+                    else if(path==='/api/v1/agents/options') data={members:[{id:'9950',model_id:'42',name:'库存专员',specialty:'检查库存',version:1}],models:[{id:'42',name:'合成模型'}],
+                        skills:Array.from({length:25},(_,i)=>({id:String(100+i),name:'技能'+i,version:1})),
+                        tools:Array.from({length:25},(_,i)=>({name:'warehouse_tool_'+i,title:'仓库查询'+i}))};
                     else if(path==='/api/v1/agents/9901') data=agentDraft;
                     else if(path==='/api/v1/agents/9901/actions') data={items:agentActions};
                     else if(path==='/api/v1/agents/9901/eval-suites/current') data=agentSuite??null;
@@ -375,7 +495,8 @@ before(async () => {
                         else data={items:agentEvaluations,total:agentEvaluations.length};
                     }
                     else if(path==='/api/v1/agents/9901/publish'){agentDraft.published_version_id=body.version_id;agentDraft.status=1;agentDraft.lock_version++;data={id:'9901'};}
-                    else if(path==='/api/v1/agents/9901/versions') data={items:[{id:'9910',version_no:1}],total:1};
+                    else if(path==='/api/v1/agents/9901/versions') data={items:[{id:'9910',version_no:1},{id:'9911',version_no:2}],total:2};
+                    else if(path.startsWith('/api/v1/agents/9901/versions/')) data={artifact:{instructions:path.endsWith('9910')?'旧版说明':'新版说明'}};
                     else if(path==='/api/v1/agents/9901/runs') data={items:agentFormalRun?[agentFormalRun]:[],total:agentFormalRun?1:0};
                     else if(path==='/api/v1/agents/9901/runs/9930') data=agentFormalRun;
                     else if(path==='/api/v1/agents/9901/runs/9930/reconcile') {
@@ -474,7 +595,8 @@ before(async () => {
                 ];
                 else if (path === '/api/v1/system/dictionaries/mcp_call_status') data = [{ value: 2, label: '调用完成' }];
                 else if (path.startsWith('/api/v1/system/dictionaries/')) data = [];
-                else if (path === '/api/v1/system/dictionary-types') data = [];
+                else if (path === '/api/v1/system/dictionary-types') data = [{ id: '901', name: '合成分类', code: 'fixture', status: 1, version: 1 }];
+                else if (path === '/api/v1/system/dictionary-types/901/items') data = [{ id: '902', label: '合成选项', value: 3, status: 1, version: 1, sort_order: 1 }];
                 else if (path === '/api/v1/departments') data = [department, ...(directorySynced ? [
                     { id: '11', name: '测试下级部门', status: 1, version: 1, parent_id: '10', parent_outside_scope: false },
                 ] : [])];
@@ -684,6 +806,32 @@ test('Expired inline QR stops displaying the code and supports manual refresh', 
     } finally { qrExpires = 30; }
 });
 
+test('Login validation shows one centered, dismissible tip without moving the form', async () => {
+    signedIn = false;
+    await navigate('/login', '账号密码登录');
+    await waitFor("!!document.querySelector('input[name=username]:enabled')");
+    await fill('input[name=username]', '');
+    await fill('input[name=password]', '');
+    const top = await evaluate("document.querySelector('form').getBoundingClientRect().top");
+    await click('账号密码登录');
+    await waitFor("!!document.querySelector('.ui-tip[role=alert]')");
+    await click('账号密码登录');
+    assert.equal(await evaluate("document.querySelectorAll('.ui-tip').length"), 1);
+    assert.equal(await evaluate("document.activeElement.name"), 'username');
+    assert.equal(await evaluate("document.querySelector('form').getBoundingClientRect().top"), top);
+    assert.equal(await evaluate(`(() => {
+        const rect = document.querySelector('.ui-tip').getBoundingClientRect();
+        return Math.abs(rect.top - 40) <= 1 && Math.abs(rect.left + rect.width / 2 - document.documentElement.clientWidth / 2) <= 1;
+    })()`), true);
+    await evaluate("document.querySelector('.ui-tip button').click()");
+    assert.equal(await evaluate("document.querySelector('.ui-tips')"), null);
+    await click('账号密码登录');
+    const start = Date.now();
+    await waitFor("!!document.querySelector('.ui-tip[role=alert]')");
+    await waitFor("!document.querySelector('.ui-tips')");
+    assert.ok(Date.now() - start >= 4700);
+});
+
 test('Failed Feishu authorization allows retry and keeps local password login available', async () => {
     await navigate('/login', '飞书扫码登录');
     authorizeFailed = true;
@@ -755,7 +903,15 @@ test('Sync failure is shown without replacing the existing directory', async () 
     await waitFor("document.body.innerText.includes('请开通部门组织架构读取权限')");
     assert.equal(await evaluate("document.body.innerText.includes('测试下级部门')"), true);
     assert.equal(await evaluate("document.body.innerText.includes('同步完成')"), false);
+    assert.equal(await evaluate(`(() => {
+        const button = document.querySelector('dialog[open] .ui-tip[role=alert] button');
+        if (!button) return false;
+        const rect = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
+    })()`), true);
     await click('关闭', 'document.querySelector("dialog")');
+    await waitFor("!!document.querySelector('body > .ui-tips .ui-tip[role=alert]')");
+    await evaluate("document.querySelector('.ui-tip button').click()");
     directorySyncFailed = false;
 });
 
@@ -778,12 +934,12 @@ test('Vue Router navigation opens and closes a page tab', async () => {
 test('Role form initializes and resets native checkbox and select defaults', async () => {
     await navigate('/roles', '测试角色');
     await click('编辑');
-    await waitFor('!!document.querySelector("dialog[open]")');
-    assert.equal(await evaluate('document.querySelector("dialog [name=status]").value'), '0');
-    assert.equal(await evaluate('document.querySelector("dialog [name=permissions]").checked'), true);
-    assert.equal(await evaluate(`document.querySelector('dialog [name=menu_ids][value="2"]').checked`), true);
-    await evaluate('document.querySelector("dialog [name=permissions]").click(); document.querySelector("dialog form").reset()');
-    assert.equal(await evaluate('document.querySelector("dialog [name=permissions]").checked'), true);
+    await waitFor('!!document.querySelector(".editor-page")');
+    assert.equal(await evaluate('document.querySelector(".editor-page [name=status]").value'), '0');
+    assert.equal(await evaluate('document.querySelector(".editor-page [name=permissions]").checked'), true);
+    assert.equal(await evaluate(`document.querySelector('.editor-page [name=menu_ids][value="2"]').checked`), true);
+    await evaluate('document.querySelector(".editor-page [name=permissions]").click(); document.querySelector(".editor-page form").reset()');
+    assert.equal(await evaluate('document.querySelector(".editor-page [name=permissions]").checked'), true);
 });
 
 test('Operation resource create, detail, edit, disable, enable and delete', async () => {
@@ -807,8 +963,8 @@ test('Operation resource create, detail, edit, disable, enable and delete', asyn
         await evaluate("document.querySelector('.table-pagination input').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}))");
         await waitFor("document.querySelector('tbody')?.innerText.includes('测试操作')");
         await click('测试操作');
-        await waitFor("document.querySelector('dialog')?.innerText.includes('资源详情')");
-        await click('关闭',modal);
+        await waitFor("document.querySelector('.editor-page')?.innerText.includes('资源详情')");
+        await returnFromDetail();
         await click('编辑');
         await waitFor("document.querySelector('dialog input[name=code]')?.readOnly");
         await fill('dialog input[name=name]','新操作');
@@ -827,9 +983,10 @@ test('Operation resource create, detail, edit, disable, enable and delete', asyn
 test('Role MCP tool requires its server and clears with it', async () => {
     await navigate('/roles', '测试角色');
     await click('编辑');
-    await click('MCP', 'document.querySelector("dialog")');
-    await waitFor("document.querySelector('dialog').innerText.includes('查询库存')");
-    const selector = "Array.from(document.querySelectorAll('dialog label')).filter(l=>['WMS MCP','查询库存'].includes(l.innerText.trim())).map(l=>l.querySelector('input'))";
+    await waitFor("!!document.querySelector('.editor-page')");
+    await click('MCP', 'document.querySelector(".editor-page")');
+    await waitFor("document.querySelector('.editor-page').innerText.includes('查询库存')");
+    const selector = "Array.from(document.querySelectorAll('.editor-page label')).filter(l=>['WMS MCP','查询库存'].includes(l.innerText.trim())).map(l=>l.querySelector('input'))";
     await evaluate(selector+'[1].click()');
     assert.deepEqual(await evaluate(selector+'.map(v=>v.checked)'), [true,true]);
     await evaluate(selector+'[0].click()');
@@ -840,12 +997,21 @@ test('Menu type reactivity serializes a number and removes the directory route f
     await navigate('/menus', '菜单管理');
     await waitFor('!!document.querySelector(".ui-table tbody tr")');
     await click('新增', 'document.querySelector(".page-actions")');
-    await waitFor('!!document.querySelector("dialog[open]")');
-    await fill('dialog [name=name]', '测试目录');
-    await evaluate('(() => { const select = [...document.querySelectorAll("dialog select")].find(el => !el.name); select.value = "1"; select.dispatchEvent(new Event("change", { bubbles: true })); })()');
-    await waitFor('!document.querySelector("dialog [name=path]")');
-    await click('保存菜单', 'document.querySelector("dialog")');
-    await waitFor('!document.querySelector("dialog[open]")');
+    await waitFor('!!document.querySelector(".editor-page")');
+    assert.equal(await evaluate("location.search.includes('form=new') && !document.querySelector('dialog') && !document.querySelector('.page-actions').getClientRects().length"), true);
+    await evaluate('history.back()');
+    await waitFor("!location.search && !document.querySelector('.editor-page') && !!document.querySelector('.page-actions').getClientRects().length");
+    await evaluate('history.forward()');
+    await waitFor("!!document.querySelector('.editor-page input[name=name]')");
+    await fill('.editor-page [name=name]', '测试目录');
+    await evaluate('(() => { const select = [...document.querySelectorAll(".editor-page select")].find(el => !el.name); select.value = "1"; select.dispatchEvent(new Event("change", { bubbles: true })); })()');
+    await waitFor('!document.querySelector(".editor-page [name=path]")');
+    await click('保存菜单', 'document.querySelector(".editor-page")');
+    await waitFor('!document.querySelector(".editor-page")');
+    await waitFor("document.querySelector('body > .ui-tips .ui-tip[role=status]')?.innerText.includes('保存成功')");
+    const start = Date.now();
+    await waitFor("!document.querySelector('.ui-tips')");
+    assert.ok(Date.now() - start >= 2700);
     assert.equal(savedMenu.kind, 1);
     assert.equal(savedMenu.path, '');
     assert.equal(savedMenu.name, '测试目录');
@@ -894,6 +1060,10 @@ test('Administrator legacy authorization URL redirects to catalog without employ
     await waitFor("location.pathname === '/model-catalog' && document.body.innerText.includes('隔离模型')");
     assert.equal(await evaluate("document.body.innerText.includes('申请记录') || document.body.innerText.includes('申请模型')"), false);
     assert.ok(businessRequests.some(item => item.path === '/api/v1/admin/model-products'));
+    await click('隔离模型', 'document.querySelector("tbody")');
+    await waitFor("document.querySelector('#publish-policy:disabled')?.value==='合成文本'");
+    assert.equal(await evaluate("document.querySelector('.editor-page [name=code]:disabled').value"), 'fixture-chat');
+    await returnFromDetail();
     assert.equal(businessRequests.some(item => item.path === '/api/v1/model-applications'), false);
 });
 
@@ -921,17 +1091,33 @@ test('Model connection combines providers, filters rows and creates a model thro
         assert.equal(await evaluate("document.querySelectorAll('tbody tr').length"), 1);
         await click('重置');
         await click('新增');
-        await waitFor("!!document.querySelector('dialog input[name=model_code]')");
+        await waitFor("!!document.querySelector('.editor-page input[name=model_code]')");
         await fill('input[name=model_code]', 'fixture-new');
         await fill('input[name=model_name]', '合成新增型号');
         await fill('input[name=limit]', '16');
-        await click('保存', 'document.querySelector("dialog")');
-        await waitFor("!document.querySelector('dialog') && document.querySelector('tbody').innerText.includes('合成新增型号')");
+        await click('保存', 'document.querySelector(".editor-page")');
+        await waitFor("!document.querySelector('.editor-page') && document.querySelector('tbody').innerText.includes('合成新增型号')");
         assert.equal(businessRequests.findLast(item => item.path === '/api/v1/admin/deepseek/models').body.status, 0);
         await click('合成新增型号');
-        await waitFor("document.querySelector('dialog')?.innerText.includes('模型详情')");
-        assert.equal(await evaluate("document.querySelector('dialog').innerText.includes('fixture-new')"), true);
-        await click('关闭', 'document.querySelector("dialog")');
+        await waitFor("document.querySelector('.editor-page')?.innerText.includes('模型详情')");
+        assert.equal(await evaluate("document.querySelector('.editor-page [name=model_code]:disabled')?.value==='fixture-new' && !document.querySelector('.editor-page input[type=password]')"), true);
+        await returnFromDetail();
+        const models = providerFixture.deepseek.models;
+        const originalCount = models.length;
+        try {
+            models.push(...Array.from({length: 11}, (_, i) => ({...models[0], id: 'extra-' + i, name: '分页型号' + i})));
+            await navigate('/models', '分页型号0');
+            assert.equal(await evaluate("document.querySelectorAll('tbody tr').length"), 10);
+            await fill('.table-pagination input', '2');
+            await click('跳转');
+            await waitFor("document.querySelector('tbody tr td').textContent.trim()==='11'");
+            await click('分页型号10', 'document.querySelector("tbody")');
+            await waitFor("!!document.querySelector('.editor-page [name=model_code]:disabled')");
+            await returnFromDetail();
+            assert.equal(await evaluate("document.querySelector('.table-pagination input').value"), '2');
+            await click('重置');
+            assert.equal(await evaluate("document.querySelector('.table-pagination input').value"), '1');
+        } finally { models.length = originalCount; }
     } finally { user.permissions = previousPermissions; }
 });
 
@@ -1080,7 +1266,8 @@ test('Profile password form validates confirmation, retains login on errors and 
         assert.equal(await evaluate('location.pathname'), '/security');
         passwordFailure = false;
         await click('保存新密码');
-        await waitFor("document.body.innerText.includes('密码已修改') && !document.querySelector('dialog')");
+        await waitFor("document.querySelector('.ui-tip[role=status]')?.innerText.includes('密码已修改') && !document.querySelector('dialog')");
+        await waitFor("[...document.querySelectorAll('button')].some(button => button.textContent.trim() === '修改密码' && !button.disabled)");
         assert.deepEqual(passwordRequests.at(-1), { current_password: 'synthetic-old', new_password: 'synthetic-new' });
         await click('修改密码');
         assert.equal(await evaluate("[...document.querySelectorAll('dialog input')].every(input => input.value === '')"), true);
@@ -1152,6 +1339,12 @@ test('Budget configuration shows one shared amount in two currencies and only ed
     await waitFor("document.body.innerText.includes('CNY · 70.00') && document.body.innerText.includes('USD · 10.00')");
     assert.equal(await evaluate("document.body.innerText.includes('两种币种共用额度，按 CNY 记账') && document.body.innerText.includes('2026-12-23')"), true);
     assert.equal(await evaluate("[...document.querySelectorAll('button')].filter(button => button.textContent.trim() === '配置预算').length"), 1);
+    await waitFor("[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='新增' && !b.disabled)");
+    await click('新增');
+    await waitFor("!!document.querySelector('.editor-page #invocation-budget')");
+    assert.equal(await evaluate("document.querySelector('.editor-actions button[type=submit]').form.id"), 'invocation-budget');
+    await click('取消', 'document.querySelector(".editor-page")');
+    await waitFor("!document.querySelector('.editor-page')");
     await click('配置预算');
     await waitFor("!!document.querySelector('dialog[open] input[name=amount]')");
     assert.equal(await evaluate("document.querySelector('dialog input[name=amount]').value"), '70.00');
@@ -1211,7 +1404,7 @@ test('Chat question and answer show separate exact timestamps and a compact actu
     await evaluate('document.querySelector(".chat-trace-details summary").click()');
     assert.equal(await evaluate('document.querySelector(".chat-trace-details").open'), true);
     assert.equal(chatRequests.filter(item => item.path.endsWith('/runs')).length, before);
-    await evaluate('document.querySelector("dialog button[aria-label=关闭弹窗]").click()');
+    await returnFromDetail();
 });
 
 test('Chat uncertain retry preserves the request key and regeneration makes a distinct request', async () => {
@@ -1249,14 +1442,14 @@ test('Chat restores backup identity and displays pending primary separately from
     await navigate('/chat/901', '已切换备用');
     assert.equal(await evaluate("document.querySelector('.chat-assistant-heading:last-of-type')?.innerText.includes('backup-model') || document.querySelector('.chat-messages').innerText.includes('backup-model')"), true);
     await evaluate("[...document.querySelectorAll('button')].filter(button => button.textContent.trim() === '用量详情').at(-1).click()");
-    await waitFor("document.querySelector('dialog')?.innerText.includes('备用尝试')");
-    const text = await evaluate("document.querySelector('dialog').innerText");
+    await waitFor("document.querySelector('.editor-page')?.innerText.includes('备用尝试')");
+    const text = await evaluate("document.querySelector('.editor-page').innerText");
     for (const expected of ['主尝试：deepseek / primary-model', '备用尝试：qwen / backup-model', '费用待核对，保留预占 0.20 CNY', '估算成本：0.10 CNY', 'model_timeout', primary.id, backup.id]) {
         assert.ok(text.includes(expected), `Missing usage detail: ${expected}`);
     }
     assert.equal(await evaluate("document.querySelector('[title=backup-vendor]')?.textContent.includes('backup-attempt')"), true);
     assert.equal(chatRequests.filter(item => item.path.endsWith('/runs')).length, before);
-    await click('关闭', 'document.querySelector("dialog")');
+    await returnFromDetail();
 });
 
 test('Chat smooths streamed text without splitting emoji and restores history immediately', async () => {
@@ -1317,17 +1510,17 @@ test('Publishing submits independent approved backup prices and resets backup on
     assert.equal(await evaluate("!!document.querySelector('.app-sidebar a[href=\"/model-publishing\"]')"), false);
     await waitFor("[...document.querySelectorAll('button')].some(el => el.textContent.trim() === '新增' && !el.disabled)");
     await click('新增');
-    await waitFor("!!document.querySelector('dialog[open]')");
+    await waitFor("!!document.querySelector('.editor-page')");
     await fill('input[name=code]', 'fixture-backup');
     await fill('input[name=name]', '合成主备模型');
-    await evaluate("document.querySelector('[name=resource]').value = '801'; document.querySelector('dialog input[type=checkbox]').click()");
+    await evaluate("document.querySelector('[name=resource]').value = '801'; document.querySelector('.editor-page input[type=checkbox]').click()");
     await waitFor("!!document.querySelector('[name=fallback_resource]')");
     await evaluate("document.querySelector('[name=fallback_resource]').value = '802'; document.querySelector('[name=fallback_currency]').value = 'USD'");
     for (const [name, value] of Object.entries({ price_input: '2', price_output: '4', price_max_output: '16',
         fallback_input: '3', fallback_output: '5', fallback_max_output: '8' })) await fill(`[name=${name}]`, value);
     await fill('[name=policy]', '合成文本允许发送至DeepSeek与千问');
     await click('保存并发布');
-    await waitFor("!document.querySelector('dialog[open]') && document.body.innerText.includes('模型及费率已一并发布')");
+    await waitFor("!document.querySelector('.editor-page') && document.body.innerText.includes('模型及费率已一并发布')");
     const submitted = businessRequests.filter(item => item.path.endsWith('/model-products/publish')).at(-1).body;
     assert.equal(submitted.resource_id, '801');
     assert.deepEqual(submitted.fallback, { resource_id: '802', price: { currency: 'USD', input_per_million: '3',
@@ -1335,23 +1528,23 @@ test('Publishing submits independent approved backup prices and resets backup on
     assert.equal(submitted.price.max_output_tokens, 16);
     await waitFor("[...document.querySelectorAll('button')].some(el => el.textContent.trim() === '新增' && !el.disabled)");
     await click('新增');
-    await waitFor("!!document.querySelector('dialog[open]')");
-    assert.equal(await evaluate("document.querySelector('dialog input[type=checkbox]').checked"), false);
+    await waitFor("!!document.querySelector('.editor-page')");
+    assert.equal(await evaluate("document.querySelector('.editor-page input[type=checkbox]').checked"), false);
     assert.equal(await evaluate("!!document.querySelector('[name=fallback_resource]')"), false);
-    await click('关闭', 'document.querySelector("dialog")');
+    await click('取消', 'document.querySelector(".editor-page")');
     const previousPermissions = user.permissions;
     try {
         user.permissions = previousPermissions.filter(code => code !== 'model:publish');
         await navigate('/model-catalog', '隔离模型');
         assert.equal(await evaluate("[...document.querySelectorAll('main button')].some(button => ['新增','发布新版本','停用','删除'].includes(button.textContent.trim()))"), false);
         await click('编辑');
-        await waitFor("document.querySelector('dialog')?.innerText.includes('当前版本费率')");
-        assert.equal(await evaluate("!!document.querySelector('dialog [name=resource]:not(:disabled)')"), false);
-        await click('关闭', 'document.querySelector("dialog")');
+        await waitFor("document.querySelector('.editor-page')?.innerText.includes('当前版本费率')");
+        assert.equal(await evaluate("!!document.querySelector('.editor-page [name=resource]:not(:disabled)')"), false);
+        await click('取消', 'document.querySelector(".editor-page")');
     } finally { user.permissions = previousPermissions; }
 });
 
-test('MCP registration discovery and reviewed ACL publish stay in independent dialogs', async () => {
+test('MCP registration uses a page while short edits and publishing use dialogs', async () => {
     signedIn = true;
     if (!menus.some(item => item.id === '20')) menus.push({ id: '20', parent_id: '0', name: 'MCP 管理', kind: 1, icon: 'menu', visible: 1, status: 1 });
     for (const [index, section, name] of [[205, 'servers', 'MCP 服务'], [206, 'tools', 'MCP 工具'], [207, 'calls', '调用记录'], [208, 'audits', '管理审计']]) {
@@ -1359,20 +1552,36 @@ test('MCP registration discovery and reviewed ACL publish stay in independent di
     }
     await navigate('/mcp/servers', 'MCP 服务');
     await click('新增', 'document.querySelector(".page-actions")');
-    await waitFor('!!document.querySelector("dialog[open]")');
+    await waitFor('!!document.querySelector(".editor-page")');
+    async function checkSaveButton(container) {
+        const size = await evaluate(`(() => {
+            const button = document.querySelector('${container} button[type=submit]');
+            if (button.closest('.editor-page')) {
+                const footer = button.closest('.editor-actions');
+                if (!footer || footer.lastElementChild !== button || !button.form) throw new Error('Missing editor save action');
+                const gap = footer.getBoundingClientRect().right - button.getBoundingClientRect().right;
+                if (gap < 0 || gap > 24) throw new Error('Save action is not right aligned');
+            }
+            return [button.offsetWidth, button.offsetHeight, button.parentElement.clientWidth];
+        })()`);
+        assert.ok(size[0] >= 54 && size[0] <= 90 && size[0] < size[2], 'Save button should fit its label');
+        assert.equal(size[1], 32);
+    }
+    await checkSaveButton('.editor-page');
     const fields = ['合成MCP服务', '测试负责人', 'https://mcp.test/rpc', 'fixture-ref'];
     for (let index = 0; index < fields.length; index++) {
-        await evaluate(`(() => { const input = document.querySelectorAll('dialog input')[${index}]; input.value = ${JSON.stringify(fields[index])}; input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+        await evaluate(`(() => { const input = document.querySelectorAll('.editor-page input')[${index}]; input.value = ${JSON.stringify(fields[index])}; input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     }
-    await click('保存', 'document.querySelector("dialog")');
-    await waitFor('!document.querySelector("dialog[open]") && document.body.innerText.includes("合成MCP服务")');
+    await click('保存', 'document.querySelector(".editor-page")');
+    await waitFor('!document.querySelector(".editor-page") && document.body.innerText.includes("合成MCP服务")');
     assert.deepEqual(mcpRequests.find(item => item.method === 'POST').body, { name: fields[0], owner: fields[1], endpoint: fields[2], credential_ref: fields[3], environment: 1 });
     await click('合成MCP服务');
-    await waitFor('document.querySelector("dialog[open] input")?.readOnly');
-    assert.equal(await evaluate('document.querySelector("dialog").innerText.includes("保存")'), false);
-    await evaluate('document.querySelector("dialog button[aria-label=关闭弹窗]").click()');
+    await waitFor('document.querySelector(".editor-page input")?.readOnly');
+    assert.equal(await evaluate('document.querySelector(".editor-page").innerText.includes("保存")'), false);
+    await returnFromDetail();
     await click('编辑');
     await waitFor('document.querySelector("dialog[open] input")?.value === "合成MCP服务"');
+    await checkSaveButton('dialog[open]');
     await evaluate(`(() => { const input = document.querySelector('dialog input'); input.value = '更新MCP服务'; input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await click('保存', 'document.querySelector("dialog")');
     await waitFor('!document.querySelector("dialog[open]") && document.body.innerText.includes("更新MCP服务")');
@@ -1385,8 +1594,8 @@ test('MCP registration discovery and reviewed ACL publish stay in independent di
     await waitFor('document.body.innerText.includes("search_public")');
     assert.equal(await evaluate('[...document.querySelectorAll("button")].find(el => el.textContent.trim() === "调用").disabled'), true);
     await click('search_public', 'document.querySelector("tbody")');
-    await waitFor('document.querySelector("dialog")?.innerText.includes("additionalProperties")');
-    await evaluate('document.querySelector("dialog button[aria-label=关闭弹窗]").click()');
+    await waitFor('document.querySelector(".editor-page")?.innerText.includes("additionalProperties")');
+    await returnFromDetail();
     await click('发布版本');
     await waitFor('!!document.querySelector("dialog[open]")');
     await fill('dialog input:not([type=checkbox])','已核查公司公共只读资源');
@@ -1414,13 +1623,13 @@ test('MCP manual call validates JSON locally and renders result as escaped text'
     await waitFor("document.querySelector('main tbody')?.innerText.includes('调用完成')");
     assert.equal(await evaluate("document.querySelector('select[name=status] option[value=\"2\"]').textContent"), '调用完成');
     await click('fixture-request');
-    await waitFor('document.querySelector("dialog[open]")?.innerText.includes("调用详情")');
-    const callText = await evaluate('document.querySelector("dialog").innerText');
+    await waitFor('document.querySelector(".editor-page")?.innerText.includes("调用详情")');
+    const callText = await evaluate('document.querySelector(".editor-page").innerText');
     assert.match(callText, /外部手动调用/);
     assert.match(callText, /调用完成/);
     assert.match(callText, /search_public/);
     assert.match(callText, /08:00:00/);
-    await evaluate('document.querySelector("dialog button[aria-label=关闭弹窗]").click()');
+    await returnFromDetail();
     await navigate('/mcp/audits', '管理审计'); await waitFor('document.body.innerText.includes("tool:publish")');
 });
 
@@ -1462,8 +1671,8 @@ test('Skill acceptance: compact edit, merged release, publish, logs and responsi
         await evaluate(`(() => { const input = document.querySelectorAll('#skill-form .ui-input')[${index}]; input.value = ${JSON.stringify(value)}; input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     }
     await fill('#skill-instructions', '仅根据本轮工具返回回答');
-    await click('保存草稿', 'document.querySelector("dialog")');
-    await waitFor("!document.querySelector('dialog[open]') && document.body.innerText.includes('验收查询')");
+    await click('保存草稿', 'document.querySelector(".editor-page")');
+    await waitFor("!document.querySelector('.editor-page') && document.body.innerText.includes('验收查询')");
     assert.deepEqual(skillRequests.find(item => item.method === 'POST' && item.path === '/api/v1/skills').body.tools, []);
     await command('Page.navigate', { url: origin + '/skills/releases' });
     await waitFor("location.pathname === '/skills' && document.body?.innerText.includes('验收查询')");
@@ -1473,6 +1682,10 @@ test('Skill acceptance: compact edit, merged release, publish, logs and responsi
     await click('确认发布', 'document.querySelector("dialog")');
     await waitFor("!document.querySelector('dialog[open]') && document.body.innerText.includes('已发布')");
     assert.equal(await evaluate("[...document.querySelectorAll('main button')].some(v=>v.textContent.trim()==='发布')"),false);
+    await click('验收查询', 'document.querySelector("tbody")');
+    await waitFor("document.querySelector('#skill-form input:disabled')?.value==='验收查询'");
+    assert.equal(await evaluate("!!document.querySelector('#skill-instructions:disabled')"), true);
+    await returnFromDetail();
     await click('v1');
     await waitFor("!!document.querySelector('dialog details')");
     await click('关闭', 'document.querySelector("dialog")');
@@ -1480,23 +1693,24 @@ test('Skill acceptance: compact edit, merged release, publish, logs and responsi
     await waitFor("document.querySelector('#skill-form .ui-input')?.value === '验收查询'");
     await fill('#skill-form .ui-input', '验收查询修改');
     await command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
-    const mobileLayout = await evaluate("({ right: document.querySelector('dialog').getBoundingClientRect().right, width: innerWidth, first: document.querySelectorAll('#skill-form .ui-input')[0].getBoundingClientRect().top, second: document.querySelectorAll('#skill-form .ui-input')[1].getBoundingClientRect().top })");
+    const mobileLayout = await evaluate("({ right: document.querySelector('.editor-page').getBoundingClientRect().right, width: innerWidth, first: document.querySelectorAll('#skill-form .ui-input')[0].getBoundingClientRect().top, second: document.querySelectorAll('#skill-form .ui-input')[1].getBoundingClientRect().top })");
     assert.ok(mobileLayout.right <= mobileLayout.width && mobileLayout.second > mobileLayout.first, JSON.stringify(mobileLayout));
-    await click('保存草稿', 'document.querySelector("dialog")');
-    await waitFor("!document.querySelector('dialog[open]')");
+    await click('保存草稿', 'document.querySelector(".editor-page")');
+    await waitFor("!document.querySelector('.editor-page')");
     await command('Emulation.clearDeviceMetricsOverride');
     await navigate('/skills/audits','操作日志');
     await waitFor("document.querySelector('main tbody')?.innerText.includes('修改技能草稿')");
     assert.deepEqual(await evaluate("[...document.querySelectorAll('select[name=action] option')].map(v=>v.value)"),
         ['', 'skill:edit', 'skill:create', 'skill:publish', 'skill:disable', 'skill:delete', 'skill:roles']);
     await click('request-edit');
-    await waitFor("document.querySelector('dialog').innerText.includes('验收查询修改')");
-    assert.equal(await evaluate("document.querySelector('dialog').innerText.includes('验收查询')"), true);
-    await click('关闭', 'document.querySelector("dialog")');
+    await waitFor("document.querySelector('.editor-page')?.innerText.includes('验收查询修改')");
+    assert.equal(await evaluate("document.querySelector('.editor-page').innerText.includes('验收查询')"), true);
+    await returnFromDetail();
 });
 
 test('Skill acceptance: tool search and pagination retain selections without submitting the draft', async () => {
     await navigate('/skills','Skill配置');
+    await waitFor("[...document.querySelectorAll('tbody button:enabled')].some(b=>b.textContent.trim()==='编辑')");
     await click('编辑');
     await waitFor("!!document.querySelector('#skill-form input:not([disabled])')");
     await evaluate("document.querySelector('.skill-advanced summary').click(); const select = document.querySelector('#skill-tool-mode'); select.value = 'restricted'; select.dispatchEvent(new Event('change', { bubbles: true }));");
@@ -1512,9 +1726,15 @@ test('Skill acceptance: tool search and pagination retain selections without sub
     await waitFor("document.querySelectorAll('.skill-tool-picker input[type=checkbox]').length === 10");
     assert.equal(await evaluate("document.querySelector('.skill-tool-picker input[type=checkbox]').checked"), true);
     assert.equal(skillRequests.filter(item => item.method === 'PUT').length, writes);
-    await click('保存草稿', 'document.querySelector("dialog")');
-    await waitFor("!document.querySelector('dialog[open]')");
+    await click('保存草稿', 'document.querySelector(".editor-page")');
+    await waitFor("!document.querySelector('.editor-page')");
     assert.deepEqual(skillDraft.tools, ['query_0', 'query_44']);
+    await click('验收查询修改', 'document.querySelector("tbody")');
+    await waitFor("document.querySelector('.skill-linked-tools')?.innerText.includes('合成工具44')");
+    assert.deepEqual(await evaluate("[...document.querySelectorAll('.skill-linked-tools span')].map(el=>el.textContent)"), ['合成工具0','合成工具44']);
+    assert.equal(await evaluate("[...document.querySelectorAll('.skill-linked-tools span')].every(el=>el.offsetWidth>60 && el.offsetHeight<=32)"), true);
+    assert.equal(await evaluate("getComputedStyle(document.querySelector('#skill-instructions')).color===getComputedStyle(document.querySelector('.editor-page')).getPropertyValue('--color-text-1').trim() || getComputedStyle(document.querySelector('#skill-instructions')).color===getComputedStyle(document.querySelector('.editor-page')).color"), true);
+    await returnFromDetail();
 });
 
 test('Skill acceptance: employee published view and Chat composer preserve version and layout', async () => {
@@ -1522,6 +1742,10 @@ test('Skill acceptance: employee published view and Chat composer preserve versi
     const management=user.permissions;user.permissions=management.filter(v=>!v.startsWith('skill:'));
     await navigate('/skills', '验收查询');
     assert.equal(await evaluate("[...document.querySelectorAll('button')].some(item => item.textContent.trim() === '新增')"), false);
+    await click('验收查询', 'document.querySelector("tbody")');
+    await waitFor("document.querySelector('#skill-form')?.innerText.includes('当前发布：v1')");
+    assert.equal(await evaluate("document.querySelector('#skill-form input:disabled').value"), '验收查询');
+    await returnFromDetail();
     user.admin = true;user.permissions=management;
     await navigate('/chat', '今天有什么可以帮你');
     await click('新增', 'document.querySelector(".chat-history")');
@@ -1555,9 +1779,9 @@ test('Skill acceptance: read-only controls and combined save and publish', async
     }
     await navigate('/skills', '待发布');
     await click('编辑');
-    await waitFor("!!document.querySelector('#skill-form') && !document.querySelector('dialog button[value=publish]')?.disabled");
-    await click('保存并发布', 'document.querySelector("dialog")');
-    await waitFor("!document.querySelector('dialog[open]')");
+    await waitFor("!!document.querySelector('#skill-form') && !document.querySelector('.editor-page button[value=publish]')?.disabled");
+    await click('保存并发布', 'document.querySelector(".editor-page")');
+    await waitFor("!document.querySelector('.editor-page')");
     assert.equal(skillRequests.filter(item => item.method === 'PUT').at(-1).publish, 'true');
 });
 
@@ -1566,7 +1790,7 @@ test('Browser run has no uncaught exceptions or requests outside the isolated fi
     assert.deepEqual(unknownRequests, []);
 });
 
-test('Management acceptance: role actions, explicit filters, reset and modal at desktop and mobile widths', async () => {
+test('Management acceptance: role actions, explicit filters, reset and editor page at desktop and mobile widths', async () => {
     signedIn = true;
     for (const width of [1440, 390]) {
         await command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
@@ -1598,11 +1822,35 @@ test('Management acceptance: role actions, explicit filters, reset and modal at 
         await waitFor("document.querySelector('tbody').innerText.includes('暂无数据')");
         await click('重置');
         await click('新增', 'document.querySelector(".page-actions")');
-        await waitFor("!!document.querySelector('dialog[open] input[name=name]')");
-        assert.equal(await evaluate("(() => { const r = document.querySelector('dialog').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; })()"), true);
-        await click('关闭', 'document.querySelector("dialog")');
-        await waitFor("!document.querySelector('dialog[open]')");
+        await waitFor("!!document.querySelector('.editor-page input[name=name]')");
+        assert.equal(await evaluate("(() => { const r = document.querySelector('.editor-page').getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; })()"), true);
+        assert.equal(await evaluate("document.querySelector('.editor-back').innerText.trim() === '' && !!document.querySelector('.editor-back[aria-label=返回列表] svg')"), true);
+        await evaluate("document.querySelector('.editor-back').click()");
+        await waitFor("!document.querySelector('.editor-page')");
     }
+});
+
+test('Role membership and employee role management open as pages and return to the same list', async () => {
+    const previous = role.status;
+    try {
+        role.status = 1;
+        await navigate('/roles', '分配用户');
+        await waitFor("!document.querySelector('.page-actions button').disabled");
+        await click('分配用户');
+        await waitFor("document.querySelector('.editor-page')?.innerText.includes('测试员工')");
+        await evaluate("document.querySelector('.editor-back').click()");
+        await waitFor("!document.querySelector('.editor-page') && !location.search");
+        await navigate('/accounts', '测试员工');
+        await waitFor("document.querySelector('tbody a.detail-link')?.textContent.trim()==='测试员工'");
+        await click('测试员工', 'document.querySelector("tbody")');
+        await waitFor("!!document.querySelector('#account-roles fieldset:disabled')");
+        await returnFromDetail();
+        await waitFor("!!document.querySelector('tbody .table-action button:enabled')");
+        await click('管理');
+        await waitFor("document.querySelector('.editor-page')?.innerText.includes('保存角色')");
+        await evaluate("document.querySelector('.editor-back').click()");
+        await waitFor("!document.querySelector('.editor-page') && !location.search");
+    } finally { role.status = previous; }
 });
 
 test('Management acceptance: dictionary create follows search and opens a dismissible modal', async () => {
@@ -1610,7 +1858,7 @@ test('Management acceptance: dictionary create follows search and opens a dismis
     menus.push({ id: '6', parent_id: '0', path: '/dictionaries', name: '字典管理', kind: 2, icon: 'menu', sort_order: 0, visible: 1, status: 1, version: 1 });
     for (const width of [1440, 390]) {
         await command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
-        await navigate('/dictionaries', '字典类型');
+        await navigate('/dictionaries', '合成选项');
         assert.equal(await evaluate("document.querySelector('.system-type-heading button').textContent.trim()"), '新增');
         assert.equal(await evaluate("(() => { const row = document.querySelector('.system-type-heading'); return row.querySelector('button').getBoundingClientRect().x > row.querySelector('input').getBoundingClientRect().x; })()"), true);
         assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth"), true);
@@ -1618,6 +1866,12 @@ test('Management acceptance: dictionary create follows search and opens a dismis
         await waitFor("!!document.querySelector('dialog[open] input[name=code]')");
         await click('关闭', 'document.querySelector("dialog")');
         await waitFor("!document.querySelector('dialog[open]')");
+        await waitFor("document.body.innerText.includes('合成选项')");
+        await click('编辑', 'document.querySelector(".system-dictionary-content")');
+        await waitFor("document.querySelector('.editor-page input[name=label]')?.value === '合成选项'");
+        assert.equal(await evaluate("new URLSearchParams(location.search).get('parent')"), '901');
+        await click('取消', 'document.querySelector(".editor-page")');
+        await waitFor("!location.search && !document.querySelector('.editor-page')");
     }
 });
 

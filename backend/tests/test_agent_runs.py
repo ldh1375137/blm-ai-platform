@@ -93,6 +93,7 @@ class SandboxRunMySQLTests(AgentMySQLFixture):
         self.assertEqual(self.accept(await self.request("GET", self.base, 202))["total"], 0)
         for suffix, method, body in (("", "GET", None), ("/events", "GET", None), ("/cancel", "POST", {})):
             self.accept(await self.request(method, f"{self.base}/{ident}{suffix}", 202, body), 404)
+        self.identity.people[201].permissions = ["agent:read"]
         self.identity.people[201].resource_access = []
         self.accept(await self.request("GET", f"{self.base}/{ident}", 201), 403)
 
@@ -158,6 +159,7 @@ class SandboxRunMySQLTests(AgentMySQLFixture):
     async def test_sse_revocation_stops_content_and_terminal_reconnect_only_reads(self):
         ident = await self.submit()
         async def revoke(_):
+            self.identity.people[201].permissions = ["agent:read"]
             self.identity.people[201].resource_access = []
         with patch.object(agent_runs.asyncio, "sleep", side_effect=revoke):
             response = await self.request("GET", f"{self.base}/{ident}/events", 201)

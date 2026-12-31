@@ -1,3 +1,4 @@
+import { notifySuccess } from './tips';
 import { computed, defineComponent, ref, toRefs } from 'vue';
 import { RefreshCw } from '@lucide/vue';
 
@@ -13,10 +14,13 @@ export const FeishuDirectorySync = defineComponent((props: { onSynced: () => Pro
     const open = ref(false);
     const error = ref<unknown>(null);
     const result = ref<DirectorySyncResult | null>(null);
+    let clearSuccess: (() => void) | undefined;
     async function synchronize() {
+        clearSuccess?.();
         pending.value = true; error.value = null; result.value = null;
         try {
             result.value = await api.syncDirectory();
+            clearSuccess = notifySuccess('通讯录同步完成');
             open.value = false;
             await props.onSynced();
         } catch (failure) { error.value = failure; } finally { pending.value = false; }

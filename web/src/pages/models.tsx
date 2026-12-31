@@ -1,3 +1,6 @@
+import { AccessPagination, useLocalPagination } from '../components/model-access';
+import { useEditorRoute } from '../components/editor-page';
+import { notifySuccess, notifyError } from '../components/tips';
 import { dictionaryLabel, dictionaryOptions } from '../lib/dictionaries';
 import { computed, defineComponent, ref, shallowRef, toRefs, useId, watch } from 'vue';
 import { Plus } from '@lucide/vue';
@@ -9,14 +12,15 @@ import { Badge, Button, DetailLink, ErrorNotice, Field, FilterActions, PageHeade
 import { api,can } from '../lib/api';
 import type { ProviderOverview } from '../lib/api';
 
-function ProviderFields({ overview }: { overview: ProviderOverview }) {
+function ProviderFields({ overview, viewing }: { overview: ProviderOverview; viewing?: boolean }) {
     return <>
         <Field label="厂商名称" name="name" required maxlength={100} defaultValue={overview.name} />
         <Field label="官方基础地址" name="base_url" type="url" required maxlength={300} defaultValue={overview.base_url} hint="仅接受官方白名单地址；千问地址须与Key地域、业务空间一致" />
         <div><label for="provider-status" class="ui-field-label">厂商状态</label><select id="provider-status" required name="status" v-initialValue={overview.enabled ? '1' : '0'} class="ui-select"><SelectValue />{dictionaryOptions('common_status').map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select></div>
         <Field label="生成超时（秒）" name="timeout" type="number" required min={5} max={120} defaultValue={overview.timeout_seconds} />
-        <PasswordField label="更新 API Key（可选）" name="api_key" maxlength={4096} autocomplete="new-password"
-            hint={overview.configured ? '已配置，留空保留当前 Key' : '当前未配置 Key'} />
+        {viewing ? <Field label="API Key" defaultValue={overview.configured ? '已配置' : '未配置'} /> : <PasswordField label="更新 API Key（可选）" name="api_key" maxlength={4096} autocomplete="new-password"
+            hint={overview.configured ? '已配置，留空保留当前 Key' : '当前未配置 Key'} />}
+        {viewing && <Field label="连接状态" defaultValue={dictionaryLabel('model_connection', overview.status)} />}
     </>;
 }
 
@@ -36,7 +40,7 @@ async function saveProviderChanges(initial: ProviderOverview, data: FormData, fo
 }
 
 const ProviderSettings = defineComponent((props: {
-    overview: ProviderOverview; busy: boolean; error: unknown; saved: string; onClose: () => void;
+    viewing?: boolean; overview: ProviderOverview; busy: boolean; error: unknown; onClose: () => void;
     persist: (work: (recordSaved: (overview: ProviderOverview) => void) => Promise<void>) => Promise<boolean>;
 }) => {
     const draft = shallowRef(props.overview);
@@ -44,7 +48,7 @@ const ProviderSettings = defineComponent((props: {
     async function save(event: SubmitEvent) {
         event.preventDefault();
         const initial = draft.value;
-        if (props.busy) return;
+        if (props.viewing || props.busy) return;
         const form = event.currentTarget as HTMLFormElement;
         const data = new FormData(form);
         const complete = await props.persist(async recordSaved => {
@@ -64,7 +68,7 @@ const ProviderSettings = defineComponent((props: {
                 const updated = await api.saveModel(initial.provider, model.id, {
                     status, debug_max_tokens: limit, version: model.version, context_window: context,
                 });
-                // 模型保存会递增厂商版本，未保存模型继续使用打开弹窗时的版本
+                // 模型保存会递增厂商版本，未保存模型继续使用进入编辑页时的版本
                 baseline = { ...baseline, version: baseline.version + 1,
                     models: baseline.models.map(item => item.id === model.id ? updated.models.find(saved => saved.id === model.id) ?? item : item) };
                 draft.value = baseline;
@@ -75,30 +79,31 @@ const ProviderSettings = defineComponent((props: {
     }
     return () => {
         const current = draft.value;
-        return <Modal title="编辑模型" busy={props.busy} error={props.error} hideHeaderClose onClose={props.onClose} v-slots={{ footer: () => <>
+        return <Modal page title={props.viewing ? '模型详情' : '编辑模型'} busy={props.busy} error={props.error} hideHeaderClose onClose={props.onClose} v-slots={props.viewing ? {} : { footer: () => <>
             <Button type="submit" form={formId} busy={props.busy}>保存</Button>
-            <Button type="button" variant="secondary" disabled={props.busy} onClick={props.onClose}>关闭</Button>
         </> }}>
-        {props.saved && <p role="status" class="mb-3 text-sm text-brand">{props.saved}</p>}
+
         <p class="mt-3 text-sm text-muted">厂商配置适用于该厂商下所有模型，API Key 不回显。
             <a class="ml-2 text-brand" target="_blank" rel="noreferrer" href={current.provider === 'qwen'
                 ? 'https://help.aliyun.com/zh/model-studio/compatibility-of-openai-with-dashscope' : 'https://api-docs.deepseek.com/'}>官方文档</a>
         </p>
-        <form id={formId} onSubmit={event => void save(event)} class="mt-5"><fieldset disabled={props.busy}>
-        <div class="grid gap-4 md:grid-cols-2"><ProviderFields overview={current} /></div>
+        <form id={formId} onSubmit={event => void save(event)} class="mt-5"><fieldset disabled={props.viewing || props.busy}>
+        <div class="grid gap-4 md:grid-cols-2"><ProviderFields viewing={props.viewing} overview={current} /></div>
         <div class="mt-4 flex flex-wrap items-baseline gap-x-3 gap-y-1 border-t border-line pt-4">
             <h3 class="text-sm font-semibold">模型能力配置</h3>
             <p class="text-sm text-muted">上下文窗口按厂商官方资料填写</p>
         </div>
         <div class="mt-3 space-y-3">{current.models.map(model => <fieldset key={model.id} class="grid items-end gap-4 rounded border border-line p-4 md:grid-cols-3">
-            <label class="flex min-h-8 min-w-0 items-center gap-3 text-sm"><input type="checkbox" name={`enabled-${model.id}`} v-initialChecked={model.status === 1} class="accent-brand" aria-label={`启用 ${model.name || model.id}`} /><span class="break-all">{model.name || model.id}</span></label>
-            <Field label="模型输出上限（Token）" name={`limit-${model.id}`} type="number" required min={1} defaultValue={model.max_output_tokens ?? 2048} />
+            <Field label="模型标识" name="model_code" readonly defaultValue={model.id} />
+            <Field label="模型名称" readonly defaultValue={model.name ?? '未配置'} />
+            <label class="flex min-h-8 min-w-0 items-center gap-3 text-sm"><input type="checkbox" name={`enabled-${model.id}`} v-initialChecked={model.status === 1} class="accent-brand" aria-label={`启用 ${model.name || model.id}`} /><span>启用模型</span></label>
+            <Field label="模型输出上限（Token）" name={`limit-${model.id}`} type="number" required min={1} defaultValue={model.max_output_tokens ?? (props.viewing ? undefined : 2048)} />
             <Field label="上下文窗口（Token）" name={`context-${model.id}`} type="number" min={1} max={2097152} defaultValue={model.context_window ?? undefined} />
         </fieldset>)}</div>
         </fieldset></form>
     </Modal>;
     };
-}, { name: 'ProviderSettings', inheritAttrs: false, props: ['overview', 'busy', 'persist', 'error', 'saved', 'onClose'] });
+}, { name: 'ProviderSettings', inheritAttrs: false, props: ['viewing', 'overview', 'busy', 'persist', 'error', 'onClose'] });
 
 const providerCodes = ['deepseek', 'qwen'] as const;
 
@@ -111,7 +116,6 @@ export const ModelsPage = defineComponent(() => {
     const loadErrors = ref<unknown[]>([]);
     const pending = ref(false);
     const error = ref<unknown>(null);
-    const saved = ref('');
     const query = ref('');
     const editing = shallowRef<ProviderOverview | null>(null);
     const details = shallowRef<{ provider: ProviderOverview; model: ProviderOverview['models'][number] } | null>(null);
@@ -124,6 +128,7 @@ export const ModelsPage = defineComponent(() => {
             .some(value => value?.toLowerCase().includes(query.value)))
         .map(model => ({ provider, model }))));
 
+    const { page, offset, visible } = useLocalPagination(rows);
     watch(canRead, async (allowed, _previous, onCleanup) => {
         if (!allowed) return;
         const controller = new AbortController();
@@ -142,7 +147,6 @@ export const ModelsPage = defineComponent(() => {
 
     function openDialog(provider?: ProviderOverview, model?: ProviderOverview['models'][number]) {
         error.value = null;
-        saved.value = '';
         if (provider && model) editing.value = { ...provider, models: [model] };
         else {
             createProvider.value = providers.value[0];
@@ -153,21 +157,47 @@ export const ModelsPage = defineComponent(() => {
     async function persist(work: (recordSaved: (info: ProviderOverview) => void) => Promise<void>) {
         pending.value = true;
         error.value = null;
-        saved.value = '';
+        let partial = false;
         try {
             await work(info => {
                 overviews.value[info.provider] = info;
-                saved.value = '部分配置已保存，剩余修改仍在弹窗中。';
+                partial = true;
             });
-            saved.value = saved.value ? '配置已保存。' : '没有待保存的修改。';
+            notifySuccess(partial ? '配置已保存。' : '没有待保存的修改。');
             return true;
         } catch (failure) {
+            if (partial) notifyError('部分配置已保存，剩余修改仍在编辑页中。');
             error.value = failure;
             return false;
         } finally {
             pending.value = false;
         }
     }
+
+    const editPage = useEditorRoute({
+        ready: () => !loading.value,
+        active: () => creating.value || !!editing.value || !!details.value,
+        busy: () => pending.value,
+        close() { details.value = null; editing.value = null; creating.value = false; error.value = null; },
+        detail(id) {
+            const provider = providers.value.find(row => id.startsWith(row.provider + '/'));
+            const model = provider?.models.find(row => provider.provider + '/' + row.id === id);
+            if (!canRead.value || !provider || !model) return false;
+            details.value = { provider, model };
+            return true;
+        },
+        open(id) {
+            if (!canRead.value || !canEdit.value || !providers.value.length) return false;
+            if (!id) openDialog();
+            else {
+                const provider = providers.value.find(row => id.startsWith(row.provider + '/'));
+                const model = provider?.models.find(row => provider.provider + '/' + row.id === id);
+                if (!provider || !model) return false;
+                openDialog(provider, model);
+            }
+            return true;
+        },
+    });
 
     async function create(event: SubmitEvent) {
         event.preventDefault();
@@ -197,7 +227,7 @@ export const ModelsPage = defineComponent(() => {
             }));
         });
         if (complete) {
-            saved.value = '模型已新增。';
+            notifySuccess('模型已新增。');
             creating.value = false;
         }
     }
@@ -206,14 +236,15 @@ export const ModelsPage = defineComponent(() => {
         if (!canRead.value) return <Redirect to="/model-catalog" />;
         return <>
         <PageHeader eyebrow="MODEL CONNECTION" title="模型接入" action={canEdit.value
-            ? <Button disabled={loading.value || !providers.value.length || pending.value} onClick={() => openDialog()}><Plus size={14} aria-hidden="true" />新增</Button> : undefined} />
+            ? <Button disabled={loading.value || !providers.value.length || pending.value} onClick={() => editPage()}><Plus size={14} aria-hidden="true" />新增</Button> : undefined} />
         {loadErrors.value.map((failure, index) => <ErrorNotice key={index} error={failure} />)}
-        {saved.value && <p role="status" class="mb-3 rounded bg-brand-soft p-3 text-sm text-brand">{saved.value}</p>}
+
         <Panel>
             <form class="system-filter-bar" onSubmit={event => {
                 event.preventDefault();
+                page.value = 1;
                 query.value = String(new FormData(event.currentTarget as HTMLFormElement).get('keyword') ?? '').trim().toLowerCase();
-            }} onReset={() => { query.value = ''; }}>
+            }} onReset={() => { page.value = 1; query.value = ''; }}>
                 <label>关键词<input class="ui-input" name="keyword" type="search" placeholder="模型名称、标识或厂商" /></label>
                 <FilterActions disabled={loading.value} />
             </form>
@@ -231,45 +262,30 @@ export const ModelsPage = defineComponent(() => {
                     {canEdit.value && <th scope="col" class="table-action">操作</th>}
                 </tr></thead>
                 <tbody>
-                    {rows.value.map(({ provider, model }, index) => <tr key={`${provider.provider}:${model.id}`}>
-                        <td class="table-index">{index + 1}</td><td><DetailLink onClick={() => { details.value = { provider, model }; }}>{model.name || model.id}</DetailLink></td>
+                    {visible.value.map(({ provider, model }, index) => <tr key={`${provider.provider}:${model.id}`}>
+                        <td class="table-index">{offset.value + index + 1}</td><td><DetailLink to={editPage.detailTo(provider.provider + '/' + model.id)}>{model.name || model.id}</DetailLink></td>
                         <td class="font-mono">{model.id}</td><td>{provider.name}</td>
                         <td><Badge tone={provider.status === 'connected' ? 'success' : 'neutral'}>{dictionaryLabel('model_connection', provider.status)}</Badge></td>
                         <td class="tabular-nums">{model.context_window?.toLocaleString() ?? '未配置'}</td>
                         <td class="tabular-nums">{model.max_output_tokens?.toLocaleString() ?? '未配置'}</td>
                         <td class="table-action"><Badge tone={model.status === 1 ? 'success' : 'neutral'}>{dictionaryLabel('common_status', model.status)}</Badge></td>
                         {canEdit.value && <td class="table-action"><Button variant="ghost" disabled={pending.value}
-                            onClick={() => openDialog(provider, model)}>编辑</Button></td>}
+                            onClick={() => editPage(provider.provider + '/' + model.id)}>编辑</Button></td>}
                     </tr>)}
                     {!rows.value.length && <tr><td colspan={canEdit.value ? 9 : 8} class="text-center text-muted">
                         {loading.value ? '正在读取模型配置…' : query.value ? '未找到匹配的模型' : '暂无已配置模型'}
                     </td></tr>}
                 </tbody>
             </table></div>
+            <AccessPagination page={page.value} total={rows.value.length} loading={loading.value} onPage={v => page.value = v}/>
         </Panel>
-        {details.value && <Modal title="模型详情" hideHeaderClose onClose={() => { details.value = null; }}>
-            <dl class="grid gap-4 text-sm md:grid-cols-2">
-                {[
-                    ['模型名称', details.value.model.name || details.value.model.id],
-                    ['模型标识', details.value.model.id],
-                    ['模型状态', dictionaryLabel('common_status', details.value.model.status)],
-                    ['模型输出上限（Token）', details.value.model.max_output_tokens?.toLocaleString() ?? '未配置'],
-                    ['上下文窗口（Token）', details.value.model.context_window?.toLocaleString() ?? '未配置'],
-                    ['厂商名称', details.value.provider.name],
-                    ['厂商状态', dictionaryLabel('common_status', Number(details.value.provider.enabled))],
-                    ['连接状态', dictionaryLabel('model_connection', details.value.provider.status)],
-                    ['官方基础地址', details.value.provider.base_url],
-                    ['生成超时（秒）', details.value.provider.timeout_seconds],
-                    ['API Key', details.value.provider.configured ? '已配置' : '未配置'],
-                ].map(([label, value]) => <div key={label}><dt class="text-muted">{label}</dt><dd class="mt-1 break-all">{value}</dd></div>)}
-            </dl>
-        </Modal>}
+        {details.value && <ProviderSettings viewing overview={{...details.value.provider, models:[details.value.model]}}
+            busy={false} error={null} persist={persist} onClose={() => { details.value = null; }} />}
         {canEdit.value && editing.value && <ProviderSettings overview={editing.value} busy={pending.value} error={error.value}
-            saved={saved.value} persist={persist} onClose={() => { editing.value = null; }} />}
-        {canEdit.value && creating.value && <Modal title="新增模型" busy={pending.value} error={error.value} hideHeaderClose
+            persist={persist} onClose={() => { editing.value = null; }} />}
+        {canEdit.value && creating.value && <Modal page title="新增模型" busy={pending.value} error={error.value} hideHeaderClose
             onClose={() => { creating.value = false; }} v-slots={{ footer: () => <>
                 <Button type="submit" form={createFormId} busy={pending.value}>保存</Button>
-                <Button type="button" variant="secondary" disabled={pending.value} onClick={() => { creating.value = false; }}>关闭</Button>
             </> }}>
             <form id={createFormId} onSubmit={event => void create(event)}>
                 <fieldset disabled={pending.value}>

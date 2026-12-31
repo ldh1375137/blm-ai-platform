@@ -21,11 +21,11 @@ from blm_ai_platform.workers.agent_worker import SandboxState, execute, require_
 from blm_ai_platform.workers.mysql_checkpoint import MySQLCheckpointSaver
 
 
-def build_graph(saver, client, *, node_timeout):
+def build_graph(saver, client, *, node_timeout, layer_timeout=None):
     async def cycle(state):
         result = await client.agent_request("platform-gateway", "/internal/v1/agents/cycle", "agent:execute",
             dict(run_id=saver.lease.run_id, lease_owner=saver.lease.owner, fence_token=saver.lease.fence_token,
-                round=state.get("facts", {}).get("round", 0)), timeout=node_timeout * 5 + 10)
+                round=state.get("facts", {}).get("round", 0)), timeout=layer_timeout or node_timeout * 5 + 10)
         output = dict(facts=dict(round=result["round"], more=result["more"]))
         if not result["more"]:
             output["result"] = dict(answer=result["answer"])
@@ -45,9 +45,11 @@ async def invoke(store, lease, client):
         artifact = await db.scalar(sa.select(agent_version.c.artifact).where(agent_version.c.id == run["agent_version_id"]))
         limits = artifact["limits"]
         remaining = (run["deadline_at"] - now).total_seconds()
+    layers = artifact.get("coordination", {}).get("layers", [])
     saver.write_wait_seconds = limits["node_timeout_seconds"] * 5 + 10
-    graph = build_graph(saver, client, node_timeout=limits["node_timeout_seconds"])
-    config = dict(**saver.config(), recursion_limit=limits["max_model_calls"] + 2)
+    graph = build_graph(saver, client, node_timeout=limits["node_timeout_seconds"],
+        layer_timeout=limits["run_timeout_seconds"] if layers else None)
+    config = dict(**saver.config(), recursion_limit=max(len(layers), limits["max_model_calls"]) + 2)
     async with asyncio.timeout(remaining):
         previous = await saver.aget_tuple(config)
         await graph.ainvoke(None if previous else dict(request=run["input"]["request"]), config, durability="sync")

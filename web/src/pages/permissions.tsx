@@ -1,3 +1,5 @@
+import { useEditorRoute } from '../components/editor-page';
+import { notifySuccess } from '../components/tips';
 import { AccessPagination, PAGE_SIZE } from '../components/model-access';
 import { defineComponent, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { RouterLink } from 'vue-router';
@@ -55,6 +57,16 @@ export const ResourcesPage = defineComponent(() => {
         page.value = 1;
         refresh.value++;
     }
+    const resourcePage = useEditorRoute({
+        ready: () => !loading.value, active: () => dialog.value === '详情', busy: () => false,
+        close() { dialog.value = undefined; },
+        detail(id) {
+            const row = data.value?.items.find(item => String(item.id) === id);
+            if (!row) return false;
+            open('详情',row);
+            return true;
+        },
+    });
     function open(mode:typeof dialog.value, row?:Operation) {
         selected.value = row;
         dialog.value = mode;
@@ -77,6 +89,7 @@ export const ResourcesPage = defineComponent(() => {
                     menu_id:form.get('menu_id'),remark:form.get('remark'),status:row?.status ?? 1,
                     version:row?.version ?? 0},row?.id);
             }
+            notifySuccess(dialog.value + '成功');
             dialog.value = undefined;
             if (!row) search(true);
             else refresh.value++;
@@ -108,14 +121,14 @@ export const ResourcesPage = defineComponent(() => {
                             <th>类型</th><th>状态</th><th class="table-action">操作</th></tr></thead>
                         <tbody>{!loading.value && !error.value && data.value?.items.map((item,index)=>
                             <tr key={item.id}><td class="table-index">{(page.value-1)*PAGE_SIZE+index+1}</td>
-                                <td><DetailLink onClick={()=>open('详情',item)}>{item.name}</DetailLink></td>
+                                <td><DetailLink to={resourcePage.detailTo(item.id)}>{item.name}</DetailLink></td>
                                 <td>{item.code}</td><td>{item.menu_name || '未分组'}</td><td>{item.builtin?'内置':'自定义'}</td>
                                 <td><Badge tone={item.status?'success':'warning'}>{item.status?'启用':'停用'}</Badge></td>
                                 <td class="table-action">{auth.user?.admin ? <>
                                     <Button variant="ghost" onClick={()=>open('编辑',item)}>编辑</Button>
                                     <Button variant="ghost" disabled={item.protected} onClick={()=>open(item.status?'停用':'启用',item)}>{item.status?'停用':'启用'}</Button>
                                     {!item.builtin && <Button variant="ghost" onClick={()=>open('删除',item)}>删除</Button>}
-                                </> : <Button variant="ghost" onClick={()=>open('详情',item)}>详情</Button>}</td>
+                                </> : <Button variant="ghost" onClick={()=>resourcePage.detail(item.id)}>详情</Button>}</td>
                             </tr>)}</tbody>
                     </table>
                     {(loading.value || !data.value?.items.length) && !error.value && <p role="status" class="system-list-empty">
@@ -124,7 +137,7 @@ export const ResourcesPage = defineComponent(() => {
                 <AccessPagination page={page.value} total={data.value?.total ?? 0} loading={loading.value} onPage={v=>page.value=v}/>
             </Panel>
         </Panel>
-        {dialog.value && <Modal title={dialog.value==='详情'?'资源详情':dialog.value+'资源'} busy={busy.value}
+        {dialog.value && <Modal page={dialog.value==='详情'} title={dialog.value==='详情'?'资源详情':dialog.value+'资源'} busy={busy.value}
             error={modalError.value} onClose={()=>dialog.value=undefined}>
             <form class="space-y-4" onSubmit={save}>
                 {['启用','停用','删除'].includes(dialog.value) ? <p>确认{dialog.value}资源“{selected.value?.name}”？
@@ -162,19 +175,36 @@ export const GovernedResourcesPage=defineComponent((props:{connections?:boolean}
         try{const data=await permissionRead<{items:ManagedResource[];total:number}>(`${path()}?page=${page.value}&query=${encodeURIComponent(query.value)}`,current.signal);if(!current.signal.aborted){items.value=data.items;total.value=data.total;}}
         catch(failure){if(!current.signal.aborted)error.value=failure;}finally{if(!current.signal.aborted)loading.value=false;}}
     watch([()=>props.connections,page,query],()=>void load(),{immediate:true});onBeforeUnmount(()=>controller?.abort());
-    async function save(event:SubmitEvent){event.preventDefault();const form=new FormData(event.currentTarget as HTMLFormElement);busy.value=true;modalError.value=null;
+    const viewing = ref(false);
+    const resourceEditor = useEditorRoute({
+        ready: () => !loading.value, active: () => viewing.value && dialog.value, busy: () => busy.value,
+        close() { viewing.value=false; dialog.value=false; selected.value=null; },
+        detail(id) {
+            const row=items.value.find(item=>item.id===id);
+            if(!row)return false;
+            selected.value=row;
+            modalError.value=null;
+            viewing.value=true;
+            dialog.value=true;
+            return true;
+        }
+    });
+    async function save(event:SubmitEvent){event.preventDefault();if(viewing.value||busy.value)return;const form=new FormData(event.currentTarget as HTMLFormElement);busy.value=true;modalError.value=null;
         try {
             const item=selected.value;
             if(!item)await permissionSave(path(),{name:String(form.get('name')),code:String(form.get('code')),purpose:String(form.get('purpose')||'')});
             else if(editingProfile.value)await permissionSave(`applications/${item.id}/profile`,{
                 version:item.version,name:String(form.get('name')),purpose:String(form.get('purpose')||'')});
             else await permissionSave(`${path()}/${item.id}/status`,{version:item.version,status:item.status?0:1});
-            dialog.value=false;auth.user=await api.me();await load();
+            notifySuccess('操作成功');dialog.value=false;auth.user=await api.me();await load();
         }
         catch(failure){modalError.value=failure;}finally{busy.value=false;}}
-    return ()=><><PageHeader eyebrow="ACCESS" title={props.connections?'业务连接':'应用接入'} action={!props.connections&&can(auth.user,'app:create')?<Button onClick={()=>{selected.value=null;editingProfile.value=false;modalError.value=null;dialog.value=true;}}>新增</Button>:undefined}/><ErrorNotice error={error.value}/><Panel><form class="system-filter-bar" onSubmit={event=>{event.preventDefault();query.value=String(new FormData(event.currentTarget as HTMLFormElement).get('query')||'').trim();page.value=1;}} onReset={()=>{query.value='';page.value=1;}}><label>名称前缀<input class="ui-input" name="query" maxlength={100}/></label><FilterActions disabled={loading.value}/></form><div class="table-scroll"><table class="ui-table"><thead><tr>{['序号','名称','编码 / 系统','状态','操作'].map(v=><th key={v}>{v}</th>)}</tr></thead><tbody>{items.value.map((v,i)=><tr key={v.id}><td>{(page.value-1)*PAGE_SIZE+i+1}</td><td>{v.name}{v.purpose&&<div class="text-muted">{v.purpose}</div>}</td><td>{v.code||v.system} <span class="text-muted">{v.id}</span></td><td>{v.status?'启用':'停用'}</td><td class="table-action">{!props.connections&&can(auth.user,'key:manage')&&canResource(auth.user,'app',v.id,'key_manage')&&<RouterLink to={`/client-applications/${v.id}/keys`} class="text-brand">Key管理</RouterLink>}<Button variant="ghost" disabled={!can(auth.user,props.connections?'connector:edit':'app:edit')||!canResource(auth.user,props.connections?'connector':'app',v.id,props.connections?'edit_connection':'edit')} onClick={()=>{selected.value=v;editingProfile.value=false;modalError.value=null;dialog.value=true;}}>{v.status?'停用':'启用'}</Button>{!props.connections&&can(auth.user,'app:edit')&&canResource(auth.user,'app',v.id,'edit')&&<Button variant="ghost" onClick={()=>{selected.value=v;editingProfile.value=true;modalError.value=null;dialog.value=true;}}>编辑</Button>}</td></tr>)}</tbody></table></div>{!items.value.length&&<p class="p-4 text-muted">{loading.value?'读取中…':'暂无有权查看的资源'}</p>}<AccessPagination page={page.value} total={total.value} loading={loading.value} onPage={v=>page.value=v}/></Panel>{dialog.value&&<Modal title={editingProfile.value?'编辑应用':selected.value?'确认状态变更':'新增'} busy={busy.value} error={modalError.value} onClose={()=>dialog.value=false}><form onSubmit={event=>void save(event)} class="space-y-4">{selected.value&&!editingProfile.value?<p>{selected.value.status?'停用':'启用'}“{selected.value.name}”？后续调用会重新检查状态。</p>:<>
-        <Field label="应用名称" name="name" required maxlength={100} defaultValue={selected.value?.name}/>
-        {!selected.value&&<Field label="应用编码" name="code" required pattern="[a-z][a-z0-9_-]*"/>}
+    return ()=><><PageHeader eyebrow="ACCESS" title={props.connections?'业务连接':'应用接入'} action={!props.connections&&can(auth.user,'app:create')?<Button onClick={()=>{selected.value=null;editingProfile.value=false;modalError.value=null;dialog.value=true;}}>新增</Button>:undefined}/><ErrorNotice error={error.value}/><Panel><form class="system-filter-bar" onSubmit={event=>{event.preventDefault();query.value=String(new FormData(event.currentTarget as HTMLFormElement).get('query')||'').trim();page.value=1;}} onReset={()=>{query.value='';page.value=1;}}><label>名称前缀<input class="ui-input" name="query" maxlength={100}/></label><FilterActions disabled={loading.value}/></form><div class="table-scroll"><table class="ui-table"><thead><tr>{['序号','名称','编码 / 系统','状态','操作'].map(v=><th key={v}>{v}</th>)}</tr></thead><tbody>{items.value.map((v,i)=><tr key={v.id}><td>{(page.value-1)*PAGE_SIZE+i+1}</td><td><DetailLink to={resourceEditor.detailTo(v.id)}>{v.name}</DetailLink>{v.purpose&&<div class="text-muted">{v.purpose}</div>}</td><td>{v.code||v.system}</td><td>{v.status?'启用':'停用'}</td><td class="table-action">{!props.connections&&can(auth.user,'key:manage')&&canResource(auth.user,'app',v.id,'key_manage')&&<RouterLink to={`/client-applications/${v.id}/keys`} class="text-brand">Key管理</RouterLink>}<Button variant="ghost" disabled={!can(auth.user,props.connections?'connector:edit':'app:edit')||!canResource(auth.user,props.connections?'connector':'app',v.id,props.connections?'edit_connection':'edit')} onClick={()=>{selected.value=v;editingProfile.value=false;modalError.value=null;dialog.value=true;}}>{v.status?'停用':'启用'}</Button>{!props.connections&&can(auth.user,'app:edit')&&canResource(auth.user,'app',v.id,'edit')&&<Button variant="ghost" onClick={()=>{selected.value=v;editingProfile.value=true;modalError.value=null;dialog.value=true;}}>编辑</Button>}</td></tr>)}</tbody></table></div>{!items.value.length&&<p class="p-4 text-muted">{loading.value?'读取中…':'暂无有权查看的资源'}</p>}<AccessPagination page={page.value} total={total.value} loading={loading.value} onPage={v=>page.value=v}/></Panel>{dialog.value&&<Modal page={viewing.value} title={viewing.value?(props.connections?'业务连接详情':'应用详情'):editingProfile.value?'编辑应用':selected.value?'确认状态变更':'新增'} busy={busy.value} error={modalError.value} onClose={()=>{viewing.value=false;dialog.value=false;selected.value=null;}}><form onSubmit={event=>void save(event)} class="space-y-4">{selected.value&&!viewing.value&&!editingProfile.value?<p>{selected.value.status?'停用':'启用'}“{selected.value.name}”？后续调用会重新检查状态。</p>:<>
+        <fieldset disabled={viewing.value || busy.value} class="space-y-4">
+        <Field label={props.connections?'连接名称':'应用名称'} name="name" required maxlength={100} defaultValue={selected.value?.name}/>
+        {viewing.value ? <Field label={props.connections?'业务系统':'应用编码'} defaultValue={selected.value?.code || selected.value?.system}/> : !selected.value&&<Field label="应用编码" name="code" required pattern="[a-z][a-z0-9_-]*"/>}
         <Field label="调用用途" name="purpose" maxlength={300} defaultValue={selected.value?.purpose}/>
-    </>}<Button type="submit" busy={busy.value}>确认</Button></form></Modal>}</>;
+        {viewing.value && <Field label="状态" defaultValue={selected.value?.status?'启用':'停用'}/>}
+        </fieldset>
+    </>}{!viewing.value && <Button type="submit" busy={busy.value}>确认</Button>}</form></Modal>}</>;
 },{name:'GovernedResourcesPage',props:['connections']});

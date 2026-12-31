@@ -1,3 +1,4 @@
+import { notifySuccess } from './tips';
 import { computed, defineComponent, inject, onBeforeUnmount, onMounted, provide, ref, shallowRef, toRefs, watch } from 'vue';
 import { menuIcon } from './menu-icons';
 import { ArrowLeft, ArrowLeftRight, ChevronDown, LogOut, Menu, PanelsTopLeft, Search, X } from '@lucide/vue';
@@ -136,7 +137,7 @@ export const Layout = defineComponent(() => {
     }
     async function logout() {
         leaving.value = true; error.value = null;
-        try { await signOut.value(); } catch (failure) { error.value = failure; } finally { leaving.value = false; }
+        try { await signOut.value(); notifySuccess('已退出登录'); } catch (failure) { error.value = failure; } finally { leaving.value = false; }
     }
     return () => {
         return <div class={`app-shell${collapsed.value ? ' is-collapsed' : ''}${mobileOpen.value ? ' is-menu-open' : ''}`}>
@@ -144,7 +145,7 @@ export const Layout = defineComponent(() => {
         <header class="app-navbar">
             <RouterLink to={homePath.value} class="app-brand-link" aria-label="BLM AI 中台首页"><Brand /></RouterLink>
             <button ref={toggleRef} type="button" class="app-icon-button app-menu-toggle" aria-label="展开或收起菜单" aria-expanded={mobile.value ? mobileOpen.value : !collapsed.value} aria-controls="app-sidebar" onClick={toggleMenu}><Menu size={18} aria-hidden="true" /></button>
-            <nav class="app-breadcrumb" aria-label="当前位置"><RouterLink to={homePath.value}><ArrowLeft size={14} aria-hidden="true" />返回</RouterLink>{pathname.value !== '/'&&<><span>/</span><span>{pathname.value === '/security' ? '个人资料' : current.value?.group ?? '工作台'}</span></>}<span>/</span><span aria-current="page">{pathname.value === '/security' ? '个人资料' : current.value?.title ?? '页面未找到'}</span></nav>
+            <nav class="app-breadcrumb" aria-label="当前位置"><RouterLink to={route.query.form ? route.path : homePath.value}><ArrowLeft size={14} aria-hidden="true" />返回</RouterLink>{pathname.value !== '/'&&<><span>/</span><span>{pathname.value === '/security' ? '个人资料' : current.value?.group ?? '工作台'}</span></>}<span>/</span><span aria-current="page">{pathname.value === '/security' ? '个人资料' : current.value?.title ?? '页面未找到'}</span>{route.query.form && <><span>/</span><span>{route.query.form === 'new' ? '新增' : route.query.form === 'detail' ? '详情' : '编辑'}</span></>}</nav>
             <div class="app-navbar-right">
                 <details class="relative"><summary class="app-user cursor-pointer" aria-label="打开个人资料菜单"><span class="app-avatar">{user.value?.display_name.slice(0, 1)}</span><span>{user.value?.display_name}</span><ChevronDown size={13} aria-hidden="true" /></summary>
                     <div class="absolute right-0 top-full z-50 mt-2 min-w-40 rounded border border-line bg-white p-2 shadow-lg">
@@ -181,7 +182,7 @@ export const Layout = defineComponent(() => {
                 </span>}
             </span>;
         })}</div></nav>
-            <main id="main-content" tabindex={-1} class={['app-main', pathname.value === '/chat' && 'app-main--chat']}><ErrorNotice error={error.value} />{menuLoading.value ? <p role="status" class="p-4">正在加载导航…</p> : menuError.value ? <ErrorNotice error={menuError.value} /> : current.value || pathname.value === '/security' ? <RouterView key={pathname.value} /> : <div class="ui-panel p-6"><p class="mb-3">当前角色未配置此页面菜单，或菜单已隐藏、停用。</p><RouterLink to={homePath.value} class="ui-button ui-button--secondary">返回首页</RouterLink></div>}</main>
+            <main id="main-content" tabindex={-1} class={['app-main', pathname.value === '/chat' && 'app-main--chat']}><div id="editor-root" /><ErrorNotice error={error.value} />{menuLoading.value ? <p role="status" class="p-4">正在加载导航…</p> : menuError.value ? <ErrorNotice error={menuError.value} /> : current.value || pathname.value === '/security' ? <RouterView key={pathname.value} /> : <div class="ui-panel p-6"><p class="mb-3">当前角色未配置此页面菜单，或菜单已隐藏、停用。</p><RouterLink to={homePath.value} class="ui-button ui-button--secondary">返回首页</RouterLink></div>}</main>
         </div>
     </div>;
     };

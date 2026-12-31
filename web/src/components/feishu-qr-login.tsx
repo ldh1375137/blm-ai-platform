@@ -2,6 +2,7 @@ import { defineComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import QRCode from 'qrcode';
 import { LoaderCircle } from '@lucide/vue';
 import { api } from '../lib/api';
+import { notifySuccess } from './tips';
 import { Button, ErrorNotice } from './ui';
 
 export const FeishuQrLogin = defineComponent((props: { returnTo: string; purpose?: 'login' | 'key_reveal'; onVerified?: (proof: string) => void }) => {
@@ -48,6 +49,8 @@ export const FeishuQrLogin = defineComponent((props: { returnTo: string; purpose
                 verified.value = true;
                 challengeId = '';
                 window.clearTimeout(expiry);
+                try { sessionStorage.setItem('blm:feishu-login', '1'); }
+                catch { notifySuccess('登录成功'); }
                 window.location.assign(props.returnTo);
                 return;
             }
@@ -55,6 +58,7 @@ export const FeishuQrLogin = defineComponent((props: { returnTo: string; purpose
                 verified.value = true;
                 challengeId = '';
                 window.clearTimeout(expiry);
+                notifySuccess('身份验证成功');
                 props.onVerified?.(result.proof);
                 return;
             }
@@ -110,7 +114,7 @@ export const FeishuQrLogin = defineComponent((props: { returnTo: string; purpose
         <p class="text-sm text-muted">使用飞书扫码授权</p>
         <div ref={qrArea} class="feishu-qr-image" aria-live="polite" aria-busy={busy.value || polling.value || verified.value}>
             {image.value && !verified.value ? <img src={image.value} alt="飞书登录二维码" width="256" height="256" />
-                : verified.value ? <span class="text-muted">身份验证成功</span>
+                : verified.value ? null
                 : <span class="text-muted">{busy.value ? '正在生成二维码…' : '二维码暂不可用'}</span>}
         </div>
         {image.value && !verified.value && <p role="status" class="text-sm text-muted">请在飞书确认授权…</p>}

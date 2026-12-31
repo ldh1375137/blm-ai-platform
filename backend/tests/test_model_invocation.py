@@ -183,8 +183,7 @@ class InvocationMySQLTests(AccessMySQLFixture):
             return self.identity.people[user_id]
 
         self.identity.get_key_principal = principal
-        application = await self.submit()
-        self.accept(await self.approve(application))
+        await self.prepare_invocation_access()
         for scope, subject in ((2, "10"), (3, "201")):
             self.accept(await self.request("PUT", "/admin/invocation-budgets", 101, dict(
                 scope=scope, subject_id=subject, currency="CNY", monthly_limit="50", status=1,
@@ -217,6 +216,15 @@ class InvocationMySQLTests(AccessMySQLFixture):
         self.key_body = self.new_key_body()
         self.key_result = self.accept(await self.request("POST", "/virtual-key", body=self.key_body))
         self.secret = self.key_result["secret"]
+
+    async def prepare_invocation_access(self):
+        self.identity.people[201].resource_access.append(dict(resource_type="model",
+            resource_id=str(self.product["id"]), action="invoke", environment=1))
+        # 保留历史额度，验证其仅约束用量，不能替代角色授权。
+        await self.modify(model_grant.insert().values(id=81, application_id=81, user_id=201,
+            product_id=int(self.product["id"]), route_id=int(self.product["route_id"]), status=1,
+            valid_until=datetime(2999, 1, 1)))
+        await self.modify(grant_budget.insert().values(id=82, grant_id=81, currency=1, monthly_limit=50))
 
     def new_key_body(self, action="issue", version=0):
         return dict(action=action, version=version, request_key=str(uuid4()),
@@ -343,7 +351,7 @@ class InvocationMySQLTests(AccessMySQLFixture):
         self.assertEqual((Decimal(point["pending"]), point["pending_calls"]), (Decimal("3"), 1))
         self.assertTrue(all(point["calls"] == 0 for point in data["points"][:-1]))
         page = self.accept(await self.request("GET", "/admin/model-usage?days=7&currency=CNY", 101))
-        self.assertEqual((page["total"], len(page["items"])), (22, 20))
+        self.assertEqual((page["total"], len(page["items"])), (22, 10))
         usd = self.accept(await self.request("GET", "/admin/model-usage/trend?days=7&currency=USD", 101))
         self.assertEqual((usd["points"][-1]["calls"], Decimal(usd["points"][-1]["cost"])), (1, Decimal("7")))
         monthly = self.accept(await self.request("GET", "/admin/model-usage/trend?days=30&currency=CNY", 101))
@@ -429,11 +437,12 @@ class InvocationMySQLTests(AccessMySQLFixture):
             (price_rule.update().values(status=0), price_rule.update().values(status=1)),
             (subject_budget.update().values(status=0), subject_budget.update().values(status=1)),
             (model_resource.update().values(thinking_mode=1), model_resource.update().values(thinking_mode=2)),
-            (model_grant.update().values(status=2), model_grant.update().values(status=1)),
         ):
             await self.modify(statement)
             self.assertEqual(self.accept(await self.models())["data"], [])
             await self.modify(restore)
+        self.identity.people[201].resource_access = []
+        self.assertEqual(self.accept(await self.models())["data"], [])
         self.assertFalse(self.calls)
 
     async def test_success_settles_same_cost_in_five_layers_once(self):
@@ -573,12 +582,14 @@ class InvocationMySQLTests(AccessMySQLFixture):
         self.accept(result)
         self.assertEqual(len(self.calls), 1)
 
-    async def test_republishing_does_not_silently_switch_existing_authorization(self):
-        self.accept(await self.request("POST", "/admin/model-products/publish", 101, dict(
-            code="fixture-chat", name="new version", resource_id="112", data_policy="synthetic data", version=1)))
+    async def test_role_authorization_uses_current_published_route(self):
+        current = self.accept(await self.request("POST", "/admin/model-products/publish", 101, dict(
+            code="fixture-chat", name="new version", resource_id="112", data_policy="synthetic data", version=1,
+            price=dict(currency="CNY", input_per_million="2", output_per_million="4", max_output_tokens=16,
+                       source="synthetic rate"))))
         self.accept(await self.invoke())
-        self.assertEqual((await self.rows(usage_attempt))[0]["route_id"], int(self.product["route_id"]))
-        self.assertTrue(b'"model":"fixture-model"' in self.calls[0].content)
+        self.assertEqual((await self.rows(usage_attempt))[0]["route_id"], int(current["route_id"]))
+        self.assertEqual(json.loads(self.calls[0].content)["model"], "fixture-alternative")
 
     async def test_responses_compaction_returns_explicit_not_implemented(self):
         result = await self.client.post("/v1/responses/compact", json={}, headers={"Authorization": "Bearer " + self.secret})
@@ -603,8 +614,7 @@ class InvocationMySQLTests(AccessMySQLFixture):
     async def test_renewal_preserves_stable_employee_model_monthly_consumption(self):
         self.accept(await self.invoke())
         before = await self.rows(quota_bucket)
-        renewed = await self.submit()
-        self.accept(await self.approve(renewed))
+        await self.modify(model_grant.update().values(valid_until=datetime(2999, 2, 1)))
         self.assertEqual(await self.rows(quota_bucket), before)
         self.accept(await self.invoke())
         self.assertEqual(len(await self.rows(quota_bucket)), 5)
@@ -626,8 +636,6 @@ class InvocationMySQLTests(AccessMySQLFixture):
         self.product = self.accept(await self.request("POST", "/admin/model-products/publish", 101, dict(
             code="fixture-chat", name="主备隔离验收", resource_id="111", version=1,
             data_policy="仅发送合成测试数据", price=price, fallback=dict(resource_id="112", price=price))))
-        application = await self.submit()
-        self.accept(await self.approve(application))
 
         async def provider(request):
             self.calls.append(request)

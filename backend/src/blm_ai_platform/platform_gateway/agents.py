@@ -14,7 +14,7 @@ from blm_ai_platform.platform_gateway.access import (
 from blm_ai_platform.platform_gateway.access_models import model_product
 from blm_ai_platform.platform_gateway.agent_models import agent, agent_audit, agent_version
 from blm_ai_platform.platform_gateway.agent_runtime_models import agent_run
-from blm_ai_platform.platform_gateway.agent_schemas import AgentCandidate, AgentCreate, AgentDelete, AgentDraft, AgentEdit, AgentLimits
+from blm_ai_platform.platform_gateway.agent_schemas import AgentCandidate, AgentCreate, AgentDelete, AgentDraft, AgentEdit, AgentLimits, AgentPreview, WorkflowDebug
 from blm_ai_platform.platform_gateway.invocation import identifier
 from blm_ai_platform.platform_gateway.skills import visible_to
 from blm_ai_platform.platform_gateway.skill_models import skill, skill_version
@@ -97,24 +97,76 @@ async def registration_options(actor: Employee, db: Database, page: Page = 1):
 async def options(actor: Employee, db: Database, request: Request):
     if not capable(actor, "agent:create"):
         require_capability(actor, "agent:edit")
+    return await _choices(actor, db, request)
+
+
+async def _choices(actor, db, request, draft=None):
     models = (await db.execute(sa.select(model_product.c.id, model_product.c.name).where(
         common_filter(model_product), model_product.c.status == 1))).mappings().all()
     skills = []
     if capable(actor, "skill:read"):
+        versions = (skill.c.published_version_id == skill_version.c.id if draft is None
+                    else skill_version.c.id.in_([int(i) for i in draft["skill_version_ids"]]))
         skills = (await db.execute(sa.select(skill_version.c.id, skill.c.name, skill_version.c.version)
-            .select_from(skill.join(skill_version, skill.c.published_version_id == skill_version.c.id))
-            .where(common_filter(skill), common_filter(skill_version), skill.c.status == 1, visible_to(actor),
-                skill_version.c.skill_id == skill.c.id))).mappings().all()
+            .select_from(skill.join(skill_version, skill_version.c.skill_id == skill.c.id))
+            .where(common_filter(skill), common_filter(skill_version), skill.c.status == 1,
+                   visible_to(actor), versions))).mappings().all()
     from blm_ai_platform.mcp_gateway.business_api import active_api_tools
     tools = [tool for tool in await active_api_tools(db, request.app.state.settings) if capable(actor, "tool:" + tool.name + ":call")]
+    from blm_ai_platform.platform_gateway.agent_coordination import member_options
+    members = await member_options(db, actor)
     model_ids = await reference_model_ids(db, actor)
-    return dict(default_limits=AgentLimits.model_validate(request.app.state.settings.agent_default_limits).model_dump(), models=[dict(id=str(row["id"]), name=row["name"]) for row in models
+    if draft is not None:
+        config = draft.get("coordination") or {}
+        nodes = (config.get("workflow") or {}).get("nodes", [])
+        model_ids = set(model_ids) & ({draft["model_product_id"]} | {n["target"] for n in nodes if n["kind"] == "model"})
+        member_ids = {n["agent_id"] for n in config.get("nodes", [])}
+        member_ids.update(n["target"] for n in nodes if n["kind"] == "agent")
+        members = [dict(id=m["id"], name=m["name"], version=m["version"]) for m in members if m["id"] in member_ids]
+        tools = [t for t in tools if t.name in draft["tools"] and t.title and t.title != t.name]
+    return dict(members=members, default_limits=AgentLimits.model_validate(request.app.state.settings.agent_default_limits).model_dump(), models=[dict(id=str(row["id"]), name=row["name"]) for row in models
         if str(row["id"]) in model_ids],
         skills=[dict(id=str(row["id"]), name=row["name"], version=row["version"]) for row in skills],
         tools=[dict(name=tool.name, title=tool.title or tool.name) for tool in tools])
 
 
-@router.post("", status_code=201, summary="创建并保存草稿，随后由认证服务登记对象授权")
+@router.post("/workflow-debug", summary="使用输入样例检查节点参数和分支，不调用模型或工具")
+async def workflow_debug(body: WorkflowDebug, actor: Employee):
+    if not capable(actor, "agent:create"):
+        require_capability(actor, "agent:edit")
+    from blm_ai_platform.platform_gateway.agent_workflow import simulate
+    return simulate(body)
+
+
+@router.post("/preview", summary="预检未保存的只读配置，不提交任务或调用模型")
+async def preview(body: AgentPreview, actor: Employee, db: Database, request: Request):
+    if int(body.id) >= 2**63:
+        raise AppError(422, "agent_id_invalid", "Agent ID 超出范围")
+    if body.id == "0":
+        require_capability(actor, "agent:create")
+    else:
+        require_capability(actor, "agent:edit")
+        require_resource(actor, "agent", body.id, "edit")
+        await definition(db, int(body.id))
+    value = await artifact(db, actor, request, body.model_dump())
+    config = value.get("coordination", {})
+    steps = ["输入"]
+    if config.get("mode") == "graph":
+        labels = {n["id"]: n["title"] for n in config["workflow"]["nodes"]}
+        return dict(steps=steps + [" / ".join(labels[key] for key in layer) for layer in config["layers"]] + ["输出"])
+    if config.get("mode") == "team":
+        steps += ["自动规划", "可选成员：" + "、".join(n["name"] for n in config["nodes"])]
+    elif config.get("mode") == "flow":
+        steps += [("包含“" + n["when_contains"] + "”时执行 " if n["when_contains"] else "") + n["name"]
+            for n in config["nodes"]]
+    else:
+        steps += ["模型推理", f"可用只读工具 {len(value['tools'])} 个"]
+    if config.get("review"):
+        steps.append("证据复核")
+    return dict(steps=steps + ["汇总回答"])
+
+
+@router.post("", status_code=201, summary="创建并保存草稿，使用角色授权")
 async def create(body: AgentCreate, actor: Employee, db: Database, request: Request):
     require_capability(actor, "agent:create")
     ident = identifier()
@@ -127,11 +179,14 @@ async def create(body: AgentCreate, actor: Employee, db: Database, request: Requ
 
 
 @router.get("/{agent_id}", summary="读取获准Agent草稿，不授予运行权限")
-async def detail(agent_id: PathId, actor: Employee, db: Database):
+async def detail(agent_id: PathId, actor: Employee, db: Database, request: Request, references: bool = False):
     require_capability(actor, "agent:read")
     require_resource(actor, "agent", agent_id, "view")
     row = await definition(db, agent_id)
-    return dict(**summary(row), draft=row["draft"])
+    result = dict(**summary(row), draft=row["draft"])
+    if references and row["draft"]:
+        result["references"] = await _choices(actor, db, request, row["draft"])
+    return result
 
 
 @router.put("/{agent_id}/draft", summary="按乐观锁修改草稿，不改变候选内容")
@@ -217,7 +272,11 @@ async def artifact(db, actor, request, row):
             raise AppError(409, "agent_tool_unavailable", "引用的只读工具已不可用")
         contract = tools[name].model_dump(mode="json")
         contracts.append(dict(name=name, contract=contract, contract_hash=canonical_hash(contract)))
-    return dict(schema_version=1, name=row["name"], description=row["description"] or "",
+    from blm_ai_platform.platform_gateway.agent_coordination import freeze
+    coordination = await freeze(db, actor, row["id"], draft.coordination, model, contracts, limits)
+    from blm_ai_platform.platform_gateway.agent_policy import workflow_models
+    workflow_models(dict(model=model, **coordination))
+    return dict(**coordination, schema_version=1, name=row["name"], description=row["description"] or "",
         instructions=draft.instructions, graph=dict(template=draft.template, contract_version=1,
             nodes=["model", "readonly_tools", "summarize"],
             edges=[["model", "readonly_tools", "tool_calls"], ["readonly_tools", "model", "tool_results"],

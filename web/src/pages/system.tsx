@@ -1,4 +1,7 @@
-import { AccessPagination } from '../components/model-access';
+import { useRoute } from 'vue-router';
+import { useEditorRoute } from '../components/editor-page';
+import { notifySuccess } from '../components/tips';
+import { AccessPagination, useLocalPagination } from '../components/model-access';
 import { dictionaryLabel, dictionaryOptions, clearDictionaries } from '../lib/dictionaries';
 import { computed, defineComponent, h, reactive, ref, toRefs, watch } from 'vue';
 import { menuIcon } from '../components/menu-icons';
@@ -97,7 +100,7 @@ export const RolesPage = defineComponent(() => {
                 member.role_ids = ids;
                 member.version++;
             }
-            assigning.value = undefined;
+            assigning.value = undefined; notifySuccess('角色分配已保存');
         } catch (failure) { error.value = failure; }
         finally { busy.value = false; }
     }
@@ -106,7 +109,7 @@ export const RolesPage = defineComponent(() => {
         if (!removing.value) return;
         busy.value = true;
         try {
-            await deleteRole(removing.value);
+            await deleteRole(removing.value); notifySuccess('角色已删除');
             removing.value = undefined;
             list.reload();
         } catch (failure) { error.value = failure; }
@@ -167,6 +170,34 @@ export const RolesPage = defineComponent(() => {
         if (checked && key.startsWith('agent:')) void inspectAgent(key);
     }
     const editing = ref<{ item?: SystemRole; detail?: boolean } | null>(null);
+    const busy = ref(false);
+    const error = ref<unknown>(null);
+    const editPage = useEditorRoute({
+        ready: () => !!catalog.value && !list.loading,
+        active: () => !!assigning.value || !!editing.value,
+        busy: () => busy.value,
+        close() { editing.value = null; assigning.value = undefined; },
+        detail(id) {
+            const item = list.data.find(row => String(row.id) === id);
+            if (!allowed.value || !item) return false;
+            error.value = null;
+            editing.value = { item, detail: true };
+            return true;
+        },
+        open(id, _parent, section) {
+            const item = list.data.find(row => String(row.id) === id);
+            if (!allowed.value || !user.value?.admin || id && (!item || item.id === 4)) return false;
+            error.value = null;
+            if (section === 'members') {
+                if (!item || item.id === 2 || item.status !== 1) return false;
+                changes.value.clear();
+                employeeSearch.value = '';
+                employeePage.value = 1;
+                assigning.value = item;
+            } else editing.value = { item };
+            return true;
+        },
+    });
     watch(editing, (value, _, cleanup) => {
         cleanup(() => dependencyRequest?.abort());
         dependencies.value = [];
@@ -176,14 +207,13 @@ export const RolesPage = defineComponent(() => {
         keyword.value = '';
         onlySelected.value = false;
     });
-    const busy = ref(false);
-    const error = ref<unknown>(null);
     const filters = reactive({ name: '', code: '', status: '' });
     const query = ref({ ...filters });
     const filteredRoles = computed(() => list.data.filter(item =>
         item.name.toLowerCase().includes(query.value.name.trim().toLowerCase())
         && item.code.toLowerCase().includes(query.value.code.trim().toLowerCase())
         && (query.value.status === '' || item.status === Number(query.value.status))));
+    const { page, offset, visible } = useLocalPagination(filteredRoles);
     watch(() => [allowed.value], (_value, _previous, onCleanup) => {
         if (!allowed.value) return;
         const controller = new AbortController();
@@ -201,7 +231,7 @@ export const RolesPage = defineComponent(() => {
                 status: Number(values.get('status')), remark: String(values.get('remark')), version: item?.version ?? 0,
                 permissions: item?.id === 4 ? item.permissions : values.getAll('permissions').map(String),
                 ai_resources:selected.value, menu_ids: values.getAll('menu_ids').map(String) }, item?.id);
-            editing.value = null; list.reload(); window.dispatchEvent(new Event('blm:navigation-changed'));
+            notifySuccess('保存成功'); editing.value = null; list.reload(); window.dispatchEvent(new Event('blm:navigation-changed'));
             if (item && user.value?.role_ids.includes(Number(item.id))) forgetSession.value();
         } catch (failure) { error.value = failure; } finally { busy.value = false; }
     }
@@ -209,26 +239,26 @@ export const RolesPage = defineComponent(() => {
         if (!allowed.value) return <Panel class="p-4">没有角色管理权限。</Panel>;
         return <>
         <PageHeader eyebrow="SYSTEM" title="角色管理"
-            action={<Button disabled={!user.value?.admin || !catalog.value || list.loading} onClick={() => { error.value = null; editing.value = {}; }}><Plus size={14} />新增</Button>} />
+            action={<Button disabled={!user.value?.admin || !catalog.value || list.loading} onClick={() => editPage()}><Plus size={14} />新增</Button>} />
         <ErrorNotice error={list.error || (!editing.value && error.value)} />
         <Panel class="system-management mb-3">
-            <form class="system-filter-bar" style={{ borderBottom: '0' }} onSubmit={event => { event.preventDefault(); query.value = { ...filters }; }}>
+            <form class="system-filter-bar" style={{ borderBottom: '0' }} onSubmit={event => { event.preventDefault(); page.value = 1; query.value = { ...filters }; }}>
                 <label>角色名称<input class="ui-input" placeholder="请输入角色名称" maxlength={100} value={filters.name} onInput={event => filters.name = (event.target as HTMLInputElement).value} /></label>
                 <label>角色编码<input class="ui-input" placeholder="请输入角色编码" maxlength={64} value={filters.code} onInput={event => filters.code = (event.target as HTMLInputElement).value} /></label>
                 <label>状态<select class="ui-select" value={filters.status} onChange={event => filters.status = (event.target as HTMLSelectElement).value}><SelectValue /><option value="">全部</option>{dictionaryOptions('common_status').map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
                 <div class="system-filter-actions"><Button type="submit" disabled={list.loading}><Search size={14} />查询</Button>
-                    <Button type="button" variant="secondary" onClick={() => { Object.assign(filters, { name: '', code: '', status: '' }); query.value = { ...filters }; }}><RotateCcw size={14} />重置</Button></div>
+                    <Button type="button" variant="secondary" onClick={() => { Object.assign(filters, { name: '', code: '', status: '' }); page.value = 1; query.value = { ...filters }; }}><RotateCcw size={14} />重置</Button></div>
             </form>
         </Panel>
-        <ConfigTable columns={['序号', '角色名称', '角色编码', '类型', '权限数', '状态', '操作']} empty={!filteredRoles.value.length} loading={list.loading}>{filteredRoles.value.map((item, index) => <tr key={item.id}><td>{index + 1}</td><td><DetailLink disabled={!catalog.value} onClick={() => { error.value = null; editing.value = { item, detail: true }; }}>{item.name}</DetailLink></td><td>{item.code}</td><td>{item.builtin ? '内置角色' : '自定义角色'}</td><td>{item.permissions.length}</td><td><Status value={item.status} /></td><td><Button variant="ghost" disabled={!user.value?.admin || item.id === 4 || !catalog.value} onClick={() => { error.value = null; editing.value = { item }; }}>编辑</Button>
+        <ConfigTable columns={['序号', '角色名称', '角色编码', '类型', '权限数', '状态', '操作']} empty={!filteredRoles.value.length} loading={list.loading}>{visible.value.map((item, index) => <tr key={item.id}><td>{offset.value + index + 1}</td><td><DetailLink disabled={!catalog.value} to={editPage.detailTo(item.id)}>{item.name}</DetailLink></td><td>{item.code}</td><td>{item.builtin ? '内置角色' : '自定义角色'}</td><td>{item.permissions.length}</td><td><Status value={item.status} /></td><td><Button variant="ghost" disabled={!user.value?.admin || item.id === 4 || !catalog.value} onClick={() => editPage(item.id)}>编辑</Button>
             {user.value?.admin && item.id !== 4 && item.id !== 2 && item.status === 1 &&
-                <Button variant="ghost" onClick={() => {
-                    changes.value.clear(); employeeSearch.value=''; employeePage.value=1;
-                    error.value=null; assigning.value=item;
-                }}>分配用户</Button>}
+                <Button variant="ghost" onClick={() => editPage(item.id, undefined, 'members')}>分配用户</Button>}
             {user.value?.admin && !item.builtin && <Button variant="ghost" onClick={() => { error.value=null; removing.value=item; }}>删除</Button>}
         </td></tr>)}</ConfigTable>
-        {assigning.value && <Modal title={'分配用户 · '+assigning.value.name} busy={busy.value} error={error.value} onClose={()=>assigning.value=undefined}>
+        <AccessPagination page={page.value} total={filteredRoles.value.length} loading={list.loading} onPage={v => page.value = v}/>
+        {assigning.value && <Modal page title={'分配用户 · '+assigning.value.name} busy={busy.value} error={error.value} onClose={()=>assigning.value=undefined}
+            v-slots={{ footer: () => <Button type="button" busy={busy.value} disabled={!changes.value.size || loadingMembers.value}
+                onClick={()=>void saveMembers(assigning.value!)}>保存变更（{changes.value.size}）</Button> }}>
             <fieldset disabled={busy.value} class="space-y-3">
                 <input class="ui-input" placeholder="按账号前缀查询" value={employeeSearch.value}
                     onInput={e=>{employeePage.value=1;employeeSearch.value=(e.target as HTMLInputElement).value.trim();}}/>
@@ -242,17 +272,17 @@ export const RolesPage = defineComponent(() => {
                         {member.display_name}（{member.username}）</label>;
                 })}
                 <AccessPagination page={employeePage.value} total={employeeTotal.value} loading={loadingMembers.value} onPage={v=>employeePage.value=v}/>
-                <div class="flex gap-2">
-                    <Button disabled={!changes.value.size || loadingMembers.value} onClick={()=>void saveMembers(assigning.value!)}>保存变更（{changes.value.size}）</Button></div>
             </fieldset>
         </Modal>}
         {removing.value && <Modal title="删除角色" busy={busy.value} error={error.value} onClose={()=>removing.value=undefined}>
             <p class="mb-4">确认删除角色“{removing.value.name}”？</p>
             <Button busy={busy.value} onClick={()=>void removeRole()}>确认删除</Button>
         </Modal>}
-        {editing.value && catalog.value && <Modal title={editing.value.detail ? '角色详情' : editing.value?.item ? '编辑角色' : '新增'} busy={busy.value} error={error.value} onClose={() => editing.value = null}><form onSubmit={event => void save(event)}><fieldset disabled={busy.value} class="space-y-4">
+        {editing.value && catalog.value && <Modal page title={editing.value.detail ? '角色详情' : editing.value?.item ? '编辑角色' : '新增角色'} busy={busy.value} error={error.value} onClose={() => editing.value = null}
+            v-slots={editing.value.detail ? {} : { footer: () => <Button type="submit" form="role-editor" busy={busy.value}>保存角色</Button> }}>
+            <form id="role-editor" onSubmit={event => editing.value?.detail ? event.preventDefault() : void save(event)}><fieldset disabled={busy.value} class="space-y-4">
             <fieldset disabled={editing.value.detail} class="grid gap-4 md:grid-cols-2"><Field label="角色名称" name="name" required maxlength={100} defaultValue={editing.value?.item?.name} /><Field label="角色编码" name="code" required pattern="[a-z][a-z0-9_]*" minlength={3} maxlength={64} readonly={!!editing.value?.item} defaultValue={editing.value?.item?.code} /><StatusField value={editing.value?.item?.status} disabled={editing.value?.item?.builtin} /><Field label="说明" name="remark" maxlength={1000} defaultValue={editing.value?.item?.remark} /></fieldset>
-            <div class="flex gap-2">{Object.entries(tabs).map(([key,label]) =>
+            <div class="flex flex-wrap gap-2">{Object.entries(tabs).map(([key,label]) =>
                 <Button type="button" variant={tab.value === key ? 'primary':'secondary'} onClick={() => tab.value=key}>{label}</Button>)}</div>
             <div style={{display:tab.value === 'base' ? 'grid':'none'}} class="gap-3">
             <fieldset class="rounded border border-line p-4"><legend class="text-sm font-medium">操作权限</legend>
@@ -270,7 +300,7 @@ export const RolesPage = defineComponent(() => {
                     })}</div>
                 </div>)}
             </fieldset>
-            <fieldset class="rounded border border-line p-4"><legend class="text-sm font-medium">页面菜单</legend><p class="mb-3 text-xs text-muted">目录自动显示，首页保留。管理员可见全部启用菜单。</p><div class="grid gap-3 md:grid-cols-2">{menus.value.filter(menu => menu.kind === 2).map(menu => <label key={menu.id} class="flex gap-2 text-sm"><input type="checkbox" name="menu_ids" value={menu.id} v-initialChecked={menu.path === '/' || editing.value?.item?.menu_ids.includes(menu.id)} />{menus.value.find(parent => parent.id === menu.parent_id)?.name} / {menu.name}</label>)}</div></fieldset>
+            <fieldset class="rounded border border-line p-4"><legend class="text-sm font-medium">页面菜单</legend><p class="mb-3 text-xs text-muted">目录自动显示，首页保留。管理员可见全部启用菜单。</p><div class="grid gap-3 md:grid-cols-2">{menus.value.filter(menu => menu.kind === 2).map(menu => <label key={menu.id} class="flex gap-2 text-sm"><input type="checkbox" name="menu_ids" disabled={editing.value?.detail} value={menu.id} v-initialChecked={menu.path === '/' || editing.value?.item?.menu_ids.includes(menu.id)} />{menus.value.find(parent => parent.id === menu.parent_id)?.name} / {menu.name}</label>)}</div></fieldset>
             </div>
             {tab.value !== 'base' && <div class="space-y-3">
                 <input class="ui-input" placeholder="搜索资源" value={keyword.value} onInput={e => keyword.value=(e.target as HTMLInputElement).value}/>
@@ -280,14 +310,14 @@ export const RolesPage = defineComponent(() => {
                     {!!dependencies.value.length && <Button type="button" variant="secondary" onClick={()=>{
                         selected.value=[...new Set([...selected.value,...dependencies.value])];
                         dependencies.value=[];
-                        dependencyNote.value='已补充可用依赖，请保存角色';
+                        dependencyNote.value=''; notifySuccess('已补充可用依赖，请保存角色');
                     }}>一并授权（同时允许独立使用）</Button>}
                 </div>}
                 {catalog.value.ai_resources.filter(v => v.key.startsWith(tab.value+':')).map(v => {
                     const children = catalog.value!.ai_resources.filter(c => c.parent === v.key);
                     const matches = (name:string) => name.toLowerCase().includes(keyword.value.toLowerCase());
                     if (onlySelected.value && !selected.value.includes(v.key) || !matches(v.name) && !children.some(c=>matches(c.name))) return null;
-                    return <div key={v.key}><label><input type="checkbox" checked={selected.value.includes(v.key)}
+                    return <div key={v.key}><label><input type="checkbox" disabled={editing.value?.detail} checked={selected.value.includes(v.key)}
                         onChange={e=>toggle(v.key,(e.target as HTMLInputElement).checked)}/> {v.name}</label>
                         {v.key.startsWith('agent:') && selected.value.includes(v.key) && !editing.value?.detail &&
                             <Button type="button" variant="ghost" onClick={()=>void inspectAgent(v.key)}>检查依赖</Button>}
@@ -295,12 +325,11 @@ export const RolesPage = defineComponent(() => {
                             selected.value=[...new Set([...selected.value,v.key,...children.map(c=>c.key)])];
                         }}>全选工具</Button>}
                         {children.filter(c=>(matches(v.name)||matches(c.name)) && (!onlySelected.value || selected.value.includes(c.key))).map(c=>
-                            <label key={c.key} class="block ml-6"><input type="checkbox" checked={selected.value.includes(c.key)}
+                            <label key={c.key} class="block ml-6"><input type="checkbox" disabled={editing.value?.detail} checked={selected.value.includes(c.key)}
                                 onChange={e=>toggle(c.key,(e.target as HTMLInputElement).checked,c.parent)}/> {c.name}</label>)}</div>;
                 })}
             </div>}
             <p class="text-xs text-muted">修改后关联用户需重新登录；内置角色不可停用，编码不可修改。</p>
-            {!editing.value.detail && <Button type="submit" busy={busy.value}>保存角色</Button>}
         </fieldset></form></Modal>}
     </>;
     };
@@ -341,6 +370,24 @@ export const MenusPage = defineComponent(() => {
         systemRead<SystemCatalog>('catalog', controller.signal).then(value => { if (!controller.signal.aborted) catalog.value = value; }).catch(failure => { if (!controller.signal.aborted) error.value = failure; });
         onCleanup(() => controller.abort());
     }, { immediate: true, flush: 'post' });
+    const editPage = useEditorRoute({
+        ready: () => !!catalog.value && !list.loading,
+        active: () => !!editing.value,
+        busy: () => busy.value,
+        close() { editing.value = null; },
+        detail(id) {
+            const item = list.data.find(row => row.id === id);
+            if (!allowed.value || !item) return false;
+            open(item, true);
+            return true;
+        },
+        open(id, parent) {
+            const item = list.data.find(row => row.id === id);
+            if (!allowed.value || id && !item || parent && !list.data.some(row => row.id === parent && row.kind === 1)) return false;
+            open(item, false, parent || '0');
+            return true;
+        },
+    });
     function open(item?: SystemMenu, detail = false, parent = '0') { error.value = null; kind.value = item?.kind ?? 2; newParent.value = parent; selectedIcon.value = item?.icon ?? 'menu'; editing.value = { item, detail }; }
     async function save(event: SubmitEvent) {
         event.preventDefault(); if (!editing.value) return;
@@ -350,7 +397,7 @@ export const MenusPage = defineComponent(() => {
                 path: kind.value === 1 ? '' : String(values.get('path')), icon: String(values.get('icon')),
                 sort_order: Number(values.get('sort_order')), visible: Number(values.get('visible')),
                 status: Number(values.get('status')), version: editing.value?.item?.version ?? 0 }, editing.value?.item?.id);
-            editing.value = null; list.reload(); window.dispatchEvent(new Event('blm:navigation-changed'));
+            notifySuccess('保存成功'); editing.value = null; list.reload(); window.dispatchEvent(new Event('blm:navigation-changed'));
         } catch (failure) { error.value = failure; } finally { busy.value = false; }
     }
     function rows(parent = '0', depth = 0): VNodeChild {
@@ -362,12 +409,12 @@ export const MenusPage = defineComponent(() => {
                 <td><div class="system-tree-name" style={{ paddingLeft: `${depth * 22}px` }}>
                     {hasChildren ? <button class="system-tree-toggle" aria-label={`${expanded ? '折叠' : '展开'}${item.name}`} aria-expanded={expanded}
                         disabled={filtering.value} onClick={() => { expandedIds.value = expanded ? expandedIds.value.filter(id => id !== item.id) : [...expandedIds.value, item.id]; }}>
-                        {expanded ? <Minus size={12} /> : <Plus size={12} />}</button> : <span class="system-tree-spacer" />}<DetailLink disabled={!catalog.value} onClick={() => open(item, true)}>{item.name}</DetailLink></div></td>
+                        {expanded ? <Minus size={12} /> : <Plus size={12} />}</button> : <span class="system-tree-spacer" />}<DetailLink disabled={!catalog.value} to={editPage.detailTo(item.id)}>{item.name}</DetailLink></div></td>
                 <td><Icon size={16} aria-label={menuIcon(item.icon).label} /></td>
                 <td>{item.kind === 1 ? '目录' : '页面'}</td><td>{item.path || '—'}</td><td>{item.sort_order}</td>
                 <td>{item.visible === 1 ? '显示' : '隐藏'}</td><td><Status value={item.status} /></td>
-                <td class="table-action">{item.kind === 1 && <Button variant="ghost" disabled={!catalog.value} onClick={() => open(undefined, false, item.id)}>新增</Button>}
-                    <Button variant="ghost" disabled={!catalog.value} onClick={() => open(item)}>修改</Button></td>
+                <td class="table-action">{item.kind === 1 && <Button variant="ghost" disabled={!catalog.value} onClick={() => editPage(undefined, item.id)}>新增</Button>}
+                    <Button variant="ghost" disabled={!catalog.value} onClick={() => editPage(item.id)}>修改</Button></td>
             </tr>, expanded ? rows(item.id, depth + 1) : null];
         });
     }
@@ -375,7 +422,7 @@ export const MenusPage = defineComponent(() => {
         if (!allowed.value) return <Panel class="p-4">没有菜单管理权限。</Panel>;
         return <>
         <PageHeader eyebrow="SYSTEM" title="菜单管理" action={<>
-            <Button disabled={!catalog.value} onClick={() => open()}><Plus size={14} />新增</Button>
+            <Button disabled={!catalog.value} onClick={() => editPage()}><Plus size={14} />新增</Button>
             <Button variant="secondary" class="system-expand-button" disabled={filtering.value} onClick={() => {
                 expandedIds.value = expandedIds.value.length ? [] : list.data.filter(item => item.kind === 1).map(item => item.id);
             }}><ArrowLeftRight size={14} />展开/折叠</Button>
@@ -391,7 +438,9 @@ export const MenusPage = defineComponent(() => {
             <ConfigTable columns={['菜单名称', '图标', '类型', '路由', '顺序', '显示', '状态', '操作']} empty={!matchingIds.value.size} loading={list.loading}>{rows()}</ConfigTable>
             <div class="system-table-footer">共 {list.data.length} 条菜单{filtering.value && ` · 筛选后含上级目录 ${matchingIds.value.size} 条`}</div>
         </Panel>
-        {editing.value && catalog.value && <Modal title={editing.value.detail ? '菜单详情' : editing.value?.item ? '编辑菜单' : '新增'} busy={busy.value} error={error.value} onClose={() => editing.value = null}><form onSubmit={event => void save(event)}><fieldset disabled={busy.value || editing.value.detail} class="grid gap-4 md:grid-cols-2">
+        {editing.value && catalog.value && <Modal page title={editing.value.detail ? '菜单详情' : editing.value?.item ? '编辑菜单' : '新增菜单'} busy={busy.value} error={error.value} onClose={() => editing.value = null}
+            v-slots={editing.value.detail ? {} : { footer: () => <Button type="submit" form="menu-editor" busy={busy.value}>保存菜单</Button> }}>
+            <form id="menu-editor" onSubmit={event => editing.value?.detail ? event.preventDefault() : void save(event)}><fieldset disabled={busy.value || editing.value.detail} class="grid gap-4 md:grid-cols-2">
             <Field label="菜单名称" name="name" required maxlength={100} defaultValue={editing.value?.item?.name} />
             <label><span class="ui-field-label">上级目录</span><select required class="ui-select" name="parent_id" v-initialValue={editing.value?.item?.parent_id ?? newParent.value}><SelectValue /><option value="0">根目录</option>{list.data.filter(item => item.kind === 1 && item.id !== editing.value?.item?.id).map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
             <label><span class="ui-field-label">菜单类型</span><select required class="ui-select" value={kind.value} onChange={event => kind.value = Number((event.target as HTMLSelectElement).value) as 1 | 2}><SelectValue /><option value="1">目录</option><option value="2">页面</option></select></label>
@@ -402,7 +451,7 @@ export const MenusPage = defineComponent(() => {
                     <SelectValue />{catalog.value.icons.map(icon => <option key={icon} value={icon}>{menuIcon(icon).label}</option>)}
                 </select></span></label><Field label="显示顺序" name="sort_order" type="number" min={0} max={100000} required defaultValue={editing.value?.item?.sort_order ?? 0} />
             <label><span class="ui-field-label">可见性</span><select required class="ui-select" name="visible" v-initialValue={editing.value?.item?.visible ?? 1}><SelectValue /><option value="1">显示</option><option value="0">隐藏</option></select></label><StatusField value={editing.value?.item?.status} />
-            <p class="text-xs text-muted md:col-span-2">隐藏或停用目录会隐藏其子菜单；新增页面需分配菜单权限。</p>{!editing.value.detail && <div><Button type="submit" busy={busy.value}>保存菜单</Button></div>}
+            <p class="text-xs text-muted md:col-span-2">隐藏或停用目录会隐藏其子菜单；新增页面需分配菜单权限。</p>
         </fieldset></form></Modal>}
     </>;
     };
@@ -418,13 +467,14 @@ export const DictionariesPage = defineComponent(() => {
     const types = computed(() => list.data.filter(item => `${item.name} ${item.code}`.toLowerCase().includes(typeSearch.value.trim().toLowerCase())));
     const busy = ref(false);
     const error = ref<unknown>(null);
+    const route = useRoute();
     watch(() => list.data, items => {
-        selected.value = items.find(item => item.id === selected.value?.id) ?? items[0] ?? null;
+        selected.value = items.find(item => item.id === (route.query.parent || selected.value?.id)) ?? items[0] ?? null;
     });
     async function save(event: SubmitEvent) {
         event.preventDefault(); if (!editing.value) return;
         const values = new FormData((event.currentTarget as HTMLFormElement)); busy.value = true; error.value = null;
-        try { await systemSave('dictionary-types', { name: String(values.get('name')), code: String(values.get('code')), status: Number(values.get('status')), remark: String(values.get('remark')), version: editing.value?.item?.version ?? 0 }, editing.value?.item?.id); clearDictionaries(); editing.value = null; list.reload(); }
+        try { await systemSave('dictionary-types', { name: String(values.get('name')), code: String(values.get('code')), status: Number(values.get('status')), remark: String(values.get('remark')), version: editing.value?.item?.version ?? 0 }, editing.value?.item?.id); clearDictionaries(); notifySuccess('字典已保存'); editing.value = null; list.reload(); }
         catch (failure) { error.value = failure; } finally { busy.value = false; }
     }
     return () => {
@@ -471,11 +521,32 @@ const DictionaryItems = defineComponent((props: { type: DictionaryType }) => {
     const error = ref<unknown>(null);
     const label = ref('');
     const query = ref('');
+    const editPage = useEditorRoute({
+        ready: () => !list.loading,
+        active: () => !!editing.value,
+        busy: () => busy.value,
+        close() { editing.value = null; },
+        detail(id, parent) {
+            const item = list.data.find(row => row.id === id);
+            if (!item || parent !== props.type.id) return false;
+            error.value = null;
+            editing.value = { item, detail: true };
+            return true;
+        },
+        open(id, parent) {
+            const item = list.data.find(row => row.id === id);
+            if (parent !== props.type.id || id && !item) return false;
+            error.value = null;
+            editing.value = { item };
+            return true;
+        },
+    });
     const items = computed(() => list.data.filter(item => item.label.toLowerCase().includes(query.value.trim().toLowerCase())));
+    const { page, offset, visible } = useLocalPagination(items);
     async function save(event: SubmitEvent) {
         event.preventDefault(); if (!editing.value) return;
         const values = new FormData((event.currentTarget as HTMLFormElement)); busy.value = true; error.value = null;
-        try { await systemSave(`dictionary-types/${props.type.id}/items`, { label: String(values.get('label')), value: Number(values.get('value')), sort_order: Number(values.get('sort_order')), status: Number(values.get('status')), remark: String(values.get('remark')), version: editing.value?.item?.version ?? 0 }, editing.value?.item?.id); clearDictionaries(); editing.value = null; list.reload(); }
+        try { await systemSave(`dictionary-types/${props.type.id}/items`, { label: String(values.get('label')), value: Number(values.get('value')), sort_order: Number(values.get('sort_order')), status: Number(values.get('status')), remark: String(values.get('remark')), version: editing.value?.item?.version ?? 0 }, editing.value?.item?.id); clearDictionaries(); notifySuccess('字典已保存'); editing.value = null; list.reload(); }
         catch (failure) { error.value = failure; } finally { busy.value = false; }
     }
     return () => {
@@ -483,20 +554,20 @@ const DictionaryItems = defineComponent((props: { type: DictionaryType }) => {
             <h2 class="sr-only">{props.type.name}字典数据</h2>
             <Panel class="system-management system-dictionary-content flex-1">
             <ErrorNotice error={list.error} />
-            <form class="system-filter-bar" onSubmit={event => { event.preventDefault(); query.value = label.value; }}>
+            <div class="flex px-4 pt-4"><Button disabled={list.loading} onClick={() => editPage(undefined, props.type.id)}><Plus size={14} />新增</Button></div>
+            <form class="system-filter-bar" onSubmit={event => { event.preventDefault(); page.value = 1; query.value = label.value; }}>
                 <label>字典编码<input class="ui-input" value={props.type.code} readonly /></label>
                 <label>字典标签<input class="ui-input" placeholder="请输入" value={label.value} onInput={event => label.value = (event.target as HTMLInputElement).value} /></label>
-                <div class="system-filter-actions"><Button type="submit"><Search size={14} />查询</Button><Button type="button" variant="secondary" onClick={() => { label.value = ''; query.value = ''; }}><RotateCcw size={14} />重置</Button></div>
+                <div class="system-filter-actions"><Button type="submit"><Search size={14} />查询</Button><Button type="button" variant="secondary" onClick={() => { label.value = ''; page.value = 1; query.value = ''; }}><RotateCcw size={14} />重置</Button></div>
             </form>
-            <div class="flex px-4 pt-4"><Button disabled={list.loading} onClick={() => { error.value = null; editing.value = {}; }}><Plus size={14} />新增</Button></div>
-            <ConfigTable columns={['序号', '数据名称', '数据代码', '顺序', '备注', '状态', '操作']} empty={!items.value.length} loading={list.loading}>{items.value.map((item, index) => <tr key={item.id}><td class="table-index">{index + 1}</td><td><DetailLink onClick={() => { error.value = null; editing.value = { item, detail: true }; }}>{item.label}</DetailLink></td><td>{item.value}</td><td>{item.sort_order}</td><td class="system-remark">{item.remark || '—'}</td><td><Status value={item.status} /></td><td class="table-action"><Button variant="ghost" onClick={() => { error.value = null; editing.value = { item }; }}>编辑</Button></td></tr>)}</ConfigTable>
-            <div class="system-table-footer">共 {items.value.length} 条{query.value && ` · 全部 ${list.data.length} 条`}</div>
+            <ConfigTable columns={['序号', '数据名称', '数据代码', '顺序', '备注', '状态', '操作']} empty={!items.value.length} loading={list.loading}>{visible.value.map((item, index) => <tr key={item.id}><td class="table-index">{offset.value + index + 1}</td><td><DetailLink to={editPage.detailTo(item.id, props.type.id)}>{item.label}</DetailLink></td><td>{item.value}</td><td>{item.sort_order}</td><td class="system-remark">{item.remark || '—'}</td><td><Status value={item.status} /></td><td class="table-action"><Button variant="ghost" onClick={() => editPage(item.id, props.type.id)}>编辑</Button></td></tr>)}</ConfigTable>
+        <AccessPagination page={page.value} total={items.value.length} loading={list.loading} onPage={v => page.value = v}/>
         </Panel></div>
-        {editing.value && <Modal title={editing.value.detail ? '字典项详情' : editing.value?.item ? '编辑字典项' : '新增'} busy={busy.value} error={error.value} onClose={() => editing.value = null}
+        {editing.value && <Modal page title={editing.value.detail ? '字典项详情' : editing.value?.item ? '编辑字典项' : '新增字典项'} busy={busy.value} error={error.value} onClose={() => editing.value = null}
             v-slots={{ footer: () => <>
                 {!editing.value?.detail && <Button type="submit" form="dictionary-item-form" busy={busy.value}>保存</Button>}
-                <Button type="button" variant="secondary" disabled={busy.value} onClick={() => editing.value = null}>关闭</Button>
+                {editing.value?.detail && <Button type="button" variant="secondary" onClick={() => editing.value = null}>关闭</Button>}
             </> }}>
-            <form id="dictionary-item-form" onSubmit={event => void save(event)}><fieldset disabled={busy.value || editing.value.detail} class="grid gap-4 md:grid-cols-2"><Field label="选项名称" name="label" required maxlength={100} defaultValue={editing.value?.item?.label} /><Field label="数字值" name="value" type="number" required min={1} max={2147483647} readonly={!!editing.value?.item} defaultValue={editing.value?.item?.value} /><Field label="显示顺序" name="sort_order" type="number" min={0} max={100000} required defaultValue={editing.value?.item?.sort_order ?? 0} /><StatusField value={editing.value?.item?.status} /><Field label="说明" name="remark" maxlength={1000} defaultValue={editing.value?.item?.remark} /></fieldset></form></Modal>}</>;
+            <form id="dictionary-item-form" onSubmit={event => editing.value?.detail ? event.preventDefault() : void save(event)}><fieldset disabled={busy.value || editing.value.detail} class="grid gap-4 md:grid-cols-2"><Field label="选项名称" name="label" required maxlength={100} defaultValue={editing.value?.item?.label} /><Field label="数字值" name="value" type="number" required min={1} max={2147483647} readonly={!!editing.value?.item} defaultValue={editing.value?.item?.value} /><Field label="显示顺序" name="sort_order" type="number" min={0} max={100000} required defaultValue={editing.value?.item?.sort_order ?? 0} /><StatusField value={editing.value?.item?.status} /><Field label="说明" name="remark" maxlength={1000} defaultValue={editing.value?.item?.remark} /></fieldset></form></Modal>}</>;
     };
 }, { name: 'DictionaryItems', inheritAttrs: false, props: ['type'] });

@@ -22,6 +22,17 @@ def verify_readonly_snapshot(version):
     return artifact
 
 
+def workflow_models(artifact):
+    config = artifact.get("coordination", {})
+    routes = [artifact["model"], *config.get("models", {}).values()]
+    routes.extend(n["model"] for n in config.get("nodes", []) if "model" in n)
+    result = {}
+    for route in routes:
+        if result.setdefault(route["product_id"], route["route_id"]) != route["route_id"]:
+            raise AppError(409, "agent_model_changed", "同一模型引用了不同路由，请重新发布相关成员")
+    return result
+
+
 async def current_artifact(db, run, actor):
     require_capability(actor, "agent:run")
     require_resource(actor, "agent", run["agent_id"], "run")
@@ -34,7 +45,12 @@ async def current_artifact(db, run, actor):
     if not version or version["artifact_hash"] != run["artifact_hash"]:
         raise AppError(409, "agent_artifact_invalid", "任务固定版本摘要不一致")
     artifact = verify_readonly_snapshot(version)
-    require_resource(actor, "model", artifact["model"]["product_id"], "invoke")
+    nodes = artifact.get("coordination", {}).get("nodes")
+    if nodes:
+        from blm_ai_platform.platform_gateway.agent_coordination import resolve_members
+        artifact = dict(artifact, members=await resolve_members(db, actor, nodes))
+    for product_id in workflow_models(artifact):
+        require_resource(actor, "model", product_id, "invoke")
     for item in artifact.get("skills", []):
         require_resource(actor, "skill", item["id"], "use")
     return artifact
@@ -63,7 +79,8 @@ async def reserve_task_budget(db, actor, context, route, amount, currency, token
         or row["lease_until"] <= now or row["deadline_at"] <= now):
         raise AppError(409, "agent_lease_lost", "调用前任务租约已失效")
     artifact = await current_artifact(db, row, actor)
-    if str(route["id"]) != artifact["model"]["route_id"]:
+    expected = context.get("product_id", artifact["model"]["product_id"])
+    if str(route["id"]) != workflow_models(artifact).get(expected):
         raise AppError(409, "agent_model_changed", "模型路由已变化，请重新生成候选并评测发布")
     records = (await db.execute(sa.select(usage_attempt).join(operation,
         operation.c.attempt_id == usage_attempt.c.id).where(operation.c.run_id == row["id"],

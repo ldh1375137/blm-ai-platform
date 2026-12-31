@@ -192,15 +192,19 @@ async def publish(agent_id: PathId, body: ReleaseInput, actor: Employee, db: Dat
     require_capability(executor, "agent:run")
     require_capability(executor, "model:invoke")
     require_resource(executor, "agent", agent_id, "run")
+    from blm_ai_platform.platform_gateway.agent_coordination import resolve_members
+    await resolve_members(db, executor, version["artifact"].get("coordination", {}).get("nodes"))
     from blm_ai_platform.platform_gateway.access_models import model_product
     from blm_ai_platform.platform_gateway.invocation import resolve_grant
-    product = (await db.execute(sa.select(model_product).where(common_filter(model_product),
-        model_product.c.id == int(version["artifact"]["model"]["product_id"])).with_for_update())).mappings().one_or_none()
-    if not product:
-        raise AppError(409, "agent_model_changed", "固定模型已不可用")
-    _, route = await resolve_grant(db, executor, product, locked=True)
-    if str(route["id"]) != version["artifact"]["model"]["route_id"]:
-        raise AppError(409, "agent_model_changed", "评测身份的当前模型路由已变化")
+    from blm_ai_platform.platform_gateway.agent_policy import workflow_models
+    for product_id, route_id in sorted(workflow_models(version["artifact"]).items()):
+        product = (await db.execute(sa.select(model_product).where(common_filter(model_product),
+            model_product.c.id == int(product_id)).with_for_update())).mappings().one_or_none()
+        if not product:
+            raise AppError(409, "agent_model_changed", "固定模型已不可用")
+        _, route = await resolve_grant(db, executor, product, locked=True)
+        if str(route["id"]) != route_id:
+            raise AppError(409, "agent_model_changed", "评测身份的当前模型路由已变化")
     # 发布时再次检查当前只读工具契约；模型路由完整资格由执行时复核
     from blm_ai_platform.mcp_gateway.business_api import active_api_tools
     tools = {item.name: item for item in await active_api_tools(db, request.app.state.settings)}
@@ -272,6 +276,10 @@ async def process_evaluations(request, *, limit=10):
                     and not call["output"]["more"]]
                 tools = sorted(call["function"]["name"] for value in calls if value["kind"] == "model" and value["status"] == 2
                     for call in value["output"]["calls"])
+                for call in calls:
+                    if call["kind"] == "round" and call["status"] == 2 and not call["output"]["more"]:
+                        tools.extend((call["output"].get("state") or {}).get("direct_tools", []))
+                tools.sort()
                 expected_tools = sorted(case["expected_tools"])
                 outcome_matches = (
                     run["status"] == 4 and run["error_code"] == case["expected_error"] if case["expected_error"]

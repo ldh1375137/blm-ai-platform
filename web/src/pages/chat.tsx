@@ -1,3 +1,5 @@
+import { useEditorRoute } from '../components/editor-page';
+import { notifyError, notifySuccess } from '../components/tips';
 import { dictionaryLabel } from '../lib/dictionaries';
 import { formatMoney } from '../lib/money';
 import { computed, defineComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
@@ -140,6 +142,9 @@ export const ChatPage = defineComponent(() => {
         if (data.conversation_id !== selectedId.value) return;
         const box = messagesBox.value;
         const follow = !box || box.scrollHeight - box.scrollTop - box.clientHeight < 100;
+        if (data.status === 'succeeded') notifySuccess('回答生成完成');
+        else if (data.status === 'cancelled') notifySuccess('已停止生成');
+        else if (!running(data.status)) notifyError('回答未完成，' + stateName(data.status));
         snapshot.value = data;
         if (dialog.value === 'trace' && usageDetail.value?.id === data.id) usageDetail.value = data;
         const item = detail.value?.messages.find(entry => entry.id === data.message_id);
@@ -237,7 +242,7 @@ export const ChatPage = defineComponent(() => {
         pending.value = true; error.value = null; modalError.value = null;
         let accepted = false;
         try {
-            const result = await api.createChatRun(id, body);
+            const result = await api.createChatRun(id, body); notifySuccess('消息已提交');
             accepted = true;
             uncertain.value = null;
             if (!alive || selectedId.value !== id) return;
@@ -258,11 +263,11 @@ export const ChatPage = defineComponent(() => {
         modalBusy.value = true; modalError.value = null;
         try {
             if (current && mode === 'rename') {
-                await api.renameChat(current.id, dialogTitle.value, current.version);
+                await api.renameChat(current.id, dialogTitle.value, current.version); notifySuccess('会话已重命名');
                 if (alive) { dialog.value = null; await refresh(); void loadHistory(); }
             } else if (deleteTarget.value && mode === 'delete') {
                 const target = deleteTarget.value;
-                await api.deleteChat(target.id, target.version);
+                await api.deleteChat(target.id, target.version); notifySuccess('会话已删除');
                 if (alive) {
                     dialog.value = null; deleteTarget.value = null;
                     if (uncertain.value?.conversationId === target.id) uncertain.value = null;
@@ -271,12 +276,38 @@ export const ChatPage = defineComponent(() => {
                     else void loadHistory();
                 }
             } else if (mode === 'stop' && activeRun.value) {
-                await api.stopChatRun(activeRun.value);
+                await api.stopChatRun(activeRun.value); notifySuccess('已请求停止生成');
                 if (alive) { dialog.value = null; await refresh(); }
             }
         } catch (failure) { if (alive) modalError.value = failure; }
         finally { if (alive) modalBusy.value = false; }
     }
+    const chatPage = useEditorRoute({
+        ready: () => !loading.value,
+        active: () => dialog.value === 'usage' || dialog.value === 'trace' || !!agentCardTarget.value && agentTasksOpen.value,
+        busy: () => modalBusy.value || agentTasksBusy.value,
+        close() {
+            dialog.value = null;
+            usageDetail.value = null;
+            if (agentCardTarget.value) {
+                agentTasksOpen.value = false;
+                agentCardTarget.value = null;
+                agentCardRevision.value++;
+            }
+        },
+        detail(id, parent, section) {
+            if (!detail.value) return false;
+            if (section === 'task' && can(auth.user,'agent:read') && /^\d+$/.test(parent) && /^\d+$/.test(id)) {
+                agentCardTarget.value = { agentId: parent, runId: id };
+                agentTasksOpen.value = true;
+                return true;
+            }
+            if ((section !== 'usage' && section !== 'trace') ||
+                !detail.value.messages.some(item => item.role === 'assistant' && item.run_id === id)) return false;
+            void showUsage(id, section);
+            return true;
+        },
+    });
     async function showUsage(id: string, mode: 'usage' | 'trace' = 'usage') {
         openDialog(mode); usageDetail.value = null; modalBusy.value = true;
         try { const data = await api.chatRun(id, detailController?.signal); if (alive && dialog.value === mode) usageDetail.value = data; }
@@ -364,6 +395,7 @@ export const ChatPage = defineComponent(() => {
             if (alive && selectedId.value === conversationId) {
                 const current = detail.value?.messages.find(message => message.id === item.id);
                 if (current) current.feedback_rating = result.rating;
+                notifySuccess('反馈已保存');
             }
         } catch (failure) {
             if (alive && !signal?.aborted && selectedId.value === conversationId) error.value = failure;
@@ -384,14 +416,14 @@ export const ChatPage = defineComponent(() => {
                 try { input.select(); if (!document.execCommand('copy')) throw new Error('Copy unavailable'); }
                 finally { input.remove(); previousFocus?.focus(); }
             }
-            if (alive) copiedId.value = id;
+            if (alive) { copiedId.value = id; notifySuccess('消息已复制'); }
         } catch { error.value = '当前浏览器不支持复制，请选中消息正文复制。'; }
     }
     async function createConversation() {
         if (pending.value || modalBusy.value) return;
         modalBusy.value = true; error.value = null;
         try {
-            const created = await api.createChat('新对话');
+            const created = await api.createChat('新对话'); notifySuccess('会话已创建');
             if (alive) { historyOpen.value = false; page.value = 1; await router.push({ path: `/chat/${created.id}`, query: skillId.value ? { skill: skillId.value } : {} }); void loadHistory(); }
         } catch (failure) { if (alive) error.value = failure; }
         finally { if (alive) modalBusy.value = false; }
@@ -435,7 +467,7 @@ export const ChatPage = defineComponent(() => {
                 : !detail.value ? <div class="chat-empty"><p>{loading.value ? '正在读取会话…' : '会话读取失败，请重新打开页面或返回历史列表。'}</p>{!loading.value && <Button variant="secondary" onClick={() => void refresh()}>重试读取</Button>}</div> : <>
                     <div ref={messagesBox} role="log" aria-label="对话消息" aria-live="off" class="chat-messages">
                         <div class="chat-reading-column">
-                            {can(auth.user,'agent:read')&&<AgentChatCards key={`${selectedId.value}-${agentCardRevision.value}`} conversationId={selectedId.value!} onOpen={(agentId,runId)=>{agentCardTarget.value={agentId,runId};agentTasksOpen.value=true;}}/>}
+                            {can(auth.user,'agent:read')&&<AgentChatCards key={`${selectedId.value}-${agentCardRevision.value}`} conversationId={selectedId.value!} onOpen={(agentId,runId)=>chatPage.detail(runId,agentId,'task')}/>}
                             {detail.value.has_more && <div class="chat-older"><Button variant="ghost" busy={moreLoading.value} onClick={() => void older()}>加载更早消息</Button></div>}
                             {!detail.value.messages.length && <div class="chat-conversation-empty"><Sparkles size={26} /><h3>从一个问题开始</h3></div>}
                             {detail.value.messages.map(item => <article key={item.id} aria-label={item.role === 'user' ? '我的问题' : '助手回答'} class={['chat-message', item.role === 'user' ? 'chat-message--user' : 'chat-message--assistant']}>
@@ -464,8 +496,8 @@ export const ChatPage = defineComponent(() => {
                                         <button type="button" class="chat-text-action" aria-pressed={item.feedback_rating === 2}
                                             disabled={feedbackBusy.value} onClick={() => void rateAnswer(item, 2)}>{item.feedback_rating === 2 ? '已标为无帮助' : '无帮助'}</button>
                                     </>}
-                                    {item.role === 'assistant' && <button type="button" class="chat-text-action" onClick={() => void showUsage(item.run_id)}>用量详情</button>}
-                                    {item.role === 'assistant' && <button type="button" class="chat-text-action" onClick={() => void showUsage(item.run_id, 'trace')}>调用链路</button>}
+                                    {item.role === 'assistant' && <button type="button" class="chat-text-action" onClick={() => chatPage.detail(item.run_id, undefined, 'usage')}>用量详情</button>}
+                                    {item.role === 'assistant' && <button type="button" class="chat-text-action" onClick={() => chatPage.detail(item.run_id, undefined, 'trace')}>调用链路</button>}
                                 </div>
                             </article>)}
                         </div>
@@ -515,8 +547,8 @@ export const ChatPage = defineComponent(() => {
                 </>}
             </div>
         </section>
-        {agentTasksOpen.value&&<Modal title="Agent任务" busy={agentTasksBusy.value} onClose={()=>{if(!agentTasksBusy.value){agentTasksOpen.value=false;agentCardRevision.value++;}}}><AgentChatEntry conversationId={selectedId.value||'0'} initialAgentId={agentCardTarget.value?.agentId} initialRunId={agentCardTarget.value?.runId} onBusy={value=>agentTasksBusy.value=value}/></Modal>}
-        {dialog.value && <Modal title={{ rename: '重命名会话', delete: '删除会话', regenerate: '重新生成回答', stop: '停止生成', usage: '本轮调用与用量', trace: '本轮调用链路' }[dialog.value]} busy={modalBusy.value || pending.value} error={modalError.value} onClose={() => dialog.value = null}>
+        {agentTasksOpen.value&&<Modal page={!!agentCardTarget.value} title={agentCardTarget.value ? "Agent 任务详情" : "Agent任务"} busy={agentTasksBusy.value} onClose={()=>{if(!agentTasksBusy.value){agentTasksOpen.value=false;agentCardRevision.value++;}}}><AgentChatEntry conversationId={selectedId.value||'0'} initialAgentId={agentCardTarget.value?.agentId} initialRunId={agentCardTarget.value?.runId} onBusy={value=>agentTasksBusy.value=value}/></Modal>}
+        {dialog.value && <Modal page={dialog.value === 'usage' || dialog.value === 'trace'} title={{ rename: '重命名会话', delete: '删除会话', regenerate: '重新生成回答', stop: '停止生成', usage: '本轮调用与用量', trace: '本轮调用链路' }[dialog.value]} busy={modalBusy.value || pending.value} error={modalError.value} onClose={() => dialog.value = null}>
             {dialog.value === 'rename' ? <form onSubmit={event => void saveDialog(event)} class="grid gap-4"><Field label="会话标题" defaultValue={detail.value?.title} required maxlength={100} onInput={event => dialogTitle.value = (event.target as HTMLInputElement).value} /><Button type="submit" busy={modalBusy.value}>保存</Button></form> : dialog.value === 'usage' || dialog.value === 'trace' ? usageDetail.value ? dialog.value === 'trace' ? traceView(usageDetail.value) : usageView(usageDetail.value) : <p>正在读取明细…</p> : <div class="grid gap-4 text-sm">
                 <p>{dialog.value === 'delete' ? `确认删除“${deleteTarget.value?.title ?? '新对话'}”？删除后立即清空本会话的消息正文和标题，无法恢复；调用及费用账本继续保留。` : dialog.value === 'stop' ? '将尽力停止上游生成并保存已收到的文本。厂商可能已产生费用，无法确认用量时预算仍会保留预占。' : '使用当前所选模型重新回答最后一条用户消息，将新增一次收费调用。旧回答保留为历史版本。'}</p>
                 <Button busy={modalBusy.value || pending.value} onClick={() => dialog.value === 'regenerate' ? void send(true) : void saveDialog()}>{dialog.value === 'delete' ? '确认删除' : dialog.value === 'stop' ? '确认停止' : '确认重新生成'}</Button>

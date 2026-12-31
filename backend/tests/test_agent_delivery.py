@@ -98,7 +98,7 @@ class AgentDeliveryMySQLTests(AgentMySQLFixture):
         self.accept(await self.decision(item, 201), 403)
         self.accept(await self.decision(item, proposal_hash="0" * 64), 409)
         actor = self.identity.people[202]
-        actor.resource_access = [value for value in actor.resource_access if value["action"] != "approve"]
+        actor.permissions = ["agent:read", "agent:run"]
         self.assertEqual(self.accept(await self.request("GET", self.base + "/actions", 202))["items"], [])
         self.accept(await self.decision(item), 403)
 
@@ -139,6 +139,7 @@ class AgentDeliveryMySQLTests(AgentMySQLFixture):
     async def test_revocation_after_approval_prevents_execution(self):
         _, item = await self.proposal()
         self.accept(await self.decision(item))
+        self.identity.people[202].permissions = ["agent:read", "agent:run"]
         self.identity.people[202].resource_access = []
         await agent_actions.process_actions(self.req)
         async with self.root_engine.connect() as db:

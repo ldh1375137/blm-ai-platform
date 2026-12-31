@@ -73,6 +73,14 @@ async def tool_options(request, db):
     return [dict(name=t.name,title=t.title or t.name) for t in await active_api_tools(db, request.app.state.settings)]
 
 
+async def linked_tools(request, db, actor, names):
+    if not names:
+        return []
+    return [tool for tool in await tool_options(request, db)
+            if tool["name"] in names and tool["title"] != tool["name"]
+            and (capable(actor, "skill:edit") or capable(actor, "tool:" + tool["name"] + ":call"))]
+
+
 async def check_tools(request, db, names):
     # 空范围继承运行时目录，保存及发布不依赖MCP在线
     if not names:
@@ -127,8 +135,11 @@ async def management(actor: Employee, db: Database, page: Page = 1,
 
 
 @router.get("/available/{skill_id}", summary="员工查看有权使用的Skill发布内容")
-async def available_detail(skill_id: PathId, actor: Employee, db: Database):
-    return await execution_skill(db, actor, skill_id)
+async def available_detail(skill_id: PathId, actor: Employee, db: Database, request: Request, references: bool = False):
+    snapshot = await execution_skill(db, actor, skill_id)
+    if references:
+        return {**snapshot, "linked_tools": await linked_tools(request, db, actor, snapshot.get("tools", []))}
+    return snapshot
 
 
 @router.post("", summary="管理员创建Skill草稿", status_code=201)
@@ -164,12 +175,15 @@ async def all_audits(actor: Employee, db: Database, page: Page = 1,
 
 
 @router.get("/{skill_id}", summary="管理员查看草稿")
-async def detail(skill_id: PathId, actor: Employee, db: Database):
+async def detail(skill_id: PathId, actor: Employee, db: Database, request: Request, references: bool = False):
     require_capability(actor, "skill:read")
     row = await require_skill(db, skill_id)
     roles=[]
-    return dict(id=str(row["id"]), **{key: row[key] for key in SkillInput.model_fields},
+    result = dict(id=str(row["id"]), **{key: row[key] for key in SkillInput.model_fields},
         status=row["status"], version=row["lock_version"], published_version=row["version_number"], role_ids=[str(value) for value in roles])
+    if references:
+        result["linked_tools"] = await linked_tools(request, db, actor, row["tools"])
+    return result
 
 
 @router.put("/{skill_id}", summary="管理员修改草稿，不改变已发布内容")

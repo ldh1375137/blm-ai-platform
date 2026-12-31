@@ -1,3 +1,4 @@
+import { notifySuccess } from './tips';
 import { AccessPagination } from './model-access';
 import { defineComponent, onBeforeUnmount, ref, watch } from 'vue';
 
@@ -45,7 +46,7 @@ export const BusinessPermissions = defineComponent((props: { account: ManagedUse
                 version: scope.value.version, source_digest: scope.value.source_digest,
                 binding: unlink.value ? null : preview.value!.binding, confirmed: true,
             });
-            saving.value = false; props.onSaved(); props.onClose();
+            saving.value = false; props.onSaved(); notifySuccess('业务账号绑定已更新'); props.onClose();
         } catch (failure) { error.value = failure; saving.value = false; }
     }
     return () => <Modal title={`业务账号绑定 · ${props.account.display_name}`} busy={saving.value} error={error.value} onClose={props.onClose}>
