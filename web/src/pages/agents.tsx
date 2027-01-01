@@ -45,7 +45,63 @@ const limitFields = [
     ['node_timeout_seconds','节点时限（秒）',3600], ['approval_ttl_seconds','审批有效期（秒）',86400],
 ] as const;
 
+interface Impact {
+    agent_id:string; name:string; version:number|null; via:string;
+    dependency:string; fixed:string; current:string; reason:string;
+}
+
+const AgentImpacts = defineComponent((props:{onClose:()=>void;onEdit:(id:string)=>void})=>{
+    const result=ref<Page<Impact> & {runtime_enabled:boolean}>();
+    const error=shallowRef<unknown>();
+    const page=ref(1), loading=ref(false);
+    let filter='', controller:AbortController|undefined;
+    async function load(next:number){
+        controller?.abort();
+        const current=controller=new AbortController();
+        loading.value=true;error.value=null;result.value=undefined;page.value=next;
+        try {
+            const data=await agentRead<Page<Impact> & {runtime_enabled:boolean}>(`/impacts?page=${next}&${filter}`,current.signal);
+            if(!current.signal.aborted)result.value=data;
+        } catch(failure){if(!current.signal.aborted)error.value=failure;}
+        finally{if(!current.signal.aborted)loading.value=false;}
+    }
+    onBeforeUnmount(()=>controller?.abort());
+    void load(1);
+    return ()=><Modal title="发布依赖影响" onClose={props.onClose} error={error.value}>
+        <form class="system-filter-bar" onSubmit={event=>{
+            event.preventDefault();
+            const data=new FormData(event.currentTarget as HTMLFormElement);
+            filter=new URLSearchParams({search:String(data.get('search')??''),changed_only:String(data.get('changed_only'))}).toString();
+            void load(1);
+        }} onReset={()=>{filter='';void load(1);}}>
+            <label>使用方或依赖<input name="search" class="ui-input" maxlength={100}/></label>
+            <label>范围<select name="changed_only" class="ui-select">
+                <option value="true">仅异常与变化</option><option value="false">全部依赖（变更前预览）</option>
+            </select></label>
+            <FilterActions disabled={loading.value}/>
+        </form>
+        {loading.value&&<p role="status">正在核对发布快照…</p>}
+        {result.value&&<>
+            {!result.value.runtime_enabled&&<p>Agent 运行开关已关闭，Chat 暂不可选。</p>}
+            <p class="text-sm text-muted">仅核对已发布版本。本人缺权请核实授权。依赖变化时先恢复成员，再更新主管草稿、生成候选、确认费用并评测、确认发布。</p>
+            <div class="table-scroll"><table class="ui-table">
+                <thead><tr><th>序号</th><th>使用方</th><th>依赖对象</th><th>固定版本或摘要</th><th>当前</th><th>核对结果</th></tr></thead>
+                <tbody>{result.value.items.map((row,i)=><tr key={i}>
+                    <td>{(page.value-1)*PAGE_SIZE+i+1}</td>
+                    <td><Button variant="ghost" onClick={()=>props.onEdit(row.agent_id)}>{row.name}{row.version!=null&&' v'+row.version}</Button>
+                        {row.via&&' → '+row.via}</td>
+                    <td>{row.dependency}</td><td>{row.fixed}</td><td>{row.current}</td>
+                    <td>{row.reason||'一致'}</td>
+                </tr>)}</tbody>
+            </table></div>
+            {!result.value.total&&<p role="status">当前范围没有匹配记录。</p>}
+            <AccessPagination page={page.value} total={result.value.total} loading={loading.value} onPage={next=>void load(next)}/>
+        </>}
+    </Modal>;
+},{props:['onClose','onEdit']});
+
 export const AgentsPage = defineComponent(() => {
+    const impactsOpen=ref(false);
     const router=useRouter(),menu=useAgentMenu();
     const step=ref(0),latest=ref<CatalogRow>(),publishedNo=ref<number>();
     const stages=['基本信息','任务说明','能力配置','执行设置','确认配置'];
@@ -281,8 +337,13 @@ export const AgentsPage = defineComponent(() => {
     }
 
     return () => <>
-        <PageHeader eyebrow="AGENTS" title="Agent配置" action={can(auth.user,'agent:create')?
-            <Button onClick={()=>editPage()}>新增</Button>:undefined}/>
+        <PageHeader eyebrow="AGENTS" title="Agent配置" action={<div class="flex gap-2">
+            {can(auth.user,'agent:read')&&can(auth.user,'agent:edit')&&
+                <Button variant="secondary" onClick={()=>impactsOpen.value=true}>依赖影响</Button>}
+            {can(auth.user,'agent:create')&&<Button onClick={()=>editPage()}>新增</Button>}
+        </div>}/>
+        {impactsOpen.value&&<AgentImpacts onClose={()=>impactsOpen.value=false}
+            onEdit={id=>{impactsOpen.value=false;editPage(id);}}/>}
         <ErrorNotice error={error.value}/>
         {!can(auth.user,'agent:read')?<ErrorNotice error="没有Agent查看能力。"/>:<Panel>
             <form class="system-filter-bar" onReset={()=>search('')} onSubmit={event=>{

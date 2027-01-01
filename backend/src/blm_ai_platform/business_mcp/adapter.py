@@ -3,7 +3,7 @@
 import asyncio
 from datetime import datetime
 
-from blm_ai_platform.shared.business_contracts import STATUS_TOOLS, WINDOW_TOOLS, window_resources
+from blm_ai_platform.shared.business_contracts import RETURN_LOOKUPS, STATUS_TOOLS, WINDOW_TOOLS, window_resources
 from blm_ai_platform.shared.business_http import api_request
 from blm_ai_platform.shared.errors import AppError
 from blm_ai_platform.shared.tool_schema import encoded, validate_value
@@ -56,8 +56,9 @@ async def call_api_tool(client, settings, tool, arguments, scope, token):
         raise AppError(403, "business_binding_required", "请先核对并绑定有效业务账号")
     if tool.name in WINDOW_TOOLS:
         check_window(arguments, scope)
-    if tool.name in {"oms_query_returns", "wms_returns_by_tracking", "wms_return_receipts"}:
-        if not arguments.get("return_no", arguments.get("tracking_no", "")).strip():
+    if tool.name in RETURN_LOOKUPS:
+        argument, _ = RETURN_LOOKUPS[tool.name]
+        if not arguments.get(argument, "").strip():
             raise AppError(422, "business_number_invalid", "请提供完整的退件单号或跟踪号")
     try:
         parameters = render_parameters(tool.parameters, arguments, scope["binding"])

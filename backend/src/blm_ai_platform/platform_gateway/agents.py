@@ -218,6 +218,15 @@ async def chat_options(actor: Employee, db: Database, request: Request, page: Pa
                             mode=mode or "single") for ident, code, title, number, description, mode in rows], total=total)
 
 
+@router.get("/impacts", summary="核对已发布 Agent 的直接和成员依赖")
+async def impacts(actor: Employee, db: Database, request: Request, page: Page = 1,
+                  search: str = Query("", max_length=100), changed_only: bool = True):
+    require_capability(actor, "agent:read")
+    require_capability(actor, "agent:edit")
+    from blm_ai_platform.platform_gateway.agent_impacts import publication_impacts
+    return await publication_impacts(db, actor, request.app.state.settings, page, search.strip(), changed_only)
+
+
 @router.get("/catalog", summary="按对象授权分页查询版本和评测记录")
 async def catalog(actor: Employee, db: Database, page: Page = 1, reports: bool = False,
     agent_id: int | None = Query(None, gt=0, le=2**63-1), name: str = Query("", max_length=100),

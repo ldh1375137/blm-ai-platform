@@ -3,7 +3,8 @@
 import asyncio
 from datetime import datetime
 from types import SimpleNamespace
-from unittest import TestCase
+from unittest import IsolatedAsyncioTestCase, TestCase
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from pydantic import ValidationError
@@ -27,6 +28,70 @@ from blm_ai_platform.shared.browser_auth import BrowserPrincipal
 from blm_ai_platform.shared.db.connection import create_mysql_engine
 from blm_ai_platform.shared.db.schema import schema_revision_supported
 from blm_ai_platform.shared.settings import ServiceSettings
+
+
+class AgentImpactTests(IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.actor = SimpleNamespace(admin=True, permissions=["*"], resource_access=[], environment=1)
+        self.request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+            settings=SimpleNamespace(agent_runtime_enabled=True))))
+        self.model = dict(product_id="1", route_id="10", route_version=1)
+        self.child = dict(model=self.model, tools=[dict(name="lookup", contract_hash="a" * 64)],
+                          skills=[dict(id="3", version=1, version_id="30")])
+        self.node = dict(agent_id="2", version_id="20", version=1, name="成员", hash=agents.canonical_hash(self.child))
+        self.parent = dict(model=self.model, coordination=dict(nodes=[self.node]))
+
+    async def check_impacts(self, page=1, search="", changed=True):
+        rows = [SimpleNamespace(id=i, name=name, published_version_id=i*10, version_no=1,
+                                artifact=data, artifact_hash=agents.canonical_hash(data))
+                for i, name, data in [(4, "主管", self.parent), (2, "成员", self.child)]]
+        models = [SimpleNamespace(id=1, name="模型", published_route_id=10, version=1)]
+        skills = [SimpleNamespace(id=3, name="退件", published_version_id=31, version=2)]
+        db = SimpleNamespace(execute=AsyncMock(side_effect=[rows, models, skills]))
+        tool = SimpleNamespace(name="lookup", model_dump=lambda **kwargs: dict(name="lookup", version=2))
+        with patch("blm_ai_platform.platform_gateway.agent_impacts.active_api_tools", AsyncMock(return_value=[tool])):
+            return await agents.impacts(self.actor, db, self.request, page, search, changed)
+
+    async def test_direct_and_indirect_changes(self):
+        result = await self.check_impacts()
+        self.assertEqual(result["total"], 4)
+        self.assertEqual([row["via"] for row in result["items"]], ["成员", "成员", "", ""])
+        self.assertEqual({row["reason"] for row in result["items"]}, {"技能版本变化", "工具契约变化"})
+        self.assertEqual((await self.check_impacts(search="主管"))["total"], 2)
+
+    async def test_changed_member_does_not_expand_new_dependencies(self):
+        self.node.update(version_id="19", version=0)
+        result = await self.check_impacts(search="主管")
+        self.assertEqual([r["reason"] for r in result["items"]], ["成员版本变化"])
+
+    async def test_canvas_route_changes_and_pagination(self):
+        self.parent["coordination"]["models"] = {str(i): dict(product_id=str(i), route_id="12") for i in range(2, 13)}
+        first = await self.check_impacts(search="主管")
+        last = await self.check_impacts(2, "主管")
+        self.assertEqual((first["total"], len(first["items"]), len(last["items"])), (13, 10, 3))
+        self.assertEqual(last["items"][0]["dependency"], "模型 12")
+        # 11 个画布模型、主管主模型、成员引用、成员直接与间接各 3 项。
+        self.assertEqual((await self.check_impacts(changed=False))["total"], 11 + 1 + 1 + 3 + 3)
+
+    async def test_changed_route_reaches_both_member_and_supervisor(self):
+        self.child["model"] = dict(self.model, route_id="9", route_version=0)
+        self.node["hash"] = agents.canonical_hash(self.child)
+        result = await self.check_impacts(search="模型")
+        self.assertEqual([(row["name"], row["via"], row["reason"]) for row in result["items"]],
+                         [("主管", "成员", "发布路由变化"), ("成员", "", "发布路由变化")])
+
+    async def test_hidden_dependencies_are_not_searchable(self):
+        self.actor.admin = False
+        self.actor.permissions = ["agent:read", "agent:edit"]
+        self.assertEqual((await self.check_impacts(search="lookup", changed=False))["total"], 0)
+        self.assertEqual((await self.check_impacts(search="退件", changed=False))["total"], 0)
+        self.assertTrue(any(item["reason"] == "本人无执行权" for item in (await self.check_impacts())["items"]))
+
+    async def test_missing_edit_permission_denied(self):
+        self.actor.permissions = ["agent:read"]
+        with self.assertRaises(agents.AppError) as exc:
+            await self.check_impacts()
+        self.assertEqual(exc.exception.status_code, 403)
 
 
 class AgentInputTests(TestCase):

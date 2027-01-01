@@ -358,6 +358,34 @@ test('Agent creation saves one draft without individual permission registration'
         menus.splice(menus.findIndex(v=>v.id==='9900'),1);
     }
 });
+test('Agent impact preview filters, paginates and opens the owner without writing', async () => {
+    const previous={...user}, draft=agentDraft, login=signedIn, start=agentRequests.length;
+    signedIn=true;
+    user.permissions=['agent:read','agent:edit'];
+    menus.push({id:'9900',parent_id:'0',path:'/agents',name:'Agent配置',kind:2,icon:'menu',visible:1,status:1});
+    agentDraft={id:'9901',name:'合成主管',code:'impact',status:1,version_no:2,updated_at:'2026-12-28T06:00:00Z'};
+    const dialog='document.querySelector("dialog")';
+    try {
+        await navigate('/agents','合成主管');
+        await click('依赖影响');
+        await waitFor("document.querySelector('dialog tbody')?.rows.length===10");
+        await click('下一页',dialog);
+        await waitFor("document.querySelector('dialog tbody')?.innerText.includes('模型 11')");
+        await fill('dialog input[name=search]','模型 12');
+        await fill('dialog select[name=changed_only]','false');
+        await click('查询',dialog);
+        await waitFor("document.querySelector('dialog tbody')?.innerText.includes('一致')");
+        assert.equal(await evaluate("document.querySelector('dialog tbody').rows.length"),1);
+        await click('重置',dialog);
+        await waitFor("document.querySelector('dialog tbody')?.rows.length===10");
+        await click('合成主管 v2',dialog);
+        await waitFor("location.search.includes('form=edit')&&location.search.includes('record=9901')&&!document.querySelector('dialog')");
+        assert.ok(agentRequests.slice(start).every(r=>r.method==='GET'));
+    } finally {
+        Object.assign(user,previous);agentDraft=draft;signedIn=login;menus.pop();
+    }
+});
+
 test('Agent four menus route version and evaluation details without sandbox actions', async () => {
     const previous={...user,permissions:[...user.permissions]}; signedIn=true;
     Object.assign(user,{permissions:['agent:read','agent:create','agent:edit','agent:publish'],environment:1,
@@ -484,7 +512,14 @@ before(async () => {
                 }
                 else if (path.startsWith('/api/v1/agents')) {
                     agentRequests.push({path, method: request.method, body});
-                    if (path === '/api/v1/agents' && request.method === 'POST') {
+                    if (path === '/api/v1/agents/impacts') {
+                        const params=new URL(request.url,'http://fixture').searchParams;
+                        const offset=(Number(params.get('page'))-1)*10;
+                        const rows=Array.from({length:12},(_,i)=>({agent_id:'9901',name:'合成主管',version:2,
+                            dependency:'模型 '+(i+1),fixed:'v1',current:i===11?'v1':'v2',reason:i===11?'':'发布路由变化'}))
+                            .filter(r=>(params.get('changed_only')==='false'||r.reason)&&r.dependency.includes(params.get('search')||''));
+                        data={items:rows.slice(offset,offset+10),total:rows.length,runtime_enabled:true};
+                    } else if (path === '/api/v1/agents' && request.method === 'POST') {
                         status = 201; agentDraft = {id:'9901', ...body, status:0, lock_version:0, updated_at:'2026-12-28T06:00:00Z'};
                         data = {id:'9901', lock_version:0};
                     } else if (path === '/api/v1/agents') data = {items:agentDraft ? [agentDraft] : [], total:agentDraft ? 1 : 0,sandbox_enabled:agentSandboxEnabled};

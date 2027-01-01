@@ -19,7 +19,7 @@ from blm_ai_platform.shared.browser_auth import session_cookie_name
 from blm_ai_platform.shared.errors import AppError
 from blm_ai_platform.shared.authorization import capable, require_capability, resource_allowed, require_resource, environment_id
 from blm_ai_platform.mcp_gateway.business_api import active_api_tools
-from blm_ai_platform.shared.business_contracts import WINDOW_TOOLS, window_resources
+from blm_ai_platform.shared.business_contracts import RETURN_LOOKUPS, WINDOW_TOOLS, window_resources
 from blm_ai_platform.shared.tool_schema import encoded, validate_value
 from blm_ai_platform.mcp_gateway.business_sessions import check_identity, proxy_token, selection_key, session_storage
 from blm_ai_platform.mcp_gateway.business_renewal import clear as clear_credential, pause_rejected, tool_token as authorized_token
@@ -121,12 +121,28 @@ async def execute_business_tool(request, db, actor, tool, arguments, *, agent_ru
             owner, token = await proxy_token(request, actor, scope, token, owner)
             details["owner_id"] = owner
             scope = dict(scope, oms_owner_id=owner)
+        # 重新核对同票退件时先撤销上次的货主依据，失败或多票都不能沿用。
+        if evidence and tool.name == "wms_query_returns":
+            await session_storage(request).delete(evidence)
         data = await call_api_tool(request.app.state.internal_client, tool, arguments, scope, token)
+        if tool.name in RETURN_LOOKUPS:
+            key, field_name = RETURN_LOOKUPS[tool.name]
+            rows = data.get("rows")
+            if not isinstance(rows, list) or any(
+                not isinstance(row, dict) or row.get(field_name) != arguments[key]
+                or not isinstance(row.get("returnNo"), str) or not row["returnNo"].strip() for row in rows
+            ):
+                raise AppError(502, "return_number_mismatch", "退件结果缺少单号或与查询条件不符，请核对后重试")
         if evidence and tool.business_system == "WMS":
             rows = data.get("rows", [])
-            if len(rows) == 1 and not data.get("has_more") and rows[0].get(field) == number and rows[0].get("ownerId"):
+            unique = len(rows) == 1 and not data.get("has_more") and rows[0].get(field) == number and rows[0].get("ownerId")
+            if unique and tool.name == "wms_query_returns":
+                owner_id = str(rows[0]["ownerId"])
+                unique = (data.get("total") == 1 and data.get("current") == 1 and owner_id.isascii()
+                          and owner_id.isdecimal() and len(owner_id) <= 19 and int(owner_id) > 0)
+            if unique:
                 await session_storage(request).set(evidence, str(rows[0]["ownerId"]), ex=1800)
-            else:
+            elif tool.name != "wms_query_returns":
                 await session_storage(request).delete(evidence)
         raw = encoded(data)
         details.update(status="succeeded", result_bytes=len(raw))

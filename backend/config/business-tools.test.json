@@ -858,7 +858,7 @@
   {
     "name": "wms_query_returns",
     "title": "查询仓库退件",
-    "description": "按完整退件单号查询 WMS 退件管理记录。使用已绑定业务账号的货主和仓库权限，只读。每页20条，仅在用户指定页码时翻页。状态码按来源系统显示，不推断退件处置结果。",
+    "description": "按完整退件单号查询本人有权查看的 WMS 退件。每页20条，仅按要求翻页。按总数判断是否唯一，多票先澄清。分别列出处理类型、处理状态、操作状态和管理状态。指令时间不代表完成时间，关联单号不能证明已上架。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -904,6 +904,10 @@
     },
     "row_fields": [
       "returnNo",
+      "trackNo",
+      "inboundTime",
+      "instructionTime",
+      "shelveNo",
       "ownerId",
       "ownerName",
       "warehouseId",
@@ -968,7 +972,6 @@
       "manageStatus",
       "inboundTime",
       "instructionTime",
-      "warehouseOptTime",
       "stockAge",
       "priorityLevel",
       "totalSkuQty",
@@ -990,7 +993,7 @@
   {
     "name": "wms_returns_by_tracking",
     "title": "按跟踪号定位 WMS 退件",
-    "description": "按完整跟踪号查退件单，逐单核对货主、仓库与原单，多单时先澄清。每页20条，说明页码和总数，仅按要求翻页。空结果不代表单据不存在，未知状态保留原码。",
+    "description": "按完整跟踪号查 WMS 退件。每页20条，说明页码和总数，仅按要求翻页。总数大于一时先澄清，即使当前页只有一条。确认退件单号后用 wms_query_returns 核对货主与仓库。warehouseOptTime 是记录修改时间。空结果不代表单据不存在，未知状态保留原码。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1059,7 +1062,7 @@
   {
     "name": "wms_return_receipts",
     "title": "查询 WMS 退件指令与拍照回执",
-    "description": "按退件单号核对货主、仓库、指令和仓库操作时间。media_refs 只含拍照节点照片或视频引用，不能据此证明最新指令已完成或内容合格。每页20条，说明页码和总数，仅按要求翻页。空结果不代表单据不存在，未知状态保留原码。",
+    "description": "按退件单号核对货主、仓库和指令。warehouseOptTime 是记录修改时间。media_refs 只含拍照节点照片或视频引用，不能据此证明最新指令已完成或内容合格。每页20条，说明页码和总数，仅按要求翻页。空结果不代表单据不存在，未知状态保留原码。",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1128,7 +1131,7 @@
   {
     "name": "wms_return_window",
     "title": "查询 WMS 退件清单",
-    "description": "按单仓、单货主和创建时间闭区间查询 WMS 退件，先确认业务时区及范围。仅依据实际事件判断进度，缺时限或状态定义不判逾期。每页20条，说明页码和总数，仅按要求翻页。空结果不代表单据不存在，未知状态保留原码。",
+    "description": "按单仓、单货主和创建时间闭区间查询 WMS 退件，先确认业务时区及范围。warehouseOptTime 是记录修改时间，不能代替业务事件时间。缺时限或状态定义不判逾期。每页20条，说明页码和总数，仅按要求翻页。空结果不代表单据不存在，未知状态保留原码。",
     "inputSchema": {
       "type": "object",
       "properties": {

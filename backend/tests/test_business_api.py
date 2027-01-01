@@ -148,6 +148,63 @@ class BusinessApiTests(IsolatedAsyncioTestCase):
         self.assertEqual(result["rows"], [dict(returnNo="R1", media_refs=[
             dict(file_id="11", kind="photo"), dict(file_id="12", kind="video")])])
 
+    async def test_return_blank_number_never_dispatches(self):
+        for name in ("wms_query_returns", "oms_query_returns", "wms_returns_by_tracking", "wms_return_receipts"):
+            key = "tracking_no" if name == "wms_returns_by_tracking" else "return_no"
+            with self.subTest(name=name), self.assertRaises(AppError) as exc:
+                await self.invoke(name, {key: "   "})
+            self.assertEqual(exc.exception.code, "business_number_invalid")
+        self.assertEqual(self.calls, [])
+
+    async def test_return_evidence_requires_one_matching_row_and_expires_on_failure(self):
+        cache = {}
+        redis = SimpleNamespace(set=AsyncMock(side_effect=lambda k, v, ex: cache.update({k: v})),
+                                delete=AsyncMock(side_effect=lambda k: cache.pop(k, None)))
+        storage = SimpleNamespace(redis=redis, redis_key=lambda key: key)
+        request = SimpleNamespace(headers={}, app=SimpleNamespace(state=SimpleNamespace(
+            settings=self.settings, storage=storage, internal_client=None)))
+        actor = BrowserPrincipal(id="201", username="fixture", display_name="fixture", admin=True,
+                                 permissions=["*"], resource_access=[])
+        db = SimpleNamespace(commit=AsyncMock())
+        scope = dict(self.scope, version=1, source_digest="fixture", proxy_owners=["11", "12"])
+        row = dict(returnNo="R1", ownerId="12", trackNo="T1")
+        page = dict(rows=[row], total=1, current=1, has_more=False)
+
+        async def query(name="wms_query_returns"):
+            args = dict(tracking_no="T1") if name == "wms_returns_by_tracking" else dict(return_no="R1")
+            return await business.execute_business_tool(request, db, actor, self.tools[name], args, agent_run=42)
+
+        with (
+            patch.object(business, "effective_scope", AsyncMock(return_value=scope)),
+            patch.object(business, "authorized_token", AsyncMock(return_value=SecretStr("synthetic"))),
+            patch.object(business, "audit_action", AsyncMock()),
+            patch.object(business, "call_api_tool", AsyncMock()) as api,
+        ):
+            for change in [dict(total=21, current=2), dict(rows=[dict(row, ownerId="0")]),
+                           dict(rows=[row, row], total=2), dict(rows=[], total=0)]:
+                api.return_value = page
+                await query()
+                self.assertEqual(list(cache.values()), ["12"])
+                api.return_value = dict(page, **change)
+                await query()
+                self.assertFalse(cache)
+            api.return_value = page
+            await query("wms_returns_by_tracking")
+            self.assertFalse(cache)
+            await query()
+            api.side_effect = TimeoutError()
+            with self.assertRaises(AppError) as exc:
+                await query()
+            self.assertEqual(exc.exception.code, "business_api_timeout")
+            self.assertFalse(cache)
+            api.side_effect = None
+            for name in ("wms_returns_by_tracking", "wms_return_receipts", "wms_query_returns"):
+                api.return_value = dict(page, rows=[row, dict(row, returnNo="R2", trackNo="T2")])
+                with self.assertRaises(AppError) as exc:
+                    await query(name)
+                self.assertEqual(exc.exception.code, "return_number_mismatch")
+                self.assertFalse(cache)
+
     async def test_scoped_windows_and_groups(self):
         args = dict(warehouse_id="1", owner_id="11", start_time="2026-12-01 00:00:00", end_time="2026-12-02 23:59:59")
         scope = dict(self.scope, owners=[dict(id="11")], warehouses=[dict(id="1")])

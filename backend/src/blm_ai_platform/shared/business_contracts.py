@@ -77,6 +77,12 @@ def api_url(settings, origin, path):
 
 
 STATUS_TOOLS = {"wms_inbound_status_counts", "wms_outbound_status_counts"}
+RETURN_LOOKUPS = {
+    "wms_query_returns": ("return_no", "returnNo"),
+    "oms_query_returns": ("return_no", "returnNo"),
+    "wms_return_receipts": ("return_no", "returnNo"),
+    "wms_returns_by_tracking": ("tracking_no", "trackNo"),
+}
 WINDOW_TOOLS = STATUS_TOOLS | {"wms_inbound_window", "wms_outbound_window", "wms_exception_window", "wms_return_window"}
 
 
